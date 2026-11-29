@@ -2059,6 +2059,11 @@ c.registerAll('attach', ATTACH);
     desc: '西庙区一座矮而宽的旧庙。供坛上只收 Assee，不收信用点。',
     size: 40, obstacleCount: 0, enemyCount: 0, field: true, interior: true, asakaOnly: true,
   },
+  asaka_bank: {
+    name: '大陆银行 · 城北支行',
+    desc: '东城区一栋太新的玻璃楼。大厅的暖光下，柜台和总经理办公室都亮着。',
+    size: 40, obstacleCount: 0, enemyCount: 0, field: true, interior: true, asakaOnly: true,
+  },
 };
   c.registerAll('maps', MAPS);
 
@@ -2339,6 +2344,18 @@ c.registerAll('attach', ATTACH);
         { text: '决定去不去沙城' },
       ],
       waypoints: [{ site: 'homeDoor' }, { site: 'homeDoor' }, { site: 'homeDoor' }],
+    },
+    yukino_job: {
+      title: '二里缘雪乃',
+      chapter: '个人线 · 存款的客人',
+      category: 'main',
+      desc: '公共剧情结束后，主动去城东的大陆银行找雪乃。她的每一次“优惠”都记在账上。',
+      stages: [
+        { text: '在公共剧情结束后，去城东大陆银行' },
+        { text: '到总经理办公室找二里缘雪乃' },
+        { text: '谈成一笔“交易”' },
+      ],
+      waypoints: [{ site: 'bankDoor' }, { site: 'bankDoor' }, { site: 'bankDoor' }],
     },
   };
   c.registerAll('missions', MISSIONS);

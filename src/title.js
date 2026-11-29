@@ -12,6 +12,7 @@
 
 import { PlanTree } from './plantree.js';
 import { getPlanNode } from './story/asaka-plan.js';
+import { ASAKA_SITES } from './asaka/sites.js';
 
 export class TitleScreen {
   constructor(app){
@@ -232,7 +233,11 @@ export class TitleScreen {
   _openHome(){
     const save = this.app.asakaSave;
     if (!save || !save.data.home || !save.data.home.purchased) return;
-    this.app.openHome({ tab: 'hall' });
+    // 据点不是菜单：回到城北街上，自己走到门口；门在进去后反锁。
+    this.app.enterAsakaLocation('asaka_city', {
+      stage: 'free',
+      spawn: { x: ASAKA_SITES.homeDoor.x, z: ASAKA_SITES.homeDoor.z + 6, angle: 0 },
+    });
   }
 
   // 关于页：引擎、游戏、世界观入口、制作者与授权。

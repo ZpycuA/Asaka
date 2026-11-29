@@ -267,6 +267,36 @@ export class AsakaSave {
     return k || null;
   }
 
+  // ★ 读档时不要盲目信任 latest：旧版可能因为切后台/剧情挂起留下一个比关键帧更早的
+  //   “最新状态”。按进度评分选最完整的一份，避免“队友好感/队伍/任务被旧快照吃回去”。
+  getBestSnapshot(){
+    const list = [];
+    if (this.data.latest) list.push(this.data.latest);
+    for (const k of Object.values(this.data.keyframes || {})) if (k) list.push(k);
+    if (!list.length) return null;
+    const stageRank = { intro: 0, to_meet: 1, to_office: 2, to_home: 3, free: 4, deploy: 5 };
+    const score = (snap) => {
+      let sc = 0;
+      if (snap.home && snap.home.purchased) sc += 1000;
+      sc += (Array.isArray(snap.partyRoster) ? snap.partyRoster.length : 0) * 120;
+      sc += Object.keys(snap.storySeen || {}).length * 15;
+      const st = snap.flow && snap.flow.stage;
+      sc += (stageRank[st] !== undefined ? stageRank[st] : 0) * 40;
+      const ms = snap.missions || {};
+      sc += Object.keys(ms.done || {}).length * 25;
+      return sc;
+    };
+    let best = list[0], bestScore = score(best), bestAt = Date.parse(best.at || '') || 0;
+    for (const snap of list.slice(1)) {
+      const sc = score(snap);
+      const at = Date.parse(snap.at || '') || 0;
+      if (sc > bestScore || (sc === bestScore && at > bestAt)) {
+        best = snap; bestScore = sc; bestAt = at;
+      }
+    }
+    return best;
+  }
+
   getKeyframe(nodeId){
     return this.data.keyframes[nodeId] || null;
   }

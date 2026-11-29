@@ -5,6 +5,98 @@
 
 ---
 
+## 2026-11-29 · 第十九轮：布雯/黑奈契个人线、文风改版
+
+**原因**
+- 用户要求“都写”，并指出整体文风太“废土/战术”，AI 味重；描写要用括号、不加引号。
+
+**新行为**
+- 新增 `asaka.buwen_route`（布雯线，爱情向，音游个人献礼，门槛 20；特色“甲要脱吗”）与 `asaka.krona_route`（黑奈契线，非恋爱、无音游，复仇真相/不归顺）。
+- `rhythm.js` 新增 `buwen` 角色节奏档。
+- 计划树新增 `buwen_line` / `krona_line`；`_branchNode`、`home.crew`（布雯）、`city.notice`（黑奈契）接入个人线触发。
+- 文风改版：凯特线、玲娜线全部重写为“括号描写 + 无引号对白”的轻风格；[Story-Architecture](Story-Architecture.md) 增加 §6.1 文风硬规则。
+- 共通线/攻占线的文本风格转换仍在进行（本轮先落地个人线）。
+
+**影响文件**
+`src/story/asaka.prologue.js`、`src/story/rhythm.js`、`src/story/asaka-plan.js`、`src/game.js`、`docs/wiki/Story-Architecture.md`、`docs/wiki/Changelog.md`。
+
+**验证**
+- 现在 17 章、384 节点，`next/timeoutNext/nextNode` 无断链；音游只出现在个人线（凯特/玲娜/布雯 `affectionMin≥20`，雪乃 `flags.yukino_paid`），黑奈契线无音游。
+- 所有编辑过的 JS 文件语法解析通过。
+
+**兼容性**
+- 已有存档无需迁移；布雯线要求 `recruited_buwen`，黑奈契线要求 `krona_ally`。
+
+---
+
+## 2026-11-29 · 第十八轮：个人线/雪乃线/银行区域/分支架构/厌恶分层
+
+**原因**
+- 用户要求把剧情真正分成“共通线 + 攻占（FPS 轻）+ 个人线”；音游应是个人献礼，不可能开局就触发。
+- 极低好感（厌恶/敌意）需要在剧情、见面语音里体现，而不是只有“敌意”一个词。
+- 二里缘雪乃是单独区域（大陆银行），公共剧情结束后要主动去找她，make love 要花钱、待遇差。
+- 分支量会很大，需要先部署一张分支架构表，之后只填节点。
+
+**新行为**
+- 音游彻底移出共通线：第一晚只到“并肩坐”，沙城之前只到“亲额头/环抱”；音游只剩个人线里的个人献礼（凯特/玲娜，`affectionMin ≥ 20`，先请求再同意）。
+- 新增 `asaka.kate_route` / `asaka.lingna_route`：好感 ≥12 从据点战术板进入；`asaka.yukino_route`：`common_route_done` 后主动去大陆银行总经理办公室进入，付费交易制（聊天 500 / 深入 1500 / 献礼 4000，先付后办、按秒计费、结束即逐客）。
+- 新增 `asaka_bank` 室内区域（大陆银行城北支行）：大厅/柜台/总经理办公室/大门；`city.bank` 第一次仍播共通章 `asaka.bank`，之后进门。
+- 新增 `yukino_job` 任务；计划树 `kate_line`/`lingna_line`；`_branchNode` 增加 `asaka.yukino_route → yukino`。
+- 好感分层加入 `<-6 厌恶` 与 `-6~-1 敌意`，`AFF_GREET` 给凯特/玲娜/布雯各补两档冷脸台词（区别于抚摸语音）。
+- 新增分支架构表 [Story-Architecture](Story-Architecture.md)，三线结构、每章节点链/选择/效果/flag/填充状态，后续只填节点。
+- `rhythm.js` 新增 `yukino` 角色节奏档（“时间到了 / 加钱可以续”）。
+
+**影响文件**
+`src/story/asaka.prologue.js`、`src/story/rhythm.js`、`src/story/asaka-plan.js`、`src/home.js`、`src/game.js`、`src/asaka/field.js`、`src/asaka/sites.js`、`src/content.js`、`docs/wiki/Story-Architecture.md`、`docs/wiki/Story-And-Missions.md`、`docs/wiki/Changelog.md`。
+
+**验证**
+- 现在 15 章、344 节点，`next/timeoutNext/nextNode` 无断链；音游只剩个人线 3 处（凯特/玲娜/雪乃），且凯特/玲娜 `affectionMin ≥ 20`、雪乃 `flags.yukino_paid`。
+- 9 条任务、15 个坐标 key 引用有效；`asaka_bank` 已进 `allowed`/`MAPS`/`INTERIORS`/`getFieldLayout`，语法解析通过。
+- 银行室内 `bank_yukino` 坐标与 `refreshFieldObjective` 的目标点一致。
+
+**兼容性**
+- 已有存档无需迁移；个人线不影响主线攻占，可在进沙城前反复进入。雪乃线付费制，不靠 `affection`。
+
+---
+
+## 2026-11-29 · 第十八轮：存档连续性、剧情队友实体化、HUD 恢复、据点实体门
+
+**原因**
+- 普通“继续游戏”会 restoreLatest；如果 latest 是队友入队前/任务推进前的旧快照，就会出现队伍消失、任务回到旧检查站、位置回原点。
+- 剧情里的凯特/玲娜/布雯是胶囊占位 NPC，入队后突然换成战局模型；剧情中也不能像队友一样被打。
+- 剧情现场用 `body.field-mode` 把生命/弹药/武器栏全部隐藏，选了高辅助也看不到 HUD。
+- 走到土地管理部却没有触发买房章节，任务当前主线还被旧任务占着。
+- 据点门口没有实体门，进门不像“回家锁门”；标题大厅还有一个“据点”快捷功能入口。
+- Straight 模式的游戏性设置也被主模式的 `lockedGameplay` 回滚。
+
+**新行为**
+- **读档改用当前 data，不再 restoreLatest**；latest 只服务计划树/回退展示。退出/切后台/pagehide 仍强制写 latest + anchor。
+- `flow.anchor` 记录退出地图与坐标；继续游戏回到离开的街区/室内位置（住所统一从门口 spawn）。
+- 入队、任务开始/推进/完成、买房/信用点等硬进度强制落盘；旧档按 `recruited_* / opening_meet_done / storySeen / partyGear` 补回丢失队伍（已阵亡 flag 不复活）。
+- 旧 flow/任务修复：入队完成但 stage 仍 to_meet → 修复为 to_office；`MissionSystem.reconcileCurrent()` 以 startedAt 最新的 active 任务作为当前主线，任务栏不再指旧检查站。
+- 进入土地管理部自动触发买房章节；门口 7m 内也会自动进入，不再要求点中柜台。
+- 剧情队友改为战局同一套 humanoid + EntityStatus/武器/护甲实体；和平现场立即 follow，玩家可以误伤/触发背叛；战死立即从名册移除。
+- 剧情现场恢复生命/弹药/武器/HUD 与移动端战斗按钮；连剧情对话层也恢复 HUD（不再被 `.story-mode` 隐藏）。
+- 音游界面恢复并强化 NSFW 替代演出标注。
+- 住所南墙补实体入户门（反锁）；进家门提示“门在身后锁上”，大门交互写明已反锁。标题“据点”改为“回城北”，回到街上自己走回门口。
+- 游戏性锁定按 `settingsContext` 作用域：只有 Asaka 主模式存档锁定；Straight 模式可以正常改自己的游戏性设置。
+
+**影响文件**
+`src/game.js`、`src/asaka/field.js`、`src/asakaSave.js`、`src/missions.js`、`src/title.js`、`src/story/rhythm.js`、`index.html`、`docs/wiki/Changelog.md`、`docs/wiki/Home.md`、`docs/wiki/Story-And-Missions.md`。
+
+**验证**
+- 在接头后/买房前退出再进：队伍应该还在，任务栏是买房而不是“去旧公路检查线”，位置在离开处附近而不是城南原点。
+- 走到土地管理部（或门口 7m）应自动进登记大厅并开始买房章节；章节结束进入 to_home。
+- 剧情里凯特/玲娜应显示为战局同款人形、带武器；开枪打她们会有误伤/背叛反馈。
+- 剧情街区/室内应正常显示生命、弹药、武器栏和移动端战斗键；对话时才会隐藏 HUD。
+- 进住所后门在背后反锁；标题“回城北”应回到街上，而不是直接传进屋里。
+- 进 Straight 大厅改游戏性设置：不再被主模式存档回滚；回主模式后再被主模式锁恢复。
+
+**兼容性**
+- 旧 latest 不再覆盖当前 data；旧档丢失队伍会按 flags/章节记录补回，已写 `ally_dead_<id>` 的不会复活。
+- 旧存档无 anchor 时按 flow.stage 的默认出生点；旧门会按新布局重建。
+
+---
 ## 2026-11-29 · 第十七轮：个人线、音游改为个人献礼、好感分层语音
 
 **原因**

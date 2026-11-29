@@ -135,6 +135,35 @@ export class MissionSystem {
     this.refresh();
   }
 
+  // ★ 读档/章节结束后校正“当前主线”：旧存档的 current 可能还指着上一个任务，
+  //   但 active 里已经有更新的主线；以 startedAt 最新的 active 为准。
+  reconcileCurrent(){
+    const d = this._data();
+    if (!d) return;
+    // 已完成的 id 不应继续挂在 active 里
+    for (const id of Object.keys(d.active || {})) {
+      if (d.done && d.done[id]) delete d.active[id];
+    }
+    const ids = Object.keys(d.active || {});
+    if (!ids.length) {
+      d.current = null;
+    } else {
+      // 任务栏只该显示主线；个人线/支线不能把主线挤掉。
+      const mainIds = ids.filter((id) => { const def = this._def(id); return def && def.category === 'main'; });
+      const pool = mainIds.length ? mainIds : ids;
+      const newest = pool.slice().sort((a, b) =>
+        ((d.active[b] && d.active[b].startedAt) || 0) - ((d.active[a] && d.active[a].startedAt) || 0))[0];
+      const cur = d.current && d.active[d.current];
+      const curMain = cur && (() => { const def = this._def(d.current); return def && def.category === 'main'; })();
+      const curAt = (cur && cur.startedAt) || 0;
+      const newAt = (d.active[newest] && d.active[newest].startedAt) || 0;
+      // 旧任务仍在 active 里也不能一直占着“当前主线”：更晚开始的任务优先。
+      if (!cur || !curMain || newAt > curAt) d.current = newest;
+    }
+    this._save();
+    this.refresh();
+  }
+
   current(){
     const d = this._data();
     if (!d) return null;

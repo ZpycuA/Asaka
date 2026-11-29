@@ -60,8 +60,18 @@ export const ASAKA_PLAN = {
       desc: '一套贵金属重甲，一腔没处使的莽劲。她可能是队友，也可能只是你路上的一块铁。',
     },
     {
+      id: 'buwen_line', label: '布雯线', sub: '个人', x: 656, y: 386, parent: 'buwen',
+      desc: '她一直以为你留下她，只是因为她那套甲能挡子弹。',
+      chapter: 'asaka.buwen_route',
+    },
+    {
       id: 'krona', label: '黑奈 契', sub: '复仇者', x: 656, y: 242, parent: 'buwen',
       desc: '沙城那一夜之后，黑奈家只剩她一个。她不关心你的政治，只关心谁能让她重新走回沙城。',
+    },
+    {
+      id: 'krona_line', label: '黑奈契线', sub: '个人', x: 656, y: 172, parent: 'krona',
+      desc: '她不需要你替她原谅。她只需要你把沙城的事听完。',
+      chapter: 'asaka.krona_route',
     },
     {
       id: 'before_sandcity', label: '沙城之前', sub: '可回头', x: 500, y: 232, parent: 'first_deployment',

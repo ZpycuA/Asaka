@@ -42,6 +42,8 @@ const HOME = {
   pieces: [
     wall(-20, 0, 0.5, 32), wall(20, 0, 0.5, 32), wall(0, -16, 40, 0.5),
     wall(-11, 16, 18, 0.5), wall(11, 16, 18, 0.5), // 南墙留 4m 门洞
+    // 入户门：进门后反锁；这是据点“实体”的一部分，不是菜单入口。
+    prop('door', 0, 16, 4, 0.3, 3.0, { solid: true, label: '大门' }),
     wall(-13, -2, 14, 0.4), wall(10, -2, 20, 0.4), // 卧室隔断，中部留 6m 口
     // 家具（solid = 参与碰撞）
     prop('chest', -14, 6, 2.4, 1.6, 1.3, { solid: true, label: '大箱子' }),
@@ -117,7 +119,35 @@ const TEMPLE = {
   ],
 };
 
-export const INTERIORS = { asaka_home: HOME, asaka_office: OFFICE, asaka_temple: TEMPLE };
+// 大陆银行城北支行：40×30 的暖金色大厅，总经理办公室在里侧（门朝南）
+const BANK = {
+  id: 'asaka_bank',
+  size: 40,
+  floor: '#4a3f2e',
+  fog: 0x16120c,
+  spawn: ASAKA_SITES.bankSpawn,
+  label: '大陆银行 · 城北支行',
+  pieces: [
+    wall(-20, 0, 0.5, 30), wall(20, 0, 0.5, 30), wall(0, -15, 40, 0.5),
+    wall(-9, 15, 22, 0.5), wall(9, 15, 22, 0.5), // 南墙留 4m 门洞
+    // 柜台 + 柜员办公桌
+    prop('counter', 0, 2, 14, 1.4, 1.15, { solid: true, label: '柜台' }),
+    prop('desk', 0, -1, 6, 1.2, 0.8, { solid: true }),
+    prop('file', -14, -8, 2.2, 1.2, 1.9, { solid: true }),
+    prop('file', 14, -8, 2.2, 1.2, 1.9, { solid: true }),
+    prop('bench', -8, 7, 4, 1.4, 0.9, { solid: true }),
+    prop('bench', 8, 7, 4, 1.4, 0.9, { solid: true }),
+    prop('plant', -18, 12, 1, 1, 1.6, { solid: true }),
+    prop('plant', 18, 12, 1, 1, 1.6, { solid: true }),
+    // 里侧总经理办公室
+    prop('desk', 0, -12, 3.2, 1.4, 0.8, { solid: true }),
+    prop('signboard', 0, -14.3, 9, 0.2, 1.6, { y: 2.4, text: '总经理室 · 二里缘雪乃', color: '#e0b45c', solid: false }),
+    prop('lamp', -10, 0, 0.4, 0.4, 2.4, { solid: false }),
+    prop('lamp', 10, 0, 0.4, 0.4, 2.4, { solid: false }),
+  ],
+};
+
+export const INTERIORS = { asaka_home: HOME, asaka_office: OFFICE, asaka_temple: TEMPLE, asaka_bank: BANK };
 
 // 室内布局同时给 GameWorld 的碰撞与 field 的渲染：只导出一次，避免两套坐标。
 export function getFieldLayout(mapId) {
@@ -188,30 +218,11 @@ export class FieldSystem {
     const st = document.createElement('style');
     st.id = 'field-style';
     st.textContent = `
-body.field-mode #bottom-right,body.field-mode #bottom-left,body.field-mode #status-bar,
-body.field-mode #skill-bar,body.field-mode #throwable-hint,body.field-mode #alert-bar,
-body.field-mode #kill-feed,body.field-mode #sound-radar-canvas,body.field-mode #dmg-indicator,
-body.field-mode #armor-hit-indicator,body.field-mode #cp-row,body.field-mode #tactical-state,
-body.field-mode #squad-chat,body.field-mode #squad-advance-btn,body.field-mode #squad-retreat-btn,
-body.field-mode #ally-care,body.field-mode #extract-progress,body.field-mode #quick-melee-hint,
-body.field-mode #training-attack-panel,body.field-mode #drone-panel,body.field-mode #drone-hud{display:none!important}
 body.field-mode #crosshair{opacity:.65}
 body.field-mode #crosshair.pet{opacity:1;transform:translate(-50%,-50%) scale(1.1)}
 body.field-mode #crosshair.pet:after{content:'✋';position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:22px;color:#ffd98a;text-shadow:0 0 10px rgba(0,0,0,.9)}
 body.field-mode #crosshair.pet .ch-dot{display:none}
 body.field-mode #minimap-container{opacity:.92}
-body.field-mode #mobile-controls [data-action-id="fire"],
-body.field-mode #mobile-controls [data-action-id="reload"],
-body.field-mode #mobile-controls [data-action-id="throw"],
-body.field-mode #mobile-controls [data-action-id="armThrow"],
-body.field-mode #mobile-controls [data-action-id="throwWheel"],
-body.field-mode #mobile-controls [data-action-id="medWheel"],
-body.field-mode #mobile-controls [data-action-id="skill1"],
-body.field-mode #mobile-controls [data-action-id="skill2"],
-body.field-mode #mobile-controls [data-action-id="droneControl"],
-body.field-mode #mobile-controls [data-action-id="allyCare"],
-body.field-mode #mobile-controls [data-action-id="fireMode"],
-body.field-mode #mobile-controls [data-action-id="switchWeapon"]{display:none!important}
 #field-ui{position:fixed;inset:0;z-index:58;pointer-events:none;font-family:${FONT}}
 #field-objective{position:absolute;left:50%;top:74px;transform:translateX(-50%);display:none;padding:7px 16px 8px;border-radius:7px;background:linear-gradient(180deg,rgba(10,12,16,.85),rgba(6,8,12,.7));border:1px solid rgba(216,170,80,.28);color:#ffe0a0;font-size:12px;letter-spacing:1px;text-align:center;box-shadow:0 8px 24px rgba(0,0,0,.45)}
 #field-objective.on{display:block}
@@ -499,7 +510,7 @@ body.field-mode #mobile-controls [data-action-id="switchWeapon"]{display:none!im
     const recruited = roster.includes('kate') && roster.includes('lingna');
     const homeOwned = !!(save && save.home && save.home.purchased);
     if (recruited) {
-      // 已经入队：街区里她们会跟在玩家身后，而不是继续站在市场口。
+      // 已经入队：真实队友实体由 GameWorld._spawnAllies 生成，这里不再放胶囊 NPC。
       this.addCompanions();
       return;
     }
@@ -511,38 +522,29 @@ body.field-mode #mobile-controls [data-action-id="switchWeapon"]{display:none!im
     }
   }
 
-  // 入队后把凯特/玲娜从“待机 NPC”变成跟随的同伴；室内不跟随（住所里她们有固定位置）。
+  // 入队后清理市场口的待机 NPC 与接头站点；真正的队友实体由 GameApp 调 _spawnAllies 生成，
+  // 模型/生命/护甲/武器与战局里完全一致，玩家误伤会走友方 AI 的背叛判定。
   addCompanions(){
-    if (!this.world || this.mapId !== 'asaka_city') return;
-    const p = this.world.player;
-    if (!p || !p.body) return;
-    const save = this.app && this.app.asakaSave ? this.app.asakaSave.data : null;
-    const roster = (save && save.partyRoster) || [];
-    // 先清掉市场口待机的两人，避免同一张图里出现四个凯特。
+    if (!this.world) return;
     this.npcs = this.npcs.filter(n => {
-      if (n.charId === 'kate' || n.charId === 'lingna') {
-        try { this.world.engine.renderer.scene.remove(n.group); } catch (_) {}
+      if (n.charId === 'kate' || n.charId === 'lingna' || n.charId === 'buwen') {
+        if (n.group) { try { this.world.engine.renderer.scene.remove(n.group); } catch (_) {} }
         return false;
       }
       return true;
     });
-    // 接头站点只属于“还没入队”的市场口，入队后必须撤掉。
     this.stations = this.stations.filter(st => st.id !== 'city_meet');
-    const defs = [
-      { id: 'kate', name: '凯特', color: 0x8a3f38, tall: true },
-      { id: 'lingna', name: '玲娜', color: 0x3d6a6a, small: true },
-      { id: 'buwen', name: '布雯', color: 0x9aa04a, prazer: false },
-    ];
-    let i = 0;
-    for (const d of defs) {
-      if (!roster.includes(d.id)) continue;
-      const n = this._spawnPerson(p.body.position.x + (i % 2 ? 2.4 : -2.4), p.body.position.z + 2.6 + i * 0.8, {
-        name: d.name, color: d.color, prazer: d.prazer !== false, small: d.small, tall: d.tall, charId: d.id,
-      });
-      n.follow = true;
-      this.npcs.push(n);
-      i++;
-    }
+  }
+
+  _hasRealAlly(id){
+    return !!(this.world && Array.isArray(this.world.allies)
+      && this.world.allies.some(a => a && a.alive && a.charId === id));
+  }
+
+  // 室内静态 NPC 的兜底：只有该角色没有真实队友实体时才放胶囊占位。
+  _rosterNpc(id, x, z, opts = {}){
+    if (this._hasRealAlly(id)) return;
+    this.npcs.push(this._spawnPerson(x, z, Object.assign({ charId: id }, opts)));
   }
 
   _spawnCivilian(x, z) {
@@ -561,35 +563,39 @@ body.field-mode #mobile-controls [data-action-id="switchWeapon"]{display:none!im
   }
 
   _spawnPerson(x, z, opts = {}) {
-    const group = new THREE.Group();
+    // ★ 用与战局相同的人形骨架（engine.meshes humanoid），不再用“胶囊+球”。
+    //   入队后的队友由 GameWorld 生成同一套实体；这里只服务尚未入队的静态 NPC。
     const scale = opts.small ? 0.9 : (opts.tall ? 1.08 : 1);
-    const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.28 * scale, 0.95 * scale, 3, 10), new THREE.MeshStandardMaterial({ color: opts.color || 0x6a6f74, roughness: 0.85 }));
-    body.position.y = 1.02 * scale;
-    group.add(body);
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.21 * scale, 12, 10), new THREE.MeshStandardMaterial({ color: 0xe0bda6, roughness: 0.8 }));
-    head.position.y = 1.7 * scale;
-    group.add(head);
+    const group = this.world.engine.meshes.build('humanoid', {
+      color: opts.color || 0x6a6f74,
+      skinColor: opts.skinColor || 0xe0bda6,
+      rank: opts.rank || '',
+    });
+    if (scale !== 1) group.scale.setScalar(scale);
+    const head = group.children.find(o => o.userData && o.userData.part === 'head') || group.children[0];
+    const body = group.children.find(o => o.userData && o.userData.part === 'thorax') || group.children[0];
     if (opts.prazer) {
+      const fur = new THREE.MeshStandardMaterial({ color: opts.color || 0x6a6f74, roughness: 0.8 });
       for (const sx of [-1, 1]) {
-        const ear = new THREE.Mesh(new THREE.ConeGeometry(0.09, 0.26, 6), new THREE.MeshStandardMaterial({ color: opts.color || 0x6a6f74, roughness: 0.8 }));
-        ear.position.set(sx * 0.13, 1.94 * scale, 0);
+        const ear = new THREE.Mesh(new THREE.ConeGeometry(0.09, 0.26, 6), fur);
+        ear.position.set(sx * 0.15, 2.33, 0);
         ear.rotation.z = sx * 0.18;
         group.add(ear);
       }
-      const tail = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.06, 0.9, 6), new THREE.MeshStandardMaterial({ color: opts.color || 0x6a6f74, roughness: 0.8 }));
-      tail.position.set(0, 0.85 * scale, 0.34);
+      const tail = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.06, 0.9, 6), fur);
+      tail.position.set(0, 0.95, 0.34);
       tail.rotation.x = -0.5;
       group.add(tail);
     }
     if (opts.name) {
       const sprite = this._textSprite(opts.name, { color: '#ffe0a0', bg: 'rgba(8,10,14,.72)', size: 42 });
-      sprite.position.set(0, 2.35 * scale, 0);
+      sprite.position.set(0, 2.55, 0);
       sprite.scale.set(2.2, 0.62, 1);
       group.add(sprite);
     }
     group.position.set(x, 0, z);
     this.world.engine.renderer.scene.add(group);
-    const npc = { group, body, head, name: opts.name || '', x, z, baseAngle: Math.random() * Math.PI * 2, charId: opts.charId || null, pet: !!opts.pet };
+    const npc = { group, body, head, humanoid: true, name: opts.name || '', x, z, baseAngle: Math.random() * Math.PI * 2, charId: opts.charId || null, pet: !!opts.pet };
     group.rotation.y = npc.baseAngle;
     return npc;
   }
@@ -658,7 +664,7 @@ body.field-mode #mobile-controls [data-action-id="switchWeapon"]{display:none!im
   _interiorStations(spec) {
     const st = [];
     if (spec.id === 'asaka_home') {
-      st.push({ id: 'home_door', x: 0, z: 14.6, r: 3.4, label: '大门 · 出门', icon: '🚪', action: 'home.door' });
+      st.push({ id: 'home_door', x: 0, z: 14.6, r: 3.4, label: '大门 · 已反锁', icon: '🚪', action: 'home.door' });
       st.push({ id: 'home_stash', x: -14, z: 7.6, r: 2.6, label: '大箱子 · 仓库', icon: '🧰', action: 'home.stash' });
       st.push({ id: 'home_terminal', x: 11, z: -6.6, r: 2.6, label: '终端', icon: '💻', action: 'home.terminal' });
       st.push({ id: 'home_crew', x: 15.6, z: 8, r: 2.6, label: '战术板 · 队伍', icon: '📋', action: 'home.crew' });
@@ -669,6 +675,10 @@ body.field-mode #mobile-controls [data-action-id="switchWeapon"]{display:none!im
     } else if (spec.id === 'asaka_temple') {
       st.push({ id: 'temple_exit', x: 0, z: 12.4, r: 3.2, label: '离开神庙', icon: '🚪', action: 'temple.exit' });
       st.push({ id: 'temple_altar', x: 0, z: -6.4, r: 3.4, label: '供坛 · 献上 Assee', icon: '🕯', action: 'temple.altar' });
+    } else if (spec.id === 'asaka_bank') {
+      st.push({ id: 'bank_exit', x: 0, z: 14.2, r: 3.2, label: '离开银行', icon: '🚪', action: 'bank.exit' });
+      st.push({ id: 'bank_teller', x: 0, z: 4.2, r: 3.2, label: '柜台 · 业务', icon: '💰', action: 'bank.teller' });
+      st.push({ id: 'bank_yukino', x: 0, z: -11, r: 3.4, label: '总经理 · 二里缘雪乃', icon: '👤', action: 'bank.yukino' });
     }
     this.stations = st;
   }
@@ -677,18 +687,23 @@ body.field-mode #mobile-controls [data-action-id="switchWeapon"]{display:none!im
     const save = this.app && this.app.asakaSave ? this.app.asakaSave.data : null;
     const roster = (save && save.partyRoster) || [];
     if (spec.id === 'asaka_home') {
-      if (roster.includes('kate')) this.npcs.push(this._spawnPerson(-7, -4, { name: '凯特', color: 0x8a3f38, prazer: true, tall: true, charId: 'kate', pet: true }));
-      if (roster.includes('lingna')) this.npcs.push(this._spawnPerson(7, 1, { name: '玲娜', color: 0x3d6a6a, prazer: true, small: true, charId: 'lingna', pet: true }));
-      if (roster.includes('buwen')) this.npcs.push(this._spawnPerson(1, 6, { name: '布雯', color: 0x9aa04a, prazer: false, charId: 'buwen' }));
+      this._rosterNpc('kate', -7, -4, { name: '凯特', color: 0x8a3f38, prazer: true, tall: true, charId: 'kate', pet: true });
+      this._rosterNpc('lingna', 7, 1, { name: '玲娜', color: 0x3d6a6a, prazer: true, small: true, charId: 'lingna', pet: true });
+      this._rosterNpc('buwen', 1, 6, { name: '布雯', color: 0x9aa04a, prazer: false, charId: 'buwen' });
     } else if (spec.id === 'asaka_office') {
       // 三人一起进的登记大厅：她们站在门口等你谈完。
-      if (roster.includes('kate')) this.npcs.push(this._spawnPerson(-6.5, 8.2, { name: '凯特', color: 0x8a3f38, prazer: true, tall: true, charId: 'kate' }));
-      if (roster.includes('lingna')) this.npcs.push(this._spawnPerson(6.5, 8.6, { name: '玲娜', color: 0x3d6a6a, prazer: true, small: true, charId: 'lingna' }));
+      this._rosterNpc('kate', -6.5, 8.2, { name: '凯特', color: 0x8a3f38, prazer: true, tall: true, charId: 'kate' });
+      this._rosterNpc('lingna', 6.5, 8.6, { name: '玲娜', color: 0x3d6a6a, prazer: true, small: true, charId: 'lingna' });
       this.npcs.push(this._spawnPerson(0.6, -0.6, { name: '办事员', color: 0x55514a, charId: null }));
     } else if (spec.id === 'asaka_temple') {
       this.npcs.push(this._spawnPerson(2.2, -6.4, { name: '祭司', color: 0x6b4f3a, prazer: true, charId: null }));
-      if (roster.includes('kate')) this.npcs.push(this._spawnPerson(-5, 10, { name: '凯特', color: 0x8a3f38, prazer: true, tall: true, charId: 'kate' }));
-      if (roster.includes('lingna')) this.npcs.push(this._spawnPerson(5, 10, { name: '玲娜', color: 0x3d6a6a, prazer: true, small: true, charId: 'lingna' }));
+      this._rosterNpc('kate', -5, 10, { name: '凯特', color: 0x8a3f38, prazer: true, tall: true, charId: 'kate' });
+      this._rosterNpc('lingna', 5, 10, { name: '玲娜', color: 0x3d6a6a, prazer: true, small: true, charId: 'lingna' });
+    } else if (spec.id === 'asaka_bank') {
+      this.npcs.push(this._spawnPerson(0.4, -0.6, { name: '柜员', color: 0x55514a, charId: null }));
+      this.npcs.push(this._spawnPerson(0, -13.2, { name: '二里缘雪乃', color: 0x4a5a6a, prazer: true, charId: 'yukino' }));
+      this._rosterNpc('kate', -6.5, 12, { name: '凯特', color: 0x8a3f38, prazer: true, tall: true, charId: 'kate' });
+      this._rosterNpc('lingna', 6.5, 12, { name: '玲娜', color: 0x3d6a6a, prazer: true, small: true, charId: 'lingna' });
     }
   }
 
@@ -898,6 +913,13 @@ body.field-mode #mobile-controls [data-action-id="switchWeapon"]{display:none!im
         g.add(l);
         break;
       }
+      case 'door': {
+        box(p.w || 4, p.h || 3, p.d || 0.3, 0, (p.h || 3) / 2, 0, 0x3a2f24);
+        box((p.w || 4) * 0.42, (p.h || 3) * 0.38, 0.06, -(p.w || 4) * 0.23, (p.h || 3) * 0.58, 0.18, 0x4a3b2b);
+        box((p.w || 4) * 0.42, (p.h || 3) * 0.38, 0.06, (p.w || 4) * 0.23, (p.h || 3) * 0.58, 0.18, 0x4a3b2b);
+        box(0.1, 0.32, 0.1, (p.w || 4) * 0.34, (p.h || 3) * 0.48, 0.22, 0xc9a45c);
+        break;
+      }
       case 'banner': {
         box(p.w || 0.06, p.h || 2.6, p.d || 3.4, 0, 0, 0, 0x6a3a2a);
         break;
@@ -993,7 +1015,8 @@ body.field-mode #mobile-controls [data-action-id="switchWeapon"]{display:none!im
         const ang = Math.atan2(px - n.x, pz - n.z);
         n.group.rotation.y += (ang - n.group.rotation.y) * Math.min(1, dt * 4);
       }
-      n.body.position.y = 1.02 + Math.sin(this._t * 1.4 + n.x) * 0.012;
+      if (n.humanoid) n.group.position.y = Math.sin(this._t * 1.4 + n.x) * 0.012;
+      else n.body.position.y = 1.02 + Math.sin(this._t * 1.4 + n.x) * 0.012;
     }
     // 接头自动触发：走进市场口范围就通知 GameApp（是否播章节由它判断）。
     if (this.mapId === 'asaka_city') {
@@ -1002,6 +1025,22 @@ body.field-mode #mobile-controls [data-action-id="switchWeapon"]{display:none!im
         if (!this._meetBeat) { this._meetBeat = true; this.onProximityBeat('meet'); }
       } else if (md > (ASAKA_SITES.meet.r || 12) + 8) {
         this._meetBeat = false;
+      }
+      // 土地管理部门口：走到门口就通知 GameApp 启动买房章节，不再要求精确点柜台。
+      const od = Math.hypot(px - ASAKA_SITES.officeDoor.x, pz - ASAKA_SITES.officeDoor.z);
+      if (od < 7) {
+        if (!this._officeBeat) { this._officeBeat = true; this.onProximityBeat('office'); }
+      } else if (od > 15) {
+        this._officeBeat = false;
+      }
+    }
+    // 剧情现场里队友被打死：立即从名册里划掉（不是等退出才生效）。
+    this._deadCheckT = (this._deadCheckT || 0) - dt;
+    if (this._deadCheckT <= 0) {
+      this._deadCheckT = 1.2;
+      const dead = (this.world.allies || []).filter(a => a && a.charId && a.alive === false);
+      if (dead.length && this.app && typeof this.app._removeDeadAlliesFromRoster === 'function') {
+        try { this.app._removeDeadAlliesFromRoster(); } catch (_) {}
       }
     }
     // 交互提示：每 0.12s 算一次最近站点，避免每帧重建 DOM
@@ -1044,12 +1083,20 @@ body.field-mode #mobile-controls [data-action-id="switchWeapon"]{display:none!im
     }
     // 队友：抚摸提示（好感为负时仍靠近，但不允许）
     let pet = null;
-    for (const n of this.npcs) {
-      if (!n.pet) continue;
-      const d = Math.hypot(px - n.x, pz - n.z);
+    // ★ 真实队友实体（不是胶囊 NPC）：靠近时准星变抚摸样式，按互动打开面板。
+    for (const a of (this.world.allies || [])) {
+      if (!a || !a.alive || !a.charId || !a.body || !a.isAlly || a.isBetrayed) continue;
+      if (a.status && typeof a.status.isDowned === 'function' && a.status.isDowned()) continue;
+      const d = Math.hypot(px - a.body.position.x, pz - a.body.position.z);
       if (d < 3.2 && d < bestD) {
-        const aff = this.app && this.app.asakaSave ? (this.app.asakaSave.data.affection[n.charId] || 0) : 0;
-        pet = { id: 'pet_' + n.charId, x: n.x, z: n.z, r: 3.2, label: aff < 0 ? n.name + '（不愿靠近）' : '抚摸 ' + n.name, icon: '✋', action: aff < 0 ? null : 'home.pet', charId: n.charId };
+        const aff = this.app && this.app.asakaSave ? (this.app.asakaSave.data.affection[a.charId] || 0) : 0;
+        const nm = a.allyName || a.charId;
+        pet = {
+          id: 'pet_' + a.charId,
+          x: a.body.position.x, z: a.body.position.z, r: 3.2,
+          label: aff < 0 ? nm + '（不愿靠近）' : '抚摸 ' + nm,
+          icon: '✋', action: aff < 0 ? null : 'home.pet', charId: a.charId,
+        };
         best = pet; bestD = d;
       }
     }

@@ -130,7 +130,7 @@ requires: {
   - 选项文本是“牵她回屋，把门关好”这类明确的献礼请求，不是“听她说话”“接上电源”；
   - 场景必须是个人线里、私密、没有战斗与第三人在场的收束时刻；共通线、战斗前夜、公共街头、任务途中不放音游。
   - 不满足时选项锁定，章节走“停下/就到这里”分支，不弹音游。
-- **个人线（当前实现）**：`asaka.kate_route` / `asaka.lingna_route`，从据点战术板进入，`affectionMin ≥ 12`。线内是暧昧→爱情的多段选择（陪伴、握手、亲吻、拥抱、告白、请求、同意），最终以音游收束。结局节点写 `compatibility` 与 `*_route_done` flag。
+- **个人线（当前实现）**：`asaka.kate_route` / `asaka.lingna_route`（`affectionMin ≥ 12`，从据点战术板进入）；`asaka.yukino_route`（`common_route_done` 后主动去大陆银行总经理办公室进入，付费交易制，不靠好感）。线内是暧昧→爱情（或交易）的多段选择，最终以音游收束。
 - **尺度**：这是健康向的爱情描写，不是色情。音游在设定上代替最亲密的演出；界面必须明确标注「本段为音游代替演出，代替原 NSFW 内容；不含露骨描写或画面」，只保留呼吸/节拍文案。露骨描写与画面不出现。
 
 ---
@@ -154,6 +154,8 @@ requires: {
 - 退出（关闭页面 / 回主菜单 / 行动结束）→ `saveLatest({notify:true, force:true})`，即使演出中途也强制落盘，右上角亮退出存档图标；
 - 切后台/锁屏 → `saveLatest({notify:false})` 静默写，不刷新图标；
 - 新档只在 `prologue_start` 写一次，序章中途不再每个章节都写。
+- 普通继续游戏**直接使用当前 data**，不再 restoreLatest；每次进入现场/章节结束/退出仍写 latest 与 `flow.anchor`（地图 + 坐标）。
+- 入队/任务/买房等硬进度 `save({force:true})`；旧档丢失队伍按 flags/章节记录补回，已写 `ally_dead_<id>` 的不复活。
 
 ---
 
@@ -162,7 +164,7 @@ requires: {
 已实现：
 
 - 剧情机制、任务、结算音游、语音三接口；
-- **主世界 3D 现场**：480m 城北街区（道路/建筑/招牌/路灯/摊位/平民）、可进入的住所/土地管理部/神庙室内、实体家具与交互站点、跟随入队的凯特/玲娜；
+- **主世界 3D 现场**：480m 城北街区（道路/建筑/招牌/路灯/摊位/平民）、可进入的住所/土地管理部/神庙/**大陆银行城北支行**室内、实体家具与交互站点、跟随入队的凯特/玲娜；
 - **序章四章 + 第一章至沙城之前**：
   - `asaka.monologue → asaka.meet → asaka.purchase → asaka.firstnight`（序章）；
   - `asaka.first_deployment`（据点大门首次触发：第一次出击简报）；
@@ -173,7 +175,7 @@ requires: {
   - `asaka.buwen`（城东废车场站点触发：布雯·叶的杀/放/收编）；
   - `asaka.krona`（城南检查线告示触发：陲延镇、黑奈契、沙城雪夜）；
   - `asaka.before_sandcity`（据点终端触发：最后一夜、强攻/回头/先探再打）。
-  - **个人线**：`asaka.kate_route` / `asaka.lingna_route`（好感 ≥12 时，从据点战术板进入；暧昧→爱情的多段选择，最终以音游“个人献礼”收束）。
+  - **个人线**：`asaka.kate_route` / `asaka.lingna_route`（好感 ≥12 时，从据点战术板进入；暧昧→爱情的多段选择，最终以音游“个人献礼”收束）；`asaka.yukino_route`（公共剧情结束后，主动去大陆银行找雪乃，付费交易制）。
   阶段仍由 `AsakaSave.data.flow.stage` 记录，新章节只写 flags/任务，不改 `flow.stage`；
 - 住所：大箱子（仓库网格）、终端（CP/Assee/任务/存档）、战术板（角色面板）、床（休息）、大门（去街区 / 出战准备）；
 - 出战大地图：插入区、目标点、敌情、自由拖拽队友、角色/战术、阵型模板、建筑内落点校验；AI 从仓库自行挑枪；
@@ -203,8 +205,9 @@ requires: {
 | `asaka.before_sandcity` | 据点终端 | `flags.before_sandcity_ready` | 写 `before_sandcity` 关键节点 |
 | `asaka.kate_route` | 据点战术板（好感够时） | `affectionMin.kate ≥ 12` 且未见本章 | 写 `kate_line` 节点 |
 | `asaka.lingna_route` | 据点战术板（好感够时） | `affectionMin.lingna ≥ 12` 且未见本章 | 写 `lingna_line` 节点 |
+| `asaka.yukino_route` | 大陆银行室内「总经理」站点 | `common_route_done` 且未见本章 | 写 `yukino` 节点 |
 
-> 新章节只写 flags 与任务，不改 `AsakaSave.data.flow.stage`；读档时 `continueAsaka` 按 flags 补挂缺失任务。工厂 raid 由 `GameApp.startAsakaRaid('factory')` 进入正式地图 `factory`，Boss 为 `boss_nipsel_leader`；只撤离、没打掉 Boss 不算完成。个人线不影响主线攻占进度，可在进入沙城之前反复从战术板进入。
+> 新章节只写 flags 与任务，不改 `AsakaSave.data.flow.stage`；读档时 `continueAsaka` 按 flags 补挂缺失任务。工厂 raid 由 `GameApp.startAsakaRaid('factory')` 进入正式地图 `factory`，Boss 为 `boss_nipsel_leader`；只撤离、没打掉 Boss 不算完成。个人线不影响主线攻占进度，可在进入沙城之前反复从战术板/银行进入。雪乃线是付费交易，不靠 `affection`。
 
 仍是后续：
 

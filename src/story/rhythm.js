@@ -46,6 +46,17 @@ const CHARACTER_TEMPO = {
     initial: '雪',
     color: '#e8d6ff',
   },
+  buwen: {
+    name: '布雯',
+    baseInterval: 680,
+    fastComfort: 40,
+    slowPenaltyAfter: 0,
+    quote: ['我、我跟着你。', '这个节奏……我好像会了。', '甲没卡住，别担心。'],
+    resultLine: ['我做到了。', '下次我会更稳。'],
+    avatar: 'assets/chibi/buwen.svg',
+    initial: '雯',
+    color: '#c8e05a',
+  },
   default: {
     name: '队员',
     baseInterval: 650,

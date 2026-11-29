@@ -29,6 +29,7 @@ export const ASAKA_SITES = {
 
   // 大陆银行城北支行：东城区一栋太新的玻璃楼，门朝南
   bankDoor: { x: 172, z: 33, r: 5, label: '大陆银行 · 城北支行' },
+  bankSpawn: { x: 0, z: 13, angle: 0, label: '大陆银行 · 大厅' },
 
   // 城东废车场：两条高架之间的旧修车棚，门朝南
   buwenYard: { x: 69, z: -14, r: 5.5, label: '城东废车场' },
