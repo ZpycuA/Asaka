@@ -16,6 +16,7 @@
 
 import * as THREE from 'three';
 import { ASAKA_SITES } from './sites.js';
+import { petLine } from '../home.js';
 
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const FONT = '-apple-system,"PingFang SC","Microsoft YaHei",sans-serif';
@@ -1076,33 +1077,38 @@ body.field-mode #minimap-container{opacity:.92}
   }
 
   _updateNearest(px, pz) {
-    let best = null, bestD = Infinity;
+    let best = null, bestD = Infinity, bestEff = Infinity;
     for (const s of this.stations) {
       const d = Math.hypot(px - s.x, pz - s.z);
-      if (d < (s.r || 4) && d < bestD) { best = s; bestD = d; }
+      if (d >= (s.r || 4)) continue;
+      // ★ 门/出口优先：站在门口时，交互提示必须是“离开”，不能被柜台/队友抢走。
+      const isExit = /(exit|door)$/.test(s.id || '');
+      const eff = d - (isExit ? 1.4 : 0);
+      if (eff < bestEff) { best = s; bestD = d; bestEff = eff; }
     }
-    // 队友：抚摸提示（好感为负时仍靠近，但不允许）
+    // 队友：抚摸提示（好感为负时仍靠近，但只给拒绝反应）
     let pet = null;
-    // ★ 真实队友实体（不是胶囊 NPC）：靠近时准星变抚摸样式，按互动打开面板。
+    const bestIsExit = !!(best && /(exit|door)$/.test(best.id || ''));
+    // ★ 真实队友实体（不是胶囊 NPC）：靠近时准星变抚摸样式，互动触发即时反应。
     for (const a of (this.world.allies || [])) {
       if (!a || !a.alive || !a.charId || !a.body || !a.isAlly || a.isBetrayed) continue;
       if (a.status && typeof a.status.isDowned === 'function' && a.status.isDowned()) continue;
       const d = Math.hypot(px - a.body.position.x, pz - a.body.position.z);
-      if (d < 3.2 && d < bestD) {
+      if (d < 3.2 && d < bestD - 0.4 && !bestIsExit) {
         const aff = this.app && this.app.asakaSave ? (this.app.asakaSave.data.affection[a.charId] || 0) : 0;
         const nm = a.allyName || a.charId;
         pet = {
           id: 'pet_' + a.charId,
           x: a.body.position.x, z: a.body.position.z, r: 3.2,
           label: aff < 0 ? nm + '（不愿靠近）' : '抚摸 ' + nm,
-          icon: '✋', action: aff < 0 ? null : 'home.pet', charId: a.charId,
+          icon: '✋', action: 'field.pet', charId: a.charId,
         };
         best = pet; bestD = d;
       }
     }
     this.nearestStation = best;
     const ch = document.getElementById('crosshair');
-    if (ch) ch.classList.toggle('pet', !!(best && best.action === 'home.pet'));
+    if (ch) ch.classList.toggle('pet', !!(best && best.action === 'field.pet'));
     this._showPrompt(best);
   }
 
@@ -1117,7 +1123,93 @@ body.field-mode #minimap-container{opacity:.92}
     this.elPrompt.classList.add('on');
   }
 
-  // ===================== 交互 =====================
+  // ===================== 互动 =====================
+  // ★ 抚摸 = 即时反应：她停下、转向你、头顶冒出这一句，而不是打开一个文字面板。
+  //   队伍状态/装备/好感面板只从据点的战术板进入（home.crew）。
+  petCompanion(charId) {
+    const w = this.world;
+    if (!w || !charId) return false;
+    const ally = (w.allies || []).find(a => a && a.charId === charId && a.alive && a.body);
+    if (!ally) return false;
+    if (ally.isBetrayed || w._betrayedByPlayer) {
+      this._bark3d(ally, '别过来。');
+      return true;
+    }
+    const now = performance.now();
+    if (now - (ally._lastPetAt || 0) < 2200) return true; // 防连点刷台词
+    ally._lastPetAt = now;
+    const aff = this.app && this.app.asakaSave ? (this.app.asakaSave.data.affection[charId] || 0) : 0;
+    const p = w.player;
+    if (p && p.body) {
+      ally.angle = Math.atan2(p.body.position.z - ally.body.position.z, p.body.position.x - ally.body.position.x);
+    }
+    if (aff < 0) {
+      this._bark3d(ally, '……别碰我。');
+      ally._petReactT = 0;
+      return true;
+    }
+    const parts = ['head', 'ear', 'tail', 'hand'];
+    const part = parts[Math.floor(Math.random() * parts.length)];
+    ally._petReactT = 1.35;
+    this._bark3d(ally, petLine(charId, part, aff));
+    return true;
+  }
+
+  // 3D 世界里的头顶气泡：不抢 HUD、不暂停世界，说完自己消失。
+  _bark3d(ent, text) {
+    if (!ent || !ent.mesh || !text) return;
+    const tex = this._barkTexture(text);
+    const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false, depthTest: false, toneMapped: false });
+    const sp = new THREE.Sprite(mat);
+    sp.position.set(0, 2.85, 0);
+    sp.scale.set(4.4, 1.1, 1);
+    sp.renderOrder = 999;
+    ent.mesh.add(sp);
+    setTimeout(() => {
+      try { ent.mesh && ent.mesh.remove(sp); } catch (_) {}
+      try { mat.dispose(); } catch (_) {}
+      try { tex.dispose(); } catch (_) {}
+    }, 3200);
+  }
+
+  _barkTexture(text) {
+    const c = document.createElement('canvas');
+    c.width = 512; c.height = 128;
+    const g = c.getContext('2d');
+    g.clearRect(0, 0, 512, 128);
+    // 圆角深色底，保证在浅色室内/户外都读得清
+    const r = 18;
+    g.fillStyle = 'rgba(8,10,14,.86)';
+    g.strokeStyle = 'rgba(216,170,80,.55)';
+    g.lineWidth = 2;
+    g.beginPath();
+    g.moveTo(10 + r, 8); g.lineTo(502 - r, 8); g.quadraticCurveTo(502, 8, 502, 8 + r);
+    g.lineTo(502, 120 - r); g.quadraticCurveTo(502, 120, 502 - r, 120);
+    g.lineTo(10 + r, 120); g.quadraticCurveTo(10, 120, 10, 120 - r);
+    g.lineTo(10, 8 + r); g.quadraticCurveTo(10, 8, 10 + r, 8);
+    g.closePath(); g.fill(); g.stroke();
+    // 自动换行：中文按字宽，最多两行
+    g.fillStyle = '#f2e6cf';
+    g.font = '700 34px ' + FONT;
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    const max = 15;
+    const lines = [];
+    let cur = '';
+    for (const ch of String(text)) {
+      cur += ch;
+      if (cur.length >= max) { lines.push(cur); cur = ''; }
+    }
+    if (cur) lines.push(cur);
+    const shown = lines.slice(0, 2);
+    const lh = 40;
+    const y0 = 64 - (shown.length - 1) * lh / 2;
+    shown.forEach((line, i) => g.fillText(line, 256, y0 + i * lh));
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    return tex;
+  }
+
   // 由 GameWorld._interactNearest 调用；返回 true 表示已消费这次交互。
   interactStation(st) {
     const s = st || this.nearestStation;

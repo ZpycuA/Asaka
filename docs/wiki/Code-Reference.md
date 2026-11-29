@@ -11,14 +11,19 @@
 |---|---|---|---|
 | `src/engine.js` | 引擎 | 渲染、物理、输入、事件总线、相机、音频、存档、Profile、DevConsole、i18n | 不写具体玩法数值与武器逻辑 |
 | `src/content.js` | 数据 | 所有静态表：弹药/武器/护具/敌人/角色/地图/技能/任务/效果/预设；以及 `weaponRules`（枪械逻辑参数）、`aiRules`（AI 手感）、`bossProfiles`（Boss 行为档）、`dialogue`（台词） | 不含运行时逻辑，不改 `game.js` 状态 |
-| `src/game.js` | 应用 | `GameWorld`、`HUDSystem`、AI、战斗结算、背包运行时、靶场、回放、App 流程 | 不直接改 `engine.js` 内部私有状态 |
+| `src/game.js` | 应用 | `GameWorld`（3D 世界/物理/枪械/交互）、`GameApp`（流程/存档/模式）、战斗结算、背包运行时、靶场、回放 | 不直接改 `engine.js` 内部私有状态；AI/HUD/任务/动作已拆出，见下 |
+| `src/ai.js` | 应用·AI | 敌兵/队友/Boss/Moments 的感知、决策、移动、开火；和平现场的队友跟随状态机（`_updateFieldCompanion`）；镜片反光规避（`_glintDodge`） | 不写存档、不直接生成/销毁实体 |
+| `src/hud.js` | UI | 状态/护甲/弹药/声纹/小地图/状态图标/撤离进度/提示/训练场数据渲染 | 只读 world/player；不写存档、不播剧情 |
+| `src/action.js` | 应用·动作 | 需要时间 + 可打断 + 有完成/取消回调的动作进程 | 同时只允许一个主动进程 |
+| `src/tasks.js` | 任务·运行时 | 任务栏/任务页/小地图点的运行时刷新；`start/advance/complete/reconcileCurrent` | 不写任务文本；状态只走 AsakaSave |
+| `src/combat-constants.js` | 数据·常数 | `COMBAT`、`PART_MAX_HP`、`WOUND_*`、`FIST_DEF`、负面状态白名单 | 只放冻结常量，不放运行时逻辑 |
 | `src/inventory.js` | 数据层 | 二维网格、容器、装备、弹链辅助、序列化 | 不依赖 UI/Three.js |
 | `src/story.js` | 剧情机制 | 逐字/限时选择、条件、效果分发、总结算、语音接口 | 不写剧情文本、不改存档结构 |
 | `src/story/asaka.prologue.js` | 剧情数据 | 序章节点/选择/效果/条件/音游触发 | 不调用运行时函数 |
 | `src/story/rhythm.js` | 结算音游 | 四轨音游、氛围/默契、角色节奏偏好、结算框 | 不直接写存档 |
-| `src/home.js` | 据点 UI | 大厅/仓库入口/队伍角色面板/抚摸/装备建议/神庙/出战站位 | 只写 AsakaSave，不直接改世界战斗数据 |
+| `src/home.js` | 据点 UI | 大厅/仓库入口/队伍角色面板/抚摸台词 `petLine`/装备建议/神庙/出战站位 | 只写 AsakaSave，不直接改世界战斗数据；抚摸本身由现场 `field.js` 播 |
 | `src/missions.js` | 任务 | 当前主线、阶段、任务页、小地图点位；任务点支持 `site` 坐标引用 | 只通过 AsakaSave 写任务状态 |
-| `src/asaka/field.js` | 现场 | 街区/住所/土地管理部/神庙的 3D 网格、NPC、平民、交互站点、任务光柱；`getFieldLayout()` 生成室内碰撞 | 只读存档；不播剧情、不写任务进度 |
+| `src/asaka/field.js` | 现场 | 街区/住所/土地管理部/神庙的 3D 网格、NPC、平民、交互站点、任务光柱、队友头顶气泡（`petCompanion`）；`getFieldLayout()` 生成室内碰撞 | 只读存档；不播剧情、不写任务进度；不再用 DOM 面板承载抚摸 |
 | `src/asaka/deploy.js` | 出战规划 | 全屏大地图、插入区、自由拖拽队员、角色/战术、阵型模板与落点校验；`plan → GameApp.startAsakaDeployment` | 不读写存档、不直接开战 |
 | `src/asaka/sites.js` | 坐标表 | 城北所有剧情门/出生点/插入区/目标/区域控制的唯一坐标真相源 | 不写逻辑，不依赖 Three.js |
 | `assets/chibi/*.svg` | 角色占位 | 凯特/玲娜/不闻的 Q 版占位立绘；缺失时角色面板用首字占位 | 不是最终美术，替换时保持同名路径 |
@@ -692,8 +697,13 @@ _aiMoveTo(enemy, tx, tz, speed, dt)
 
 ## 9. 主模式 / 剧情 / 计划树（v3.3.0）
 
-- `GameApp.showTitle()` → 主大厅；`startAsakaNewGame()` 建立 `AsakaSave` 新档并写 `prologue_start` keyframe；`continueAsaka({nodeId})` 读重要节点，`continueAsaka({})` 读 latest；退出/切后台/行动结束写 `saveLatest()`。
+- `GameApp.showTitle()` → 主大厅；`startAsakaNewGame()` 建立 `AsakaSave` 新档并写 `prologue_start` keyframe；`continueAsaka({nodeId})` 优先读计划树关键帧，`continueAsaka({})` 直接读当前 `data`（不再用 latest 覆盖），退出/切后台/行动结束写 `saveLatest()`。
+- **剧情事务（2026-11-29）**：`StoryPlayer` 开始章节时调用 `AsakaSave.beginStory()`，保存“章节开始前”的完整快照并挂起普通写盘；演出中入队/任务/买房只改内存。章节正常结束调 `endStory()` 统一落地；中途退出/崩溃后 `continueAsaka()` 检测到 `pendingStory`，先 `rollbackStory()` 整份回滚，再自动从本章开头重播。禁止在节点中途恢复，避免双重语义。
+- **存档自检**：`GameApp._repairSaveIntegrity()` 在每次读档时修正“半入队/双任务进行中/未买房却 free/已买房却 to_office”等旧档不一致；只依据 `storySeen` 与住所/任务事实，不靠 `partyGear` 猜入队。
 - `GameWorld._updateStoryTriggers(dt)` 读取 `layout.storyTriggers`；进入半径后调用 `world.startStory(chapterId)` → `StoryPlayer.play()`。
-- `StoryPlayer` 暂停世界、隐藏 HUD、播放章节、在 `onStoryStart/onStoryEnd` 写重要节点 keyframe。演出中禁止存档、暂停、背包与设置。
+- `StoryPlayer` 暂停世界、隐藏全部 HUD（`#hud` / `#field-ui`）、播放章节、在 `onStoryStart/onStoryEnd` 写重要节点 keyframe。演出中禁止存档、暂停、背包与设置。
+- 战斗记录：`_onMatchEnd` 把主模式日志压成纯数据写入 `data.lastReport`；死亡结算页可看回放/记录，回据点后可在终端回看。
+- 背叛：`_triggerBetrayal()` 写入 `data.betrayal`；结算/退出/读档时 `_applyBetrayalOutcome()` 让幸存者永久离队，不随读档复活。
+- 队友现场行为：`AISystem._updateFieldCompanion()` 负责和平现场的列队跟随/让路/门口不堵人/抚摸反应；`FieldSystem.petCompanion()` 只播头顶气泡和轻跳，不再打开队伍面板。
 - 设置快照：`ModeSettings.capture/apply`；旧 `save.data.flags.profileConfig` 只在首次升级时迁移到 Straight 快照，之后不再读写。
 - 剧情数据扩展：在 `src/story/` 新建章节文件，保持 `{ id,title,start,autoSaveNode,nodes }` 结构，并在 `story.js` 的 `getStoryChapter` 注册；计划树节点在 `asaka-plan.js` 增加，并把重要节点 id 加进 `asakaSave.js` 的 `KEY_NODES`。

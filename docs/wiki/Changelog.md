@@ -5,6 +5,44 @@
 
 ---
 
+## 2026-11-29 · 第二十轮：剧情事务化 / 存档自检 / 队友现场 AI / 拆分模块
+
+**原因**
+- 剧情中途退出再读档：队友已经入队、剧情却没看完、两个任务同时“进行中”，再走接头点已经没反应。
+- 买完房后被卡在门里，只能打队友；被队友打死后读档，死亡记录丢失，背叛状态也不留存。
+- 剧情演出时 HUD 没收干净；队友在和平现场站着不动，还会堵门。
+- Straight 模式：AI 打空第一梭后不换弹、只会近战；狙击镜反光没有形成“发现→躲避”的完整反应；玩家会卡进墙角/门框。
+- `game.js` 过长，主逻辑需要拆分。
+
+**新行为**
+- **剧情事务**：`AsakaSave.beginStory/endStory/rollbackStory`。章节开始保存完整快照并挂起写盘；正常结束统一落地；中途退出/崩溃读档时先回滚再自动重播本章。`pendingStory` 使“半入队/半任务”不再可能落盘。
+- **存档自检**：`GameApp._repairSaveIntegrity()` 修正旧档：未看 `asaka.meet` 却已入队 → 回滚队伍/双任务并回到 `to_meet`；看过后未推进 → 补 `to_office`/`to_home`/`free`。
+- **入队判定**：不再用 `partyGear` 猜入队（新档自带配装表，旧逻辑导致第一次读档就凭空多出凯特/玲娜）。
+- **死亡/背叛**：主模式日志压成纯数据写 `data.lastReport`，结算页有“战斗记录/死亡回放”，回据点后终端可回看；`data.betrayal` 让幸存背叛者永久离队。玩家在和平现场不再继承上一局倒地状态。
+- **主线完整性**：共通线结束前，凯特/玲娜战死按“重伤撤离”处理（不退队、不回档），保证主线不断；背叛击杀不受保护。
+- **HUD**：`story-mode` 隐藏整个 `#hud` 与 `#field-ui`，台词不再压在血条/弹药/交互提示上。
+- **队友现场 AI**：`AISystem._updateFieldCompanion()` 列队跟随、让路、门口不堵人、落队脱困；剧情开始时 `_gatherPartyForStory()` 把队伍聚到玩家身边。
+- **抚摸**：现场按互动只播头顶气泡 + 轻跳 + 台词（`field.petCompanion`），不再打开 DOM 面板；队伍状态仍从据点战术板进入。台词唯一来源 `home.js/petLine`。
+- **Straight AI**：AI 换弹增加“真实库存 + 影子备弹”双账本；打空后不再因 reserve 误判切近战，近战一轮后只要有弹就切回枪械。
+- **狙击镜反光**：敌我双方狙击手都会产生反光；看到反光的一方（敌兵/队友/玩家）进入 `_glintDodge` 找掩体/侧闪，不再站着对枪。
+- **玩家脱困**：物理步进后 `_unstickPlayer()` 检测“有移动输入但速度接近 0”，沿 12 个方向找最近空位挪出，避免永久卡缝。
+- **拆分**：`ai.js`、`hud.js`、`action.js`、`tasks.js`、`combat-constants.js` 从 `game.js` 拆出；`game.js` 从 28144 行降到约 23860 行。
+
+**影响文件**
+`src/game.js`、`src/ai.js`、`src/hud.js`、`src/action.js`、`src/tasks.js`、`src/combat-constants.js`、`src/asakaSave.js`、`src/story.js`、`src/asaka/field.js`、`src/home.js`、`index.html`、`docs/wiki/Code-Reference.md`、`docs/wiki/Changelog.md`、`docs/wiki/Story-And-Missions.md`。
+
+**验证**
+- 所有 27 个 `src/**/*.js` 通过语法解析；新模块无循环依赖（`field → home` 单向）。
+- 剧情中途退出→继续：回到章节开头，队伍/任务与章节前一致，自动续播。
+- 买完房：队友让路，门口交互优先“离开”，不再被柜台/队友抢提示。
+- 主模式死亡：结算页有战斗记录/死亡回放；回据点终端可回看；背叛者不再出现在队伍。
+- Straight：AI 打空后换弹/切枪；看到镜片反光会躲；卡缝 0.8 秒后自动脱困。
+
+**兼容性**
+- 旧存档自动修复；`pendingStory`/`lastReport` 缺失时按空处理。旧版 `home.pet` 站点仍兼容，但现在只触发即时反应，不再开面板。
+
+---
+
 ## 2026-11-29 · 第十九轮：布雯/黑奈契个人线、文风改版
 
 **原因**

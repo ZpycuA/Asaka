@@ -16,8 +16,34 @@ function esc(s){
   return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
-const AFF_WORD = (v) => {
-  if (v < -6) return '厌恶';
+// ★ 抚摸台词唯一真相源：据点面板与 3D 现场（field.js）共用。
+//   面板里是文字，现场里是“她抬头说一句 + 轻跳”的即时反应。
+export function petLine(id, part, aff){
+  if (aff < 0) return '她侧过身，不让你碰。';
+  const lines = {
+    kate: {
+      head: aff >= 7 ? '……别摸。再摸一下。' : '她偏了偏头，没躲开。',
+      ear: '耳朵不行！她拍开你的手，但没用力。',
+      tail: '尾巴甩了一下，正好打在你腿上。',
+      hand: '她握住你的手，检查了一下你指节上的伤。',
+    },
+    lingna: {
+      head: aff >= 7 ? '嗯……再摸一会儿。' : '她眯起眼，没有躲。',
+      ear: '她咬了你一口。很轻，像在确认什么。',
+      tail: '尾巴绕上你的手腕，收紧了一点。',
+      hand: '她抓了抓你的手指，像猫踩奶。',
+    },
+    buwen: {
+      head: '她低头配合了一下，盔甲发出响声。',
+      ear: '她把你的手按开：“别碰甲缝。”',
+      tail: '尾巴在盔甲外面敲了一下。',
+      hand: '她把手套脱了，和你握了一下。',
+    },
+  };
+  return (lines[id] && lines[id][part]) || '她没有反应。';
+}
+
+const AFF_WORD = (v) => {  if (v < -6) return '厌恶';
   if (v < 0) return '敌意';
   if (v < 2) return '冷淡';
   if (v < 4) return '稍微在意';
@@ -527,9 +553,8 @@ export class HomeScreen {
            <div class="pet-r" id="pet-r-${id}">${canPet ? '她允许你靠近。' : '她侧过身，不让你碰。'}</div>
          </div>`
       : `<div class="pet-zone"><div class="home-row">
-           <button class="home-btn" data-pet-open="${id}" ${canPet ? '' : 'disabled'}>靠近抚摸</button>
            <button class="home-btn" data-gear="${id}">查看 / 更换装备</button>
-         </div><div class="pet-r">${canPet ? '好感不为负，可以在住所里摸摸她。' : '她对你还没有好脸色，不让你碰。'}</div></div>`;
+         </div><div class="pet-r">${canPet ? '想摸她，就到她身边按互动——她会自己回应，不需要在这里点。' : '她对你还没有好脸色，不让你碰。'}</div></div>`;
 
     this.elBody.innerHTML = `<div class="char-panel">
       <div class="char-portrait">
@@ -573,28 +598,7 @@ export class HomeScreen {
   }
 
   _petText(id, part, aff){
-    if (aff < 0) return '她侧过身，不让你碰。';
-    const lines = {
-      kate: {
-        head: aff >= 7 ? '……别摸。再摸一下。' : '她偏了偏头，没躲开。',
-        ear: '耳朵不行！她拍开你的手，但没用力。',
-        tail: '尾巴甩了一下，正好打在你腿上。',
-        hand: '她握住你的手，检查了一下你指节上的伤。',
-      },
-      lingna: {
-        head: aff >= 7 ? '嗯……再摸一会儿。' : '她眯起眼，没有躲。',
-        ear: '她咬了你一口。很轻，像在确认什么。',
-        tail: '尾巴绕上你的手腕，收紧了一点。',
-        hand: '她抓了抓你的手指，像猫踩奶。',
-      },
-      buwen: {
-        head: '她低头配合了一下，盔甲发出响声。',
-        ear: '她把你的手按开：“别碰甲缝。”',
-        tail: '尾巴在盔甲外面敲了一下。',
-        hand: '她把手套脱了，和你握了一下。',
-      },
-    };
-    return (lines[id] && lines[id][part]) || '她没有反应。';
+    return petLine(id, part, aff);
   }
 
   // 3D 住所里靠近队友时，由 GameApp.fieldAction('home.pet') 打开。

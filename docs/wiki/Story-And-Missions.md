@@ -20,6 +20,16 @@
 
 剧情只向 `GameApp` 发“效果”，由 `GameApp.applyStoryEffects / startMission / applyRhythmResult` 落地。
 
+### 0.1 剧情事务（2026-11-29）
+
+- 进入章节：`App.onStoryStart` → `AsakaSave.beginStory(chapterId)`。
+  - 保存章节开始前的完整快照（`pendingStory.snapshot`：flags/好感/队伍/任务/住所/库存/flow）；
+  - `suspend = true`：演出中所有 `save()` 被挡住，`party`/`mission` 等效果只改内存。
+- 正常结束：`App.onStoryEnd` → `AsakaSave.endStory(chapterId)`，随后统一写 flags/队伍/任务/里程碑。
+- 中途退出/崩溃：读档时 `continueAsaka` 发现 `pendingStory` → `rollbackStory()` 整份回滚 → 进入现场后自动从本章**开头**重播。
+- 禁止“从节点中间恢复”：章节内分支/临时状态多，从中间恢复会产生双重语义；重播是唯一安全解。
+- 旧档不一致：`GameApp._repairSaveIntegrity()` 在读档时修正“未看 `asaka.meet` 却已入队 / 两节任务同时进行 / 未买房却 free / 已买房却 to_office”。
+
 ---
 
 ## 1. 章节节点字段

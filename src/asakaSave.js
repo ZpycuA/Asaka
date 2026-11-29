@@ -76,6 +76,12 @@ function emptyData(){
     latest: null,
     // 所有重要节点快照（可回档）
     keyframes: {},
+    // ★ 剧情事务：进入章节时记下“章节开始前的完整快照”。
+    //   演出途中退出/崩溃后，读档先回滚到这份快照，再从章节开头重播，
+    //   避免“队友已入队、剧情却没看完、两个任务同时进行中”的半截状态。
+    pendingStory: null,
+    // ★ 上一场战斗/死亡记录：主模式死亡后也能在据点终端回看。
+    lastReport: null,
   };
 }
 
@@ -114,6 +120,8 @@ export class AsakaSave {
       if (data.lockedGameplay === undefined) data.lockedGameplay = null;
       if (!data.keyframes || typeof data.keyframes !== 'object') data.keyframes = {};
       if (!data.latest || typeof data.latest !== 'object') data.latest = null;
+      if (data.pendingStory && typeof data.pendingStory !== 'object') data.pendingStory = null;
+      if (data.lastReport && typeof data.lastReport !== 'object') data.lastReport = null;
       // v1 只有一个 autosave：迁移成“该节点的 keyframe + 最新状态”。
       if (parsed.autosave && parsed.autosave.nodeId) {
         const a = parsed.autosave;
@@ -153,6 +161,8 @@ export class AsakaSave {
     this.data.lockedGameplay = null;
     this.data.flow = { stage: 'intro', location: 'city' };
     this.data.assee = 120;
+    this.data.pendingStory = null;
+    this.data.lastReport = null;
     this._unlock('root');
     this._unlock('prologue_start');
     this.save();
@@ -202,6 +212,9 @@ export class AsakaSave {
       credits: this.data.credits || 0,
       home: JSON.parse(JSON.stringify(this.data.home || {})),
       missions: JSON.parse(JSON.stringify(this.data.missions || {})),
+      // ★ 背叛记录跟着快照回滚：否则回档到背叛前，flags 回去了、betrayal 仍 applied，
+      //   下次读档又会把队友踢走。
+      betrayal: this.data.betrayal ? JSON.parse(JSON.stringify(this.data.betrayal)) : null,
       flow: JSON.parse(JSON.stringify(this.data.flow || {})),
       assee: Number(this.data.assee || 0),
       lockedGameplay: this.data.lockedGameplay ? JSON.parse(JSON.stringify(this.data.lockedGameplay)) : null,
@@ -321,6 +334,7 @@ export class AsakaSave {
     if (typeof snap.credits === 'number') this.data.credits = snap.credits;
     if (snap.home) this.data.home = JSON.parse(JSON.stringify(snap.home));
     if (snap.missions) this.data.missions = JSON.parse(JSON.stringify(snap.missions));
+    if (snap.betrayal !== undefined) this.data.betrayal = snap.betrayal ? JSON.parse(JSON.stringify(snap.betrayal)) : null;
     // ★ 旧关键帧没有 flow：置空，让 GameApp.continueAsaka 从 flags/队伍/住所重新推断，
     //   不能沿用“当前”流程，否则回档到序章却站在已买房的阶段。
     if (snap.flow) this.data.flow = JSON.parse(JSON.stringify(snap.flow));
@@ -353,6 +367,88 @@ export class AsakaSave {
 
   hasSeenStory(chapterId){
     return !!this.data.storySeen[chapterId];
+  }
+
+  /* ---------------- 剧情事务 ----------------
+     约定：
+       · beginStory 在章节第一帧前调用，保存“章节开始前”的快照并挂起普通写盘；
+       · 演出期间所有 save() 都被 suspend 挡住，不再出现“队友先入队、章节没结束”；
+       · endStory 在章节正常结束时调用，恢复写盘并清掉事务；
+       · rollbackStory 在读档发现未完成章节时调用，整份回到章节开始前。
+     不存“章节中间节点”是有意为之：剧情文本有分支和临时状态，从节点中间恢复
+     比重播一遍更容易产生双重语义。重播是唯一安全解。 */
+  beginStory(chapterId, meta = {}){
+    if (!chapterId) return false;
+    const old = this.data.pendingStory;
+    // 同一章重播（读档恢复）不覆盖快照；不同章说明上一章被异常中断，
+    // 先回滚旧事务，避免把“演到一半的状态”当成新章节的起点。
+    if (old && old.chapter !== chapterId) this.rollbackStory();
+    const old2 = this.data.pendingStory;
+    if (!old2 || old2.chapter !== chapterId || !old2.snapshot) {
+      // 先解除挂起，才能把事务本身写进 storage；事务写完再挂起正式演出。
+      this.suspend = false;
+      this.data.pendingStory = {
+        chapter: chapterId,
+        at: nowIso(),
+        location: meta.location || null,
+        stage: meta.stage || null,
+        // 完整快照：flags/好感/队伍/任务/住所/库存/flow 全部回到章节前。
+        snapshot: this._snapshot(this.data.node, { chapter: chapterId, label: '剧情开始前' }),
+      };
+      this.save({ force: true });
+    }
+    this.suspend = true;
+    return true;
+  }
+
+  endStory(chapterId){
+    this.suspend = false;
+    const p = this.data.pendingStory;
+    if (!p || !chapterId || p.chapter === chapterId) this.data.pendingStory = null;
+    // 不在这里落盘：随后 onStoryEnd 会写 flags/队伍/节点，一次性保存更安全。
+    return true;
+  }
+
+  // 返回 { chapter, location, stage }；没有待恢复章节时返回 null。
+  rollbackStory(){
+    const p = this.data.pendingStory;
+    if (!p) return null;
+    if (!p.snapshot) {
+      // 旧版/损坏的事务没有快照：清掉标记，按当前数据继续，不要让读档永远卡在“待恢复”。
+      this.suspend = false;
+      this.data.pendingStory = null;
+      this.save({ force: true });
+      return null;
+    }
+    const out = { chapter: p.chapter, location: p.location || null, stage: p.stage || null };
+    this.suspend = false;
+    // 先摘掉事务，再恢复快照，避免 restoreSnapshot 的 save() 把事务又写回去。
+    this.data.pendingStory = null;
+    this.restoreSnapshot(p.snapshot);
+    this.data.pendingStory = null;
+    this.save({ force: true });
+    return out;
+  }
+
+  hasPendingStory(){
+    return !!(this.data && this.data.pendingStory && this.data.pendingStory.chapter);
+  }
+
+  // 战斗记录只留最近一份，避免 localStorage 被整场日志撑爆。
+  setLastReport(report){
+    if (!report) return;
+    try {
+      this.data.lastReport = {
+        at: Date.now(),
+        success: !!report.success,
+        stats: report.stats || null,
+        summary: report.summary || null,
+        killer: report.killer || null,
+        entries: Array.isArray(report.entries) ? report.entries.slice(-120) : [],
+        scene: report.scene || null,
+      };
+      this.save({ force: true });
+    } catch (e) { console.warn('[AsakaSave] 战斗记录写入失败', e); }
   }
 
   // 计划树节点状态：current / completed / locked

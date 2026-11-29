@@ -261,6 +261,7 @@ export class StoryPlayer {
     if (this.elGateReason) this.elGateReason.textContent = reason || '你身上的伤还没处理。先回去把血止住，再走这段路。';
     document.getElementById('story-ui')?.classList.add('on');
     document.getElementById('game-screen')?.classList.add('story-mode');
+    document.body.classList.add('story-mode');
     this.elGate?.classList.add('on');
     this._stopVoice();
   }
@@ -300,6 +301,7 @@ export class StoryPlayer {
     if (!this.playing) {
       document.getElementById('story-ui')?.classList.remove('on');
       document.getElementById('game-screen')?.classList.remove('story-mode');
+      document.body.classList.remove('story-mode');
     }
   }
 
@@ -340,6 +342,7 @@ export class StoryPlayer {
     if (this.world) this.world._storyPlaying = true;
     document.getElementById('story-ui')?.classList.add('on');
     document.getElementById('game-screen')?.classList.add('story-mode');
+    document.body.classList.add('story-mode');
     const mobile = document.getElementById('mobile-controls');
     if (mobile) mobile.style.display = 'none';
     if (document.pointerLockElement) { try { document.exitPointerLock(); } catch (_) {} }
@@ -808,6 +811,7 @@ export class StoryPlayer {
     const chapterId = this.chapter ? this.chapter.id : null;
     document.getElementById('story-ui')?.classList.remove('on');
     document.getElementById('game-screen')?.classList.remove('story-mode');
+    document.body.classList.remove('story-mode');
     if (this.world) {
       this.world._storyPlaying = false;
       if (this.pausedByStory) {
@@ -840,6 +844,7 @@ export class StoryPlayer {
     this.elGate?.classList.remove('on');
     document.getElementById('story-ui')?.classList.remove('on');
     document.getElementById('game-screen')?.classList.remove('story-mode');
+    document.body.classList.remove('story-mode');
     if (this.world) {
       this.world._storyPlaying = false;
       if (this.pausedByStory || this._gatePausedWorld) {
