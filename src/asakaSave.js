@@ -58,6 +58,14 @@ function emptyData(){
     missions: { current: null, active: {}, done: {} },
     // 主模式建立新档时是否已锁定玩法模板
     profileLocked: null,
+    // ★ 游戏性设置一旦在新档开始时确定，就不能在这个存档里改。
+    //   lockedGameplay 保存当时的完整快照，切回大厅/设置页时强制恢复。
+    lockedGameplay: null,
+    // ★ 主流程阶段：intro / to_meet / to_office / to_home / free / deploy
+    //   只由 GameApp 写；field 只读，用来决定场景里摆哪些人、开哪些门。
+    flow: { stage: 'intro', location: 'city' },
+    // ★ 祭祀用的 Assee（不是信用点）。只能从 Assee 容器/任务获得。
+    assee: 0,
     // 关键选择轨迹
     trail: [],
     // 主模式当前库存（序列化后的 Inventory；与 Straight 的 save.data.inventory 完全独立）
@@ -75,6 +83,9 @@ export class AsakaSave {
   constructor(){
     this.key = STORAGE_KEY;
     this.data = this._read();
+    // ★ 剧情演出期间挂起写盘：节点 effects 只改内存，章节结束/退出时才落地。
+    //   saveLatest 会强制写（真退出不能丢档），普通 save/keyframe 会被忽略。
+    this.suspend = false;
   }
 
   _read(){
@@ -98,6 +109,9 @@ export class AsakaSave {
       if (typeof data.credits !== 'number') data.credits = 0;
       if (!data.home || typeof data.home !== 'object') data.home = { purchased: false, node: null };
       if (!data.missions || typeof data.missions !== 'object') data.missions = { current: null, active: {}, done: {} };
+      if (!data.flow || typeof data.flow !== 'object') data.flow = { stage: 'intro', location: 'city' };
+      if (typeof data.assee !== 'number') data.assee = data.home && data.home.purchased ? 120 : 120;
+      if (data.lockedGameplay === undefined) data.lockedGameplay = null;
       if (!data.keyframes || typeof data.keyframes !== 'object') data.keyframes = {};
       if (!data.latest || typeof data.latest !== 'object') data.latest = null;
       // v1 只有一个 autosave：迁移成“该节点的 keyframe + 最新状态”。
@@ -121,6 +135,7 @@ export class AsakaSave {
 
   // 新游戏：清空主模式进度；不在任何剧情演出里调用。
   newGame(){
+    this.suspend = false;
     this.data = emptyData();
     this.data.started = true;
     this.data.createdAt = Date.now();
@@ -135,21 +150,28 @@ export class AsakaSave {
     this.data.home = { purchased: false, node: null };
     this.data.missions = { current: null, active: {}, done: {} };
     this.data.profileLocked = null;
+    this.data.lockedGameplay = null;
+    this.data.flow = { stage: 'intro', location: 'city' };
+    this.data.assee = 120;
     this._unlock('root');
     this._unlock('prologue_start');
     this.save();
     return this.data;
   }
 
-  save(){
+  // opts.notify：只有“自动存档/退出存档”才点亮右上角图标；普通字段写入保持静默。
+  save(opts = {}){
+    if (this.suspend && !opts.force) return false;
     try {
       this.data.updatedAt = Date.now();
       localStorage.setItem(this.key, JSON.stringify(this.data));
-      try {
-        if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
-          window.dispatchEvent(new CustomEvent('asaka-saved', { detail: { at: this.data.updatedAt, node: this.data.node } }));
-        }
-      } catch (_) {}
+      if (opts && opts.notify) {
+        try {
+          if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+            window.dispatchEvent(new CustomEvent('asaka-saved', { detail: { at: this.data.updatedAt, node: this.data.node, kind: opts.kind || 'auto' } }));
+          }
+        } catch (_) {}
+      }
       return true;
     } catch (e) {
       console.warn('[AsakaSave] 写入失败', e);
@@ -180,6 +202,9 @@ export class AsakaSave {
       credits: this.data.credits || 0,
       home: JSON.parse(JSON.stringify(this.data.home || {})),
       missions: JSON.parse(JSON.stringify(this.data.missions || {})),
+      flow: JSON.parse(JSON.stringify(this.data.flow || {})),
+      assee: Number(this.data.assee || 0),
+      lockedGameplay: this.data.lockedGameplay ? JSON.parse(JSON.stringify(this.data.lockedGameplay)) : null,
       inventory: this.data.inventory ? JSON.parse(JSON.stringify(this.data.inventory)) : null,
       party: this.data.party ? JSON.parse(JSON.stringify(this.data.party)) : {},
     };
@@ -211,7 +236,7 @@ export class AsakaSave {
     this.data.node = nodeId;
     this._unlock(nodeId);
     this.data.keyframes[nodeId] = this._snapshot(nodeId, extra);
-    return this.save();
+    return this.save({ notify: true, kind: 'auto' });
   }
 
   // 兼容旧调用名
@@ -220,10 +245,15 @@ export class AsakaSave {
   }
 
   // 退出前最新状态：唯一，覆盖前一次。
+  // extra.notify === false 时静默写（切后台/锁屏），不点亮退出存档图标。
   saveLatest(extra = {}){
     if (!this.data.started) return false;
-    this.data.latest = this._snapshot(this.data.node, extra);
-    return this.save();
+    const notify = extra.notify !== false;
+    const clean = Object.assign({}, extra);
+    delete clean.notify;
+    this.data.latest = this._snapshot(this.data.node, clean);
+    // force：演出中途退出也必须落盘，否则“退出一定存档”的承诺不成立。
+    return this.save({ notify, kind: 'exit', force: true });
   }
 
   getLatest(){
@@ -247,6 +277,7 @@ export class AsakaSave {
 
   restoreSnapshot(snap){
     if (!snap) return false;
+    this.suspend = false;
     this.data.node = snap.nodeId || this.data.node;
     this.data.flags = Object.assign({}, snap.flags || {});
     this.data.affection = Object.assign({}, snap.affection || {});
@@ -260,6 +291,12 @@ export class AsakaSave {
     if (typeof snap.credits === 'number') this.data.credits = snap.credits;
     if (snap.home) this.data.home = JSON.parse(JSON.stringify(snap.home));
     if (snap.missions) this.data.missions = JSON.parse(JSON.stringify(snap.missions));
+    // ★ 旧关键帧没有 flow：置空，让 GameApp.continueAsaka 从 flags/队伍/住所重新推断，
+    //   不能沿用“当前”流程，否则回档到序章却站在已买房的阶段。
+    if (snap.flow) this.data.flow = JSON.parse(JSON.stringify(snap.flow));
+    else this.data.flow = null;
+    if (typeof snap.assee === 'number') this.data.assee = snap.assee;
+    if (snap.lockedGameplay !== undefined) this.data.lockedGameplay = snap.lockedGameplay ? JSON.parse(JSON.stringify(snap.lockedGameplay)) : null;
     if (snap.inventory) this.data.inventory = JSON.parse(JSON.stringify(snap.inventory));
     if (snap.party) this.data.party = JSON.parse(JSON.stringify(snap.party));
     this._unlock(this.data.node);

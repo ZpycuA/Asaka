@@ -43,7 +43,12 @@ export const ASAKA_PLAN = {
       autosave: true,
     },
     {
-      id: 'bank_job', label: '大陆银行', sub: '钱与账本', x: 344, y: 316, parent: 'first_deployment',
+      id: 'factory', label: 'NF-17C 工厂', sub: '铁与账本', x: 500, y: 274, parent: 'first_deployment',
+      desc: '谢廖沙顿的工厂。货运单的终点，也是银行账本的一页。打进去，你会看见胜利后面站着谁。',
+      chapter: 'asaka.factory_after',
+    },
+    {
+      id: 'bank_job', label: '大陆银行', sub: '钱与账本', x: 344, y: 316, parent: 'factory',
       desc: '大陆银行不是敌人，至少现在不是。雪乃会记住每一位来存东西的客人，也会记住谁欠了她的账。',
     },
     {
@@ -59,9 +64,19 @@ export const ASAKA_PLAN = {
       desc: '沙城那一夜之后，黑奈家只剩她一个。她不关心你的政治，只关心谁能让她重新走回沙城。',
     },
     {
-      id: 'before_sandcity', label: '沙城之前', sub: '关键节点', x: 500, y: 232, parent: 'first_deployment',
-      desc: '所有路线在这里收束。进入沙城前，小队会最后一次清点弹药与名字。这是最后一个能回头的自动存档。',
+      id: 'before_sandcity', label: '沙城之前', sub: '可回头', x: 500, y: 232, parent: 'first_deployment',
+      desc: '所有路线在这里收束。进入沙城前，小队会最后一次清点弹药与名字。这是最后一次回头。',
       autosave: true,
+    },
+    {
+      id: 'kate_line', label: '凯特线', sub: '个人', x: 180, y: 274, parent: 'first_deployment',
+      desc: '凯特把最软的一面只留给你。这是一条与攻占无关、只与两个人有关的路。',
+      chapter: 'asaka.kate_route',
+    },
+    {
+      id: 'lingna_line', label: '玲娜线', sub: '个人', x: 180, y: 348, parent: 'first_deployment',
+      desc: '玲娜不是会先开口的人。但如果对方是你，她愿意先迈一步。',
+      chapter: 'asaka.lingna_route',
     },
     {
       id: 'end_te', label: 'TE · 沙城覆灭', sub: '结局一', x: 664, y: 132, parent: 'before_sandcity', ending: true,

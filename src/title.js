@@ -46,13 +46,13 @@ export class TitleScreen {
         <div class="title-bg-vignette"></div>
       </div>
       <nav class="title-nav">
-        ${item('title-new', '开始游戏', 'NEW GAME', '开启一份主模式新存档')}
-        ${item('title-continue', '继续游戏', 'CONTINUE', '读取退出前的最新状态')}
-        ${item('title-home', '据点', 'HOME BASE', '队伍、仓库、神庙与出战准备')}
-        ${item('title-plan', '计划树', 'PLAN TREE', '剧情轨迹与存档管理')}
-        ${item('title-straight', 'Straight 模式', 'STRAIGHT', '硬核撤离 · 独立战斗模式')}
+        ${item('title-new', '开始游戏', 'NEW GAME', '从城南旧公路，走进这座城')}
+        ${item('title-continue', '继续游戏', 'CONTINUE', '回到上次停下的地方')}
+        ${item('title-home', '据点', 'HOME BASE', '那间还亮着灯的旧仓库')}
+        ${item('title-plan', '计划树', 'PLAN TREE', '看看你走到了哪一根枝上')}
+        ${item('title-straight', 'Straight 模式', 'STRAIGHT', '不写故事，只写弹道')}
         ${item('title-about', '关于', 'ABOUT', '')}
-        ${item('title-settings', '设置', 'SETTINGS', '主模式设置')}
+        ${item('title-settings', '设置', 'SETTINGS', '手感、画面与声音')}
         <div id="title-save-hint" class="title-save-hint"></div>
       </nav>`;
     this.planTree = new PlanTree(this.app);
@@ -90,8 +90,8 @@ export class TitleScreen {
     if (note) {
       const latest = has ? save.getLatest() : null;
       note.textContent = has
-        ? (latest ? '最新状态 · ' + this._time(latest.at) : '读取最近的主模式进度')
-        : '没有找到主模式存档';
+        ? (latest ? '上一次离开时 · ' + this._time(latest.at) : '回到你上次停下的地方')
+        : '还没有人在这座城里住下';
     }
     const homeBtn = this.root.querySelector('#title-home');
     if (homeBtn) {
@@ -99,16 +99,16 @@ export class TitleScreen {
       homeBtn.disabled = !owned;
       homeBtn.classList.toggle('locked', !owned);
       const noteEl = homeBtn.querySelector('.ti-note');
-      if (noteEl) noteEl.textContent = owned ? '队伍、仓库、神庙与出战准备' : '完成序章买房后开放';
+      if (noteEl) noteEl.textContent = owned ? '那间还亮着灯的旧仓库' : '买下城北的房子之后';
     }
     const hint = this.root.querySelector('#title-save-hint');
     if (hint) {
       if (has) {
         const latest = save.getLatest();
         const auto = save.getAutosave();
-        hint.innerHTML = `<span class="dot"></span>${latest ? '退出前状态 · ' + this._time(latest.at) : '已抵达关键节点 · ' + this._esc(this._nodeName((auto && auto.nodeId) || save.data.node))}`;
+        hint.innerHTML = `<span class="dot"></span>${latest ? '上一次离开时 · ' + this._time(latest.at) : '走到了 · ' + this._esc(this._nodeName((auto && auto.nodeId) || save.data.node))}`;
       } else {
-        hint.innerHTML = '<span class="dot dim"></span>尚未建立主模式存档';
+        hint.innerHTML = '<span class="dot dim"></span>还没有在这座城里住下';
       }
     }
   }
@@ -130,28 +130,37 @@ export class TitleScreen {
   _startNew(){
     const save = this.app.asakaSave;
     if (save && save.hasSave()) {
-      if (!confirm('开始新游戏会覆盖当前主模式进度、关键节点与最新状态。\n确定重新开始？')) return;
+      if (!confirm('开始新游戏会让这一档的进度从头开始。\n确定？')) return;
     }
     this._openNewGameSetup();
   }
 
-  // ★ 新档第一次进入主模式：先让玩家确认 4 种玩法模板与设置，再开始剧情。
-  //   模板写入存档 profileLocked；之后仍可在设置里手动改，但新档会记录最初选择。
+  // ★ 新档第一次进入主模式：先让玩家确认模板与游戏性设置，再开始剧情。
+  //   4 个预设只是模板；「自定义」会打开同一套设置面板，让玩家自己勾。
+  //   点「开始」后游戏性设置写入新存档并锁定，主模式里不能再改。
   _openNewGameSetup(){
     let el = document.getElementById('newgame-setup');
     if (!el) {
       el = document.createElement('div');
       el.id = 'newgame-setup';
       el.className = 'screen';
-      el.style.cssText = 'position:fixed;inset:0;z-index:200;display:none;align-items:center;justify-content:center;background:rgba(3,5,9,.9);backdrop-filter:blur(8px);color:#e8eef6;font-family:inherit';
+      el.style.cssText = 'position:fixed;inset:0;z-index:190;display:none;align-items:center;justify-content:center;background:rgba(3,5,9,.92);backdrop-filter:blur(8px);color:#e8eef6;font-family:inherit';
       el.innerHTML = `
-        <div style="width:min(760px,94vw);max-height:88vh;overflow-y:auto;padding:24px 26px;border:1px solid rgba(216,170,80,.35);border-radius:14px;background:linear-gradient(180deg,rgba(24,20,14,.98),rgba(7,9,12,.98));box-shadow:0 30px 100px rgba(0,0,0,.75)">
+        <div style="width:min(860px,95vw);max-height:90vh;overflow-y:auto;padding:24px 26px;border:1px solid rgba(216,170,80,.35);border-radius:14px;background:linear-gradient(180deg,rgba(24,20,14,.98),rgba(7,9,12,.98));box-shadow:0 30px 100px rgba(0,0,0,.75)">
           <div style="font-size:9px;letter-spacing:5px;color:#a78a56;font-family:ui-monospace,monospace">NEW GAME · ASAKA</div>
-          <h2 style="margin:4px 0 6px;font-size:22px;letter-spacing:5px;color:#ffe0a0">出发前</h2>
-          <p style="margin:0 0 16px;font-size:12px;line-height:1.8;color:#b9c7d6">先确认你想要的游戏性模板。主模式会记住这次选择；进入后仍可在设置里手动调整。\n开局配发一套基础装备与 4200 信用点，不会从空手开始。</p>
+          <h2 style="margin:4px 0 6px;font-size:22px;letter-spacing:5px;color:#ffe0a0">出发前 · 定个规矩</h2>
+          <p style="margin:0 0 6px;font-size:12px;line-height:1.8;color:#b9c7d6">这一趟怎么走，先由你定。下面四种只是起点，也可以自己调。</p>
+          <p style="margin:0 0 14px;font-size:11px;line-height:1.7;color:#e0b877;border-left:2px solid rgba(216,170,80,.5);padding-left:9px">出发之后，这套辅助方式不再改。手感、画面与声音随时可调。</p>
           <div id="newgame-profiles" style="display:grid;grid-template-columns:1fr 1fr;gap:8px"></div>
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-top:18px;gap:10px">
-            <span style="font-size:9px;color:#7f8d9c;line-height:1.6">模板只影响初始游戏性设置；剧情/好感/任务不因模板改变。</span>
+          <div style="margin-top:12px;padding:11px 13px;border-radius:8px;border:1px solid rgba(150,190,230,.16);background:rgba(255,255,255,.025)">
+            <div style="font-size:10px;letter-spacing:2px;color:#a78a56;margin-bottom:5px">随身的东西</div>
+            <div style="font-size:11px;line-height:1.8;color:#9fb3c6">一套旧装备（AR-556 / P9 / 三级纤维背心与壳盔）、<b style="color:#ffe0a0">4200 CP</b> 流动信用点、<b style="color:#ffe0a0">120 Assee</b>。<br>钱不多，枪是旧的。先找一间能锁门的房子。</div>
+          </div>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-top:16px;gap:10px;flex-wrap:wrap">
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <button type="button" id="newgame-settings" style="padding:8px 14px;border-radius:6px;border:1px solid rgba(150,190,230,.28);background:rgba(30,45,60,.5);color:#cfe4f8;font-family:inherit;font-size:11px;cursor:pointer">自己调</button>
+              <span style="font-size:9px;color:#7f8d9c;align-self:center;line-height:1.5">这些只改你怎么看战场，不改谁会跟着你。</span>
+            </div>
             <span style="display:flex;gap:8px">
               <button type="button" id="newgame-cancel" style="padding:9px 18px;border-radius:6px;border:1px solid rgba(160,180,200,.3);background:rgba(30,40,50,.5);color:#cfdae6;font-family:inherit;cursor:pointer">取消</button>
               <button type="button" id="newgame-start" style="padding:9px 22px;border-radius:6px;border:1px solid rgba(255,204,120,.5);background:rgba(120,80,30,.4);color:#ffe8c0;font-family:inherit;letter-spacing:2px;cursor:pointer">开始</button>
@@ -159,29 +168,50 @@ export class TitleScreen {
           </div>
         </div>`;
       document.body.appendChild(el);
-      const closeSetup = () => { el.classList.remove('on'); el.style.display = 'none'; };
+      const closeSetup = () => {
+        el.classList.remove('on');
+        el.style.display = 'none';
+        if (this.app) this.app._newGameSetupOpen = false;
+      };
       el.querySelector('#newgame-cancel')?.addEventListener('click', closeSetup);
       el.addEventListener('pointerdown', (ev) => { if (ev.target === el) closeSetup(); });
+      el.querySelector('#newgame-settings')?.addEventListener('click', () => {
+        if (this.app) this.app._newGameSetupOpen = true;
+        this.app.openSettingsModal('asaka');
+      });
     }
     const box = el.querySelector('#newgame-profiles');
     const profiles = (this.app.engine.content.all('profiles') || []);
     const current = this.app.engine.profile.currentProfileId || 'tactical';
-    this._newGameProfile = current;
+    this._newGameProfile = this._newGameProfile || current;
+    this.app._newGameSetupOpen = true;
+    this.app.settingsContext = 'asaka';
     box.innerHTML = profiles.map(p => {
       const name = this.app.engine.i18n.t(p.name);
       const desc = this.app.engine.i18n.t(p.desc);
-      return `<button type="button" class="ng-profile" data-pid="${p.id}" style="text-align:left;padding:11px 13px;border-radius:8px;border:1px solid ${p.id === current ? 'rgba(255,204,120,.55)' : 'rgba(150,180,210,.18)'};background:${p.id === current ? 'rgba(216,170,80,.12)' : 'rgba(255,255,255,.025)'};color:#dfe8f2;font-family:inherit;cursor:pointer">
+      const on = p.id === this._newGameProfile;
+      return `<button type="button" class="ng-profile" data-pid="${p.id}" style="text-align:left;padding:11px 13px;border-radius:8px;border:1px solid ${on ? 'rgba(255,204,120,.55)' : 'rgba(150,180,210,.18)'};background:${on ? 'rgba(216,170,80,.12)' : 'rgba(255,255,255,.025)'};color:#dfe8f2;font-family:inherit;cursor:pointer">
         <div style="font-size:13px;letter-spacing:2px;color:#ffe0a0">${this._esc(name)}</div>
         <div style="font-size:10px;line-height:1.6;color:#93a4b5;margin-top:3px">${this._esc(desc)}</div>
       </button>`;
-    }).join('');
+    }).join('') + `<button type="button" class="ng-profile" data-pid="custom" style="text-align:left;padding:11px 13px;border-radius:8px;border:1px solid ${this._newGameProfile === 'custom' ? 'rgba(255,204,120,.55)' : 'rgba(120,200,255,.28)'};background:${this._newGameProfile === 'custom' ? 'rgba(216,170,80,.12)' : 'rgba(60,110,150,.08)'};color:#dfe8f2;font-family:inherit;cursor:pointer">
+        <div style="font-size:13px;letter-spacing:2px;color:#9fd8ff">自定义模板</div>
+        <div style="font-size:10px;line-height:1.6;color:#93a4b5;margin-top:3px">从当前这套开始，自己挑要看什么、不看什么。</div>
+      </button>`;
     box.querySelectorAll('.ng-profile').forEach(btn => {
       btn.addEventListener('click', () => {
-        this._newGameProfile = btn.dataset.pid;
+        const pid = btn.dataset.pid;
+        this._newGameProfile = pid;
+        if (pid === 'custom') {
+          if (this.app) this.app._newGameSetupOpen = true;
+          this.app.openSettingsModal('asaka');
+        } else if (this.app.engine.profile.has(pid)) {
+          this.app.engine.profile.setProfile(pid);
+        }
         box.querySelectorAll('.ng-profile').forEach(b => {
           const on = b === btn;
-          b.style.borderColor = on ? 'rgba(255,204,120,.55)' : 'rgba(150,180,210,.18)';
-          b.style.background = on ? 'rgba(216,170,80,.12)' : 'rgba(255,255,255,.025)';
+          b.style.borderColor = on ? 'rgba(255,204,120,.55)' : (b.dataset.pid === 'custom' ? 'rgba(120,200,255,.28)' : 'rgba(150,180,210,.18)');
+          b.style.background = on ? 'rgba(216,170,80,.12)' : (b.dataset.pid === 'custom' ? 'rgba(60,110,150,.08)' : 'rgba(255,255,255,.025)');
         });
       });
     });
@@ -231,26 +261,25 @@ export class TitleScreen {
           <div class="about-hero-text">
             <h3>Asaka <span>主模式</span></h3>
             <p>一部以物理仿真为核心的硬核撤离射击游戏。这里没有血条，只有动能、穿透、失血与判断。</p>
-            <p class="about-hero-sub">LaiAsaka Engine · 纯 Web ES Modules + Three.js</p>
+            <p class="about-hero-sub">LaiAsaka Engine</p>
           </div>
         </div>
         <section class="about-card">
           <h4>世界观</h4>
-          <p>故事发生在 Praze 世界观下的阿萨卡大陆。人类、Prazer 与旧秩序在这片土地上互相挤压。主模式从这里开始；Straight 是同一套战斗规则下的独立模式。</p>
+          <p>故事发生在 Praze 世界观下的 Asaka 大陆。人类、Prazer 与旧秩序在这片土地上互相挤压。主模式从这里开始；Straight 是同一套战斗规则下的独立模式。</p>
           <a class="about-link" href="https://zpycua.github.io/Praze_Site/" target="_blank" rel="noopener noreferrer">阅读 Praze 世界观设定 →</a>
         </section>
         <section class="about-card">
           <h4>制作者</h4>
           <div class="about-credit-row"><b>ZpycuA</b><span>企划 / 制作人 / 程序 / 文案 / 美术 / 音频</span></div>
-          <p class="about-small">本作目前由 ZpycuA 独立推进。引擎、内容表、剧情与界面均在这一套 Web 原型中迭代，之后再迁移到 Unity。</p>
+          <p class="about-small">本作目前由 ZpycuA 独立推进。引擎、内容表、剧情与界面都在同一套原型里继续长。</p>
         </section>
         <section class="about-card">
           <h4>协议与说明</h4>
           <div class="about-license-row"><b>游戏资产</b><span><a class="about-link" href="https://creativecommons.org/licenses/by-nc/4.0/" target="_blank" rel="noopener noreferrer">CC BY-NC 4.0</a> · 允许署名、非商业分享与改编，禁止商业使用。</span></div>
           <div class="about-license-row"><b>游戏本体 / 代码</b><span><a class="about-link" href="https://www.apache.org/licenses/LICENSE-2.0" target="_blank" rel="noopener noreferrer">Apache-2.0</a> · 源码可自由使用、修改与再分发，保留版权与许可声明即可。</span></div>
           <div class="about-license-row"><b>Three.js</b><span><a class="about-link" href="https://github.com/mrdoob/three.js/blob/dev/LICENSE" target="_blank" rel="noopener noreferrer">MIT License</a> · 渲染引擎依赖。</span></div>
-          <div class="about-license-row"><b>字体</b><span>使用系统字体栈（PingFang SC / Microsoft YaHei / system-ui），不随包分发字体文件。</span></div>
-          <p class="about-small">第三方组件仅列直接依赖；后续接入新的开源库时会同步补充到此页与仓库 NOTICE。</p>
+          <p class="about-small">世界观、剧本与角色均来自 Praze 企划。引用与二次创作请保留署名。</p>
         </section>
         <div class="about-foot">© 2026 ZpycuA · LaiAsaka Engine · Asaka Straight Project</div>
       </div>`;

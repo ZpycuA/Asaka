@@ -313,11 +313,11 @@ export class PlanTree {
     }
     const stateText = state === 'current' ? '当前节点' : '已抵达';
     const autoLine = key
-      ? `<div class="pt-auto-box has">${this._knotSvg()}<div><b>重要节点 · ${this._time(key.at)}</b><span>${this._esc(key.label || '关键节点')} · 可回档</span></div></div>`
-      : `<div class="pt-auto-box plain"><div><b>普通节点</b><span>只有抵达记录，没有独立快照</span></div></div>`;
+      ? `<div class="pt-auto-box has">${this._knotSvg()}<div><b>可回头的地方 · ${this._time(key.at)}</b><span>${this._esc(key.label || '这里')} · 回到那一刻</span></div></div>`
+      : `<div class="pt-auto-box plain"><div><b>这条路</b><span>只留下脚印，没有可以回去的那一刻</span></div></div>`;
     const latestLine = latest
-      ? `<div class="pt-latest-line"><span>退出前状态</span><b>${this._time(latest.at)}</b></div>`
-      : `<div class="pt-latest-line dim"><span>退出前状态</span><b>尚未保存</b></div>`;
+      ? `<div class="pt-latest-line"><span>上一次离开时</span><b>${this._time(latest.at)}</b></div>`
+      : `<div class="pt-latest-line dim"><span>上一次离开时</span><b>还没有走远</b></div>`;
     this.panel.innerHTML = `
       <div class="pt-panel-kicker">${n.ending ? 'ENDING' : (key ? 'KEY NODE' : 'PATH')}</div>
       <h3>${this._esc(n.label)}</h3>
@@ -329,7 +329,7 @@ export class PlanTree {
         <button class="title-btn primary" id="pt-load" ${key ? '' : 'disabled'}>读取此重要节点</button>
         <button class="title-btn" id="pt-back">返回大厅</button>
       </div>
-      <div class="pt-panel-note">重要节点是回档点；退出前状态是另一条独立存档。未来节点不会显示内容。</div>`;
+      <div class="pt-panel-note">金色是你走过的路，暗色是还没长出来的枝。回到某个节点，就是回到那一刻。</div>`;
     this.panel.querySelector('#pt-load')?.addEventListener('click', () => this._loadNode(n.id));
     this.panel.querySelector('#pt-back')?.addEventListener('click', () => this.close());
   }

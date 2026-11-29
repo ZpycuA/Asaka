@@ -50,6 +50,7 @@ const CSS = `
 .bagui-item-durpct{position:absolute;bottom:4px;left:4px;font-size:9px;font-weight:800;letter-spacing:.3px;pointer-events:none;text-shadow:0 1px 2px #000;background:rgba(0,0,0,.62);padding:0 3px;border-radius:2px}
 .bagui-item-durpct.upper{bottom:16px;color:#9fd8ff}
 .bagui-item.has-dur .bagui-item-name{left:36px;right:2px;text-align:right}
+.bagui-owner-badge{position:absolute;right:2px;top:1px;font-size:8px;line-height:13px;padding:0 3px;border-radius:3px;background:rgba(16,34,50,.9);color:#9fd8ff;border:1px solid rgba(120,180,230,.32);max-width:40px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;z-index:3}
 .bagui-item-sublv{position:absolute;top:2px;left:3px;font-size:9px;pointer-events:none;filter:drop-shadow(0 1px 2px #000)}
 
 .bagui-detail{position:fixed;z-index:600;display:none;width:280px;max-height:70vh;overflow-y:auto;padding:10px;background:rgba(14,22,34,.97);border:1px solid rgba(105,170,235,.45);border-radius:8px;font-size:11px;line-height:1.7;box-shadow:0 6px 24px rgba(0,0,0,.7);box-sizing:border-box}
@@ -206,7 +207,7 @@ export class BagUI {
     // ★ 主模式仓库必须在游戏内（据点/容器）管理，不在大厅提供 Straight 式仓库。
     const worldNow = this.engine.app && this.engine.app.world;
     if (this.mode === 'asaka' && !(worldNow && worldNow.running)) {
-      this._toast('主模式仓库需在据点或战局内管理');
+      this._toast('箱子在据点里。这里打不开。');
       return;
     }
     if (document.pointerLockElement) document.exitPointerLock();
@@ -690,7 +691,7 @@ export class BagUI {
       condition = '你的 Aselevel 不高于核心，无法把核心封装成物品。';
       cls = 'bagui-praze-warn';
     } else {
-      condition = `条件满足：可封装为物品（${core.band} 级 Praze 核心），之后可在背包里选择吸收。`;
+      condition = `核心还完整。可以封装带走，之后在背包里吸收（${core.band} 级 Praze 核心）。`;
       cls = 'bagui-praze-ok';
     }
     const bandCls = core.band === 'INC' ? ' over' : '';
@@ -968,11 +969,13 @@ export class BagUI {
     const sellable = this._sellMode && this.mode !== 'asaka' && inv === this.inv
       && this.inv.parentOf.get(uid) === 'c:stash';
     const picked = sellable && this._sellSel.has(uid);
+    const ownerLabel = item.belongsTo ? this._ownerLabel(item.belongsTo) : '';
+    const ownerTag = ownerLabel ? `<span class="bagui-owner-badge" title="归属：${this._esc(ownerLabel)}">${this._esc(ownerLabel.slice(0, 2))}</span>` : '';
     return `<div class="bagui-item has-item${dur >= 0 ? ' has-dur' : ''}${sellable ? ' sell-select' : ''}${picked ? ' sell-selected' : ''}" data-uid="${uid}" data-rarity="${rarity}" data-container="${containerName}"
       style="left:${pos.x * cell}px;top:${pos.y * cell}px;width:${pos.w * cell}px;height:${pos.h * cell}px${item.damaged ? ';border-color:rgba(255,90,90,.65)' : ''}">
       <div class="bagui-item-icon">${this._icon(item, inv)}</div>
       <div class="bagui-item-name">${this._esc(name)}</div>
-      ${qty}${magText}${lockText}${plateTxt}${durTxt}${durBar}
+      ${ownerTag}${qty}${magText}${lockText}${plateTxt}${durTxt}${durBar}
       ${sellable ? `<span class="bagui-sell-check">${picked ? '✓' : ''}</span>` : ''}
     </div>`;
   }
@@ -992,6 +995,13 @@ export class BagUI {
       battery: '🔋', helmetShell: '⛑', helmetVisor: '🕶', helmetEar: '🎧',
       vestFiber: '🦺', vestPlate: '🛡', backpack: '🎒', chestRig: '🧥'
     }[item.table] || '?';
+  }
+
+  _ownerLabel(id){
+    if (!id) return '';
+    if (id === 'captain' || id === 'player') return '队长';
+    const c = this.engine.content.get('characters', id);
+    return c ? this.engine.i18n.t(c.name) : String(id);
   }
 
   _cname(n) { return { chest: '胸挂', pocket: '口袋', bag: '背包', safe: '安全箱', stash: '仓库' }[n] || n; }
@@ -1250,6 +1260,9 @@ else if (item.table === 'helmetShell') targetSlot = 'helmetShell';
     if (item.defId === 'praze_core') displayName = (item.rarity || 'L1') + ' 级 Praze 核心';
     const rarity = item.rarity || 'L0';
     let html = `<div class="bagui-detail-title"><span>${this._esc(displayName)}</span><span class="bagui-rarity-tag r-${rarity}">${rarity}</span></div>`;
+    if (item.belongsTo) {
+      html += `<div style="color:#9fd8ff">归属：<b>${this._esc(this._ownerLabel(item.belongsTo))}</b>${item.looted ? ' · 刚缴获（未入仓）' : ''}</div>`;
+    }
 
     if (def.desc) {
       html += `<div class="bagui-desc">${this._esc(this.engine.i18n.t(def.desc))}</div>`;
@@ -1625,7 +1638,7 @@ else if (item.table === 'helmetShell') targetSlot = 'helmetShell';
         if (mods.laser) lines.push('激光指示');
         html += `<div style="font-size:10px;color:#9fe0b0;margin-top:4px">配件汇总：${this._esc(lines.join(' · ') || '无')}</div>`;
       }
-      html += `<div style="font-size:9px;color:#6f8fae;margin-top:2px">拖动配件到枪上/槽位快速安装或替换；拖出槽位即拆下，点击可看配件详情。</div>`;
+      html += `<div style="font-size:9px;color:#6f8fae;margin-top:2px">把配件拖到枪上安装；拖出槽位就是拆下。点配件可以看详情。</div>`;
     }
 
     // ★ 弹匣物品详情：弹匣自己存弹，必须能看容量、逐发压入/退出，

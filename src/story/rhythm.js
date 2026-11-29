@@ -20,7 +20,7 @@ const CHARACTER_TEMPO = {
     slowPenaltyAfter: 12,
     quote: ['再快一点。别停。', '这才像在活着。', '队长，跟得上吗？'],
     resultLine: ['节奏对上了。下一次别慢下来。', '还行。你的手比嘴诚实。'],
-    avatar: 'assets/chibi/lingna.png',
+    avatar: 'assets/chibi/lingna.svg',
     initial: '玲',
     color: '#ff9ec4',
   },
@@ -31,9 +31,20 @@ const CHARACTER_TEMPO = {
     slowPenaltyAfter: 0,
     quote: ['慢一点。先把呼吸稳住。', '别急着证明什么。', '我在这里，不用慌。'],
     resultLine: ['你终于学会等我了。', '慢下来之后，反而更准。'],
-    avatar: 'assets/chibi/kate.png',
+    avatar: 'assets/chibi/kate.svg',
     initial: '凯',
     color: '#8fd6ff',
+  },
+  yukino: {
+    name: '雪乃',
+    baseInterval: 620,
+    fastComfort: 45,
+    slowPenaltyAfter: 0,
+    quote: ['时间按秒计费。请专心。', '你可以更快，我不加价。', '客人，别分心。'],
+    resultLine: ['时间到了。', '加钱可以续。'],
+    avatar: 'assets/chibi/yukino.svg',
+    initial: '雪',
+    color: '#e8d6ff',
   },
   default: {
     name: '队员',
@@ -56,7 +67,7 @@ export class RhythmGame {
     this.characterId = opts.character || 'lingna';
     this.cfg = CHARACTER_TEMPO[this.characterId] || CHARACTER_TEMPO.default;
     this.onFinish = typeof opts.onFinish === 'function' ? opts.onFinish : null;
-    this.title = opts.title || '结算阶段';
+    this.title = opts.title || '呼吸';
     this.subtitle = opts.subtitle || '';
     this.duration = opts.duration || 30;
     this.open = false;
@@ -119,6 +130,8 @@ export class RhythmGame {
 .rhythm-result-card .line{margin:14px 0 18px;font-size:12px;line-height:1.8;color:#e8dcc8}
 .rhythm-result-card button{padding:9px 22px;border-radius:6px;border:1px solid rgba(255,204,120,.5);background:rgba(120,80,30,.4);color:#ffe8c0;font-family:inherit;cursor:pointer;letter-spacing:2px}
 .rhythm-howto{font-size:10px;color:#7f9ab3;letter-spacing:1px;margin-top:8px}
+.rhythm-nsfw{font-size:10px;letter-spacing:1px;line-height:1.7;color:#efd4ff;border:1px solid rgba(220,150,255,.55);background:rgba(92,48,120,.42);border-radius:6px;padding:7px 10px;margin:8px 0 9px;font-weight:600}
+.rhythm-breath{font-size:11px;line-height:1.75;color:#e6d8c4;border-left:2px solid rgba(255,190,120,.4);padding-left:10px;margin:7px 0 9px;min-height:20px}
 @media(max-width:700px){.rhythm-stage{grid-template-columns:1fr}.rhythm-side{display:none}.rhythm-main{padding:10px}.rhythm-lanes{height:280px}}
 `;
     document.head.appendChild(st);
@@ -138,22 +151,25 @@ export class RhythmGame {
             <div class="rhythm-quote"></div>
           </div>
           <div class="rhythm-main">
-            <div class="rhythm-head"><span style="color:#ffd98a">${this.title}</span><span>默契 <b id="rhythm-compat">0</b> · 氛围 <b id="rhythm-atmo">0</b></span></div>
+            <div class="rhythm-head"><span style="color:#ffd98a" id="rhythm-title">${this.title}</span><span>靠近 <b id="rhythm-compat">0</b> · 呼吸 <b id="rhythm-atmo">0</b></span></div>
+            <div class="rhythm-nsfw">⚠ 尺度说明：本段为音游代替演出，代替原 NSFW 内容；不含露骨描写或画面。</div>
+            <div class="rhythm-breath" id="rhythm-breath">灯光暗下来。她没说话，只把呼吸放慢，等你跟上。</div>
             <div class="rhythm-meter"><i id="rhythm-atmo-bar"></i></div>
             <div class="rhythm-lanes" id="rhythm-lanes"></div>
             <div class="rhythm-combo" id="rhythm-combo"></div>
-            <div class="rhythm-howto">D / F / J / K 对应四条音轨 · 命中越准，氛围越快、谱面越复杂</div>
+            <div class="rhythm-howto">D / F / J / K · 跟着她的呼吸，不要抢拍</div>
             <div class="rhythm-edge" id="rhythm-edge"></div>
           </div>
         </div>
         <div class="rhythm-result" id="rhythm-result">
           <div class="rhythm-result-card">
-            <h3 id="rhythm-result-title">结算阶段</h3>
-            <div class="sub" id="rhythm-result-sub"></div>
+            <h3 id="rhythm-result-title">余韵</h3>
+            <div class="sub" id="rhythm-result-sub">凯特 · 呼吸与靠近</div>
+            <div class="rhythm-nsfw" style="text-align:left">尺度说明：本段为音游代替演出，不含露骨描写或画面。</div>
             <div class="grade" id="rhythm-result-grade">—</div>
             <div id="rhythm-result-rows"></div>
             <div class="line" id="rhythm-result-line"></div>
-            <button id="rhythm-result-close" type="button">收下这次默契</button>
+            <button id="rhythm-result-close" type="button">记住这一拍</button>
           </div>
         </div>`;
       document.getElementById('game-screen')?.appendChild(root) || document.body.appendChild(root);
@@ -188,6 +204,14 @@ export class RhythmGame {
     this.elName.textContent = this.cfg.name;
     this.elName.style.color = this.cfg.color;
     this.elQuote.textContent = this.cfg.quote[0];
+    const breath = root.querySelector('#rhythm-breath');
+    if (breath) {
+      breath.textContent = this.characterId === 'kate'
+        ? '她没有催你。手指在你手背上敲了一下，像在数拍子。跟上她，别抢。'
+        : (this.characterId === 'lingna'
+          ? '她靠得很近，呼吸却故意放慢。她知道你会急，就在等你先乱。'
+          : '灯光暗下来。她没有说话，只把呼吸放慢，等你跟上。');
+    }
     this._renderAvatar();
     this.elAvatar.style.fontSize = '84px';
     this.elAvatar.style.color = 'rgba(255,255,255,.10)';
@@ -395,15 +419,15 @@ export class RhythmGame {
         ? (this.characterId === 'kate' ? '……你又急着往前跑了。先到这里吧。' : '气氛断了。下次再试。')
         : this.cfg.resultLine[Math.floor(Math.random() * this.cfg.resultLine.length)],
     };
-    this.elResultTitle.textContent = reason === 'interrupted' ? '这次中断了' : '结算阶段';
-    this.elResultSub.textContent = this.cfg.name + ' · 默契与氛围';
+    this.elResultTitle.textContent = reason === 'interrupted' ? '停在这里' : '余韵';
+    this.elResultSub.textContent = this.cfg.name + ' · 呼吸与靠近';
     this.elResultGrade.textContent = grade;
     this.elResultRows.innerHTML =
-      '<div class="row"><span>命中</span><span>' + this.hits + '</span></div>' +
-      '<div class="row"><span>失误</span><span>' + this.misses + '</span></div>' +
-      '<div class="row"><span>最高连击</span><span>' + this.maxCombo + '</span></div>' +
-      '<div class="row"><span>本次默契</span><span>' + (result.compatibilityDelta >= 0 ? '+' : '') + result.compatibilityDelta + '</span></div>' +
-      '<div class="row"><span>氛围值</span><span>' + result.atmosphere + '</span></div>';
+      '<div class="row"><span>对上呼吸</span><span>' + this.hits + '</span></div>' +
+      '<div class="row"><span>抢拍 / 漏拍</span><span>' + this.misses + '</span></div>' +
+      '<div class="row"><span>最长连拍</span><span>' + this.maxCombo + '</span></div>' +
+      '<div class="row"><span>这次靠近</span><span>' + (result.compatibilityDelta >= 0 ? '+' : '') + result.compatibilityDelta + '</span></div>' +
+      '<div class="row"><span>呼吸节奏</span><span>' + result.atmosphere + '</span></div>';
     this.elResultLine.textContent = result.line;
     this.elResult.classList.add('on');
     this.open = false;

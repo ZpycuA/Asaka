@@ -9,6 +9,8 @@
    外部可用 window.LAIASAKA_CONTENT 覆盖/扩展。
    ============================================================ */
 
+import { ASAKA_SITES } from './asaka/sites.js';
+
 export function registerDefaultContent(engine) {
   const c = engine.content;
 
@@ -712,6 +714,10 @@ const VALUABLES = {
     name: 'content.valuable.sandglass.name', desc: 'content.valuable.sandglass.desc',
     w: 1, h: 1, weight: 0.24, value: 900, rarity: 'L2', stackLimit: 1, icon: '⏳',
   },
+  sketchbook: {
+    name: 'content.valuable.sketchbook.name', desc: 'content.valuable.sketchbook.desc',
+    w: 2, h: 2, weight: 0.42, value: 0, rarity: 'L1', stackLimit: 1, icon: '📓',
+  },
   cat_bell: {
     name: 'content.valuable.cat_bell.name', desc: 'content.valuable.cat_bell.desc',
     w: 1, h: 1, weight: 0.05, value: 300, rarity: 'L1', stackLimit: 1, icon: '🔔',
@@ -887,7 +893,7 @@ const ATTACH = {
   // 旧版通用制退器的兼容项：旧存档里已经装着的 comp_rifle 仍能解析，
   // 但口径被固定为 5.56，AK762 再装会被 canAttach 拒绝。
   comp_rifle: {
-    slot: 'muzzle', name: '5.56 制退器（旧型）', desc: '旧式多孔制退器，只适配 5.56 口径。旧存档仍可拆下使用。',
+    slot: 'muzzle', name: '5.56 制退器（旧型）', desc: '旧式多孔制退器，只适配 5.56 口径。',
     w: 1, h: 1, weight: 0.18, value: 500, rarity: 'L2', stackLimit: 1, icon: '🔩',
     caliber: '5.56', stats: { recoilMul: 0.74, spreadMul: 1.04, soundMul: 1.15 },
   },
@@ -2019,8 +2025,7 @@ c.registerAll('attach', ATTACH);
     layoutUrl: 'maps/training.json',
     training: true,
   },
-  // ★ 主模式序章的“空地图”：只保留边界与一个剧情触发点。
-  //   正式主模式地图以后从这里扩展，剧情系统只认 layout.storyTriggers。
+  // ★ 旧版序章空图：只留给旧存档/旧触发点，不再进入新流程。
   asaka_void: {
     name: 'content.map.asaka_void.name',
     desc: 'content.map.asaka_void.desc',
@@ -2028,13 +2033,31 @@ c.registerAll('attach', ATTACH);
     layoutUrl: 'maps/void.json',
     storyOnly: true,
   },
-  // ★ 主模式第一次出战用的城北战区：先复用工厂大布局，等大地图完成后再替换 layoutUrl。
-  //   剧情/任务/据点仍按 asaka 模式结算；这张图只负责“有街道、有掩体、有敌人”的战斗空间。
+  // ★ 主世界 · 城北街区：480m 见方，街道/市场/平民/基地门面都在这里。
+  //   field 标记表示这是“可行走的现场”，不是一进场就开打的战区；
+  //   出战（peaceful=false）时才刷敌人与撤离点。
   asaka_city: {
-    name: 'Asaka 城北战区',
-    desc: '城北旧工业区与居民区交界。街道、仓库和检查线把地图切成几块。',
-    size: 320, obstacleCount: 0, enemyCount: 0, civilianCount: 14,
+    name: 'Asaka 城北街区',
+    desc: '旧公路、市场街、中央广场与城北工业区。主世界的基地与神庙都立在这里。',
+    size: 480, obstacleCount: 0, enemyCount: 10, civilianCount: 22,
     layoutUrl: 'maps/asaka_city.json',
+    field: true, asakaOnly: true,
+  },
+  // ★ 三处室内现场：布局由 src/asaka/field.js 的 INTERIORS 同源生成碰撞与家具。
+  asaka_home: {
+    name: '城北 · 旧仓库住所',
+    desc: '大厅、仓库、终端、战术板与卧室。收枪以后，这里基本是和平的。',
+    size: 48, obstacleCount: 0, enemyCount: 0, field: true, interior: true, asakaOnly: true,
+  },
+  asaka_office: {
+    name: 'Asaka 土地管理部',
+    desc: '掉漆的三层楼，登记大厅里还挂着一九年前的价目表。',
+    size: 36, obstacleCount: 0, enemyCount: 0, field: true, interior: true, asakaOnly: true,
+  },
+  asaka_temple: {
+    name: 'Asaka 神庙',
+    desc: '西庙区一座矮而宽的旧庙。供坛上只收 Assee，不收信用点。',
+    size: 40, obstacleCount: 0, enemyCount: 0, field: true, interior: true, asakaOnly: true,
   },
 };
   c.registerAll('maps', MAPS);
@@ -2133,27 +2156,40 @@ c.registerAll('attach', ATTACH);
      · aliases 用于祷词匹配，name 是最终显示名。
      ========================================================== */
   const PRAZING = {
+    // ★ combat 字段是实战效果的唯一数据源；_spawnAllies 按表套用，不再在 game.js 写死。
     cat_step: {
       name: '猫步', aliases: ['猫步', '无声落步', '踏影'],
       desc: '把体重分散到脚掌与尾尖，短距离移动几乎不发出声音。',
+      combat: { moveMul: 1.06, stealth: 0.12 },
     },
     ear_listen: {
       name: '听羽', aliases: ['听羽', '覆耳羽聆听', '风里听'],
       desc: '用覆耳羽感受气流振动，短暂强化对脚步与枪声的方向判断。',
+      combat: { perception: 0.12 },
     },
     tail_guard: {
       name: '尾守', aliases: ['尾守', '绕尾', '尾巴护住'],
       desc: '尾巴在身后形成一个短促的防护弧，降低背后近战与破片的伤害。',
+      combat: { blastResist: 0.12, meleeResist: 0.1 },
     },
     pspace_breathe: {
       name: '空间呼吸', aliases: ['空间呼吸', 'P空间呼吸', '在裂缝里呼吸'],
       desc: '在 P 空间波动中维持呼吸节律，减少恶心与耳鸣的影响。',
+      combat: { statusResist: 0.18 },
     },
     blood_echo: {
       name: '血回声', aliases: ['血回声', '血里的回声', '听见血'],
       desc: '通过血液振动感知附近受伤者的位置；对失血目标尤其清晰。',
+      combat: { woundedSense: 42 },
     },
   };
+  // ★ 神庙供奉只收 Assee，不收信用点。tier 越高，祝福范围/触发概率越高。
+  const TEMPLE = {
+    normal: { name: '普通供奉', assee: 20, chance: 0.35, compat: 2, desc: '把 Assee 放在供坛上，只求一个回应。' },
+    broadcast: { name: '全图广播', assee: 60, chance: 0.55, compat: 4, desc: '让整片街区的 Prazer 都听见你的祷词。' },
+  };
+  c.registerAll('temple', TEMPLE);
+
   c.registerAll('prazing', PRAZING);
 
   /* ==========================================================
@@ -2213,34 +2249,96 @@ c.registerAll('attach', ATTACH);
       title: '接头',
       chapter: '序章 · 沙尘里的第一间房',
       category: 'main',
-      desc: '在旧公路检查线附近与凯特、玲娜会合。她们看过你写的东西，但还没有决定要不要把命交给你。',
+      desc: '穿过还住着人的市场街，去旧公路检查线旁见凯特和玲娜。她们看过你写的东西，但还没决定要不要把命交给你。',
       stages: [
-        { text: '前往旧公路检查线' },
-        { text: '与凯特、玲娜会合' },
+        { text: '穿过市场街，前往旧公路检查线' },
+        { text: '与凯特、玲娜交谈' },
       ],
-      waypoint: { x: 0, z: 44 },
+      waypoints: [{ site: 'meet' }, { site: 'meet' }],
     },
     opening_home: {
       title: '城北的房子',
       chapter: '序章 · 沙尘里的第一间房',
       category: 'main',
-      desc: 'Asaka 土地管理部还认旧契。买下一处偏僻的旧仓库住所，把仓库、终端和出战门安置进去。',
+      desc: 'Asaka 土地管理部还认旧契。到登记大厅谈价、签字，买下一处偏僻的旧仓库住所。',
       stages: [
         { text: '前往 Asaka 土地管理部' },
-        { text: '买下城北的据点' },
-        { text: '在据点里安顿下来' },
+        { text: '在办事窗口谈房价' },
+        { text: '买下城北的旧仓库住所' },
+        { text: '走到住所门口，进门' },
       ],
-      waypoint: { x: 18, z: -18 },
+      waypoints: [{ site: 'officeDoor' }, { site: 'officeDoor' }, { site: 'officeDoor' }, { site: 'homeDoor' }],
     },
     first_deployment: {
       title: '第一次出战准备',
       chapter: '第一章 · 把名字挂上门口',
       category: 'main',
-      desc: '回到据点大门，召集凯特与玲娜，确认装备与路线。下一次出门就不是散步了。',
+      desc: '回到住所大门，召集凯特与玲娜，在城北大地图上规划插入点、站位与战术。下一次出门就不是散步了。',
       stages: [
-        { text: '在据点里完成出战准备' },
-        { text: '从大门离开据点' },
+        { text: '在住所里听完第一次出击的简报' },
+        { text: '从大门出站，进入城北战区' },
+        { text: '活着回到住所' },
       ],
+    },
+    factory_job: {
+      title: 'NF-17C 工厂',
+      chapter: '第一章 · 铁与账本',
+      category: 'main',
+      desc: '货运单的签收人叫谢廖沙顿。尼珀斯尔在城西北的工厂是他的地盘——顺着这条线打进去，看看他在替谁看门。',
+      stages: [
+        { text: '回据点制定工厂突袭计划' },
+        { text: '出击 NF-17C 工厂' },
+        { text: '活着回来' },
+      ],
+      waypoints: [{ site: 'homeDoor' }, { site: 'homeDoor' }, { site: 'homeDoor' }],
+    },
+    bank_job: {
+      title: '大陆银行的账',
+      chapter: '第二章 · 存款的客人',
+      category: 'main',
+      desc: '谢廖沙顿画册里的编号、巡逻车上的封条，都指向城东的大陆银行。带着它们去开一个账户，看看是谁在替这笔账签字。',
+      stages: [
+        { text: '去城东的大陆银行' },
+        { text: '和总经理谈一笔交易' },
+        { text: '带着答案回到据点' },
+      ],
+      waypoints: [{ site: 'bankDoor' }, { site: 'bankDoor' }, { site: 'homeDoor' }],
+    },
+    buwen_job: {
+      title: '城东废车场的铁罐头',
+      chapter: '第二章 · 铁罐头',
+      category: 'main',
+      desc: '城东废车场传来枪声。一个穿着贵金属重甲的人在那里和尼珀斯尔打了起来——她可能是麻烦，也可能是答案。',
+      stages: [
+        { text: '去城东废车场看看' },
+        { text: '决定怎么处理那个穿重甲的人' },
+        { text: '回到据点' },
+      ],
+      waypoints: [{ site: 'buwenYard' }, { site: 'buwenYard' }, { site: 'homeDoor' }],
+    },
+    krona_job: {
+      title: '陲延镇的狼',
+      chapter: '第二章 · 雪夜的幸存者',
+      category: 'main',
+      desc: '城南的告示牌下有人留了话：陲延镇，狼族女人，沙城。',
+      stages: [
+        { text: '去城南检查线看留言' },
+        { text: '去陲延镇找到那个狼族女人' },
+        { text: '弄清沙城那晚发生了什么' },
+      ],
+      waypoints: [{ site: 'kronaRoad' }, { site: 'kronaRoad' }, { site: 'homeDoor' }],
+    },
+    before_sandcity: {
+      title: '沙城之前',
+      chapter: '第三章 · 沙城之前',
+      category: 'main',
+      desc: '所有线索都指向西北。回据点，在出发之前把弹药、退路和名字清点一遍。',
+      stages: [
+        { text: '回到据点' },
+        { text: '在终端前清点线索' },
+        { text: '决定去不去沙城' },
+      ],
+      waypoints: [{ site: 'homeDoor' }, { site: 'homeDoor' }, { site: 'homeDoor' }],
     },
   };
   c.registerAll('missions', MISSIONS);

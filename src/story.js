@@ -102,9 +102,9 @@ export class StoryPlayer {
     root.id = 'story-ui';
     root.innerHTML =
       '<div class="story-cinema top"></div><div class="story-cinema bottom"></div>' +
-      '<div class="story-head"><span id="story-title"></span><span class="story-no-save">剧情演出中 · 无法存档</span></div>' +
+      '<div class="story-head"><span id="story-title"></span><span class="story-no-save">此刻不能离开</span></div>' +
       '<div class="story-box">' +
-        '<div class="story-speaker-row"><span id="story-speaker"></span><span id="story-knot" title="自动存档节点"></span></div>' +
+        '<div class="story-speaker-row"><span id="story-speaker"></span><span id="story-knot" title="走过的节点"></span></div>' +
         '<div id="story-text"></div>' +
         '<div id="story-timer"><i></i></div><div id="story-timer-label"></div>' +
         '<div id="story-choices"></div>' +
@@ -145,7 +145,7 @@ export class StoryPlayer {
     if (!document.getElementById('story-summary')) {
       const sum = document.createElement('div');
       sum.id = 'story-summary';
-      sum.innerHTML = '<div class="ss-card"><div class="ss-kicker">SETTLEMENT</div><h3></h3><p class="ss-text"></p><div class="ss-aff"></div><div class="ss-sec">回览 · 本次选择</div><div class="ss-choice-log"></div><div class="ss-foot"><button type="button" id="ss-close">收起</button></div></div>';
+      sum.innerHTML = '<div class="ss-card"><div class="ss-kicker">AFTERMATH</div><h3></h3><p class="ss-text"></p><div class="ss-aff"></div><div class="ss-sec">你留下的选择</div><div class="ss-choice-log"></div><div class="ss-foot"><button type="button" id="ss-close">收起</button></div></div>';
       this.root.appendChild(sum);
       sum.querySelector('#ss-close')?.addEventListener('click', (ev) => {
         ev.preventDefault(); ev.stopPropagation(); this._closeSummary();
@@ -155,7 +155,7 @@ export class StoryPlayer {
     if (!document.getElementById('story-gate')) {
       const gate = document.createElement('div');
       gate.id = 'story-gate';
-      gate.innerHTML = '<div class="gate-card"><h3>现在还不能进入这段剧情</h3><p id="gate-reason"></p><div class="gate-actions"><button type="button" id="gate-retry">状态已处理，继续</button><button type="button" id="gate-cancel">暂时离开</button></div></div>';
+      gate.innerHTML = '<div class="gate-card"><h3>现在还走不到那里</h3><p id="gate-reason"></p><div class="gate-actions"><button type="button" id="gate-retry">处理好了，继续</button><button type="button" id="gate-cancel">先离开</button></div></div>';
       this.root.appendChild(gate);
       gate.querySelector('#gate-retry')?.addEventListener('click', (ev) => {
         ev.preventDefault(); ev.stopPropagation(); this._retryGate();
@@ -235,7 +235,7 @@ export class StoryPlayer {
       if (this.world && this.world.running && !this.world.paused) {
         try { this.world.pause(); this._gatePausedWorld = true; } catch (_) {}
       }
-      this._showGate(req.reason || '这段剧情的前置条件还没有满足。');
+      this._showGate(req.reason || '现在还不能走这段路。');
       return false;
     }
     return this._begin(chapter, opts);
@@ -258,7 +258,7 @@ export class StoryPlayer {
 
   _showGate(reason){
     this._gatePending = true;
-    if (this.elGateReason) this.elGateReason.textContent = reason || '当前身上的负面状态可能中断这段剧情。先去处理伤口、止血或解除异常状态。';
+    if (this.elGateReason) this.elGateReason.textContent = reason || '你身上的伤还没处理。先回去把血止住，再走这段路。';
     document.getElementById('story-ui')?.classList.add('on');
     document.getElementById('game-screen')?.classList.add('story-mode');
     this.elGate?.classList.add('on');
@@ -270,12 +270,12 @@ export class StoryPlayer {
     const opts = this._pendingOpts || {};
     const gate = chapter ? this._checkGate(chapter) : { ok: false };
     if (!gate.ok) {
-      if (this.elGateReason) this.elGateReason.textContent = gate.reason || '负面状态仍未处理。';
+      if (this.elGateReason) this.elGateReason.textContent = gate.reason || '伤还没好。';
       return;
     }
     const req = chapter ? this._checkRequires(chapter.requires || null) : { ok: false };
     if (!req.ok) {
-      if (this.elGateReason) this.elGateReason.textContent = req.reason || '前置条件仍未满足。';
+      if (this.elGateReason) this.elGateReason.textContent = req.reason || '还差一点什么。';
       return;
     }
     this.elGate?.classList.remove('on');
@@ -484,35 +484,62 @@ export class StoryPlayer {
     } catch (e) { console.warn('[Story] command failed', command, e); }
   }
 
+  _charName(id){
+    try {
+      const c = this.app && this.app.engine && this.app.engine.content
+        ? this.app.engine.content.get('characters', id) : null;
+      if (c) return this.app.engine.i18n.t(c.name);
+    } catch (_) {}
+    return ({ kate: '凯特', lingna: '玲娜', buwen: '布雯', captain: '队长' })[id] || '她';
+  }
+
+  _flagReason(k){
+    const labels = {
+      kept_bank_manifest: '那张货运单',
+      planted_bank_manifest: '那辆巡逻车',
+      bank_met: '银行那条线',
+      bank_lead: '银行那条线',
+      buwen_lead: '废车场那条线',
+      buwen_done: '废车场那条线',
+      recruited_buwen: '布雯',
+      krona_ally: '黑奈契的信任',
+      krona_lead: '陲延镇那条线',
+      before_sandcity_ready: '沙城的线索',
+      deed_one: '房契上的名字',
+      deed_three: '房契上的名字',
+    };
+    return labels[k] || '还差一件事没弄明白';
+  }
+
   _checkRequires(req){
     if (!req || typeof req !== 'object') return { ok: true };
     const save = this.app.asakaSave;
     const flags = Object.assign({}, save ? save.data.flags || {} : {}, this.state ? this.state.flags : {});
     const aff = Object.assign({}, save ? save.data.affection || {} : {}, this.state ? this.state.affection : {});
     if (req.flags) {
-      for (const k in req.flags) if (flags[k] !== req.flags[k]) return { ok: false, reason: '条件未满足：' + k };
+      for (const k in req.flags) if (flags[k] !== req.flags[k]) return { ok: false, reason: '还缺：' + this._flagReason(k) };
     }
     if (req.notFlags) {
-      for (const k in req.notFlags) if (flags[k] === req.notFlags[k]) return { ok: false, reason: '条件未满足：' + k };
+      for (const k in req.notFlags) if (flags[k] === req.notFlags[k]) return { ok: false, reason: '这件事已经过去了' };
     }
     if (req.affectionMin) {
-      for (const k in req.affectionMin) if ((aff[k] || 0) < req.affectionMin[k]) return { ok: false, reason: '好感不足：' + k };
+      for (const k in req.affectionMin) if ((aff[k] || 0) < req.affectionMin[k]) return { ok: false, reason: this._charName(k) + '还没有到那一步' };
     }
     if (req.affectionMax) {
-      for (const k in req.affectionMax) if ((aff[k] || 0) > req.affectionMax[k]) return { ok: false, reason: '好感过高：' + k };
+      for (const k in req.affectionMax) if ((aff[k] || 0) > req.affectionMax[k]) return { ok: false, reason: this._charName(k) + '已经走得太近了' };
     }
     if (req.party) {
       const roster = this.app && typeof this.app.getPartyRoster === 'function' ? this.app.getPartyRoster() : [];
       const ids = roster.map(r => r.id);
-      for (const id of req.party) if (!ids.includes(id)) return { ok: false, reason: '队伍中没有：' + id };
+      for (const id of req.party) if (!ids.includes(id)) return { ok: false, reason: '队伍里没有' + this._charName(id) };
     }
     if (req.items) {
       const inv = this.app && this.app.inventory;
       for (const it of req.items) {
-        if (!inv || !inv.items) return { ok: false, reason: '物品不足' };
+        if (!inv || !inv.items) return { ok: false, reason: '身上没有那样东西' };
         let n = 0;
         for (const x of inv.items.values()) if (x && x.defId === it) n++;
-        if (n <= 0) return { ok: false, reason: '缺少物品：' + it };
+        if (n <= 0) return { ok: false, reason: '身上没有那样东西' };
       }
     }
     return { ok: true };
@@ -529,7 +556,7 @@ export class StoryPlayer {
       btn.type = 'button';
       btn.className = 'story-choice' + (gate.ok ? '' : ' locked');
       btn.innerHTML = '<span class="sc-num">' + (i + 1) + '</span><span>' + this._escape(this._pick(choice.text)) + '</span>' +
-        (gate.ok ? '' : '<span class="sc-why">' + this._escape(gate.reason || '条件未满足') + '</span>');
+        (gate.ok ? '' : '<span class="sc-why">' + this._escape(gate.reason || '还不到时候') + '</span>');
       btn.addEventListener('pointerdown', (ev) => { ev.stopPropagation(); });
       btn.addEventListener('click', (ev) => {
         ev.preventDefault();
@@ -751,7 +778,7 @@ export class StoryPlayer {
     }
     if (!affHtml) affHtml = '<div class="ss-aff-row"><span>队伍</span><b>这次没留下什么</b></div>';
     const sum = this.chapter.summary || {};
-    const text = this._pick((endNode && endNode.summaryText) || sum.text || '故事在这里暂时收束。');
+    const text = this._pick((endNode && endNode.summaryText) || sum.text || '路走到这里，先停一下。');
     const title = this._pick(sum.title || this.chapter.title || chapterId);
     const choices = this.state.choices.slice(-8);
     let choiceHtml = choices.map(c => '<div>' + (c.timedOut ? '（沉默）' : '· ' + this._escape(c.text)) + '</div>').join('');

@@ -17,7 +17,11 @@
 | `src/story/asaka.prologue.js` | 剧情数据 | 序章节点/选择/效果/条件/音游触发 | 不调用运行时函数 |
 | `src/story/rhythm.js` | 结算音游 | 四轨音游、氛围/默契、角色节奏偏好、结算框 | 不直接写存档 |
 | `src/home.js` | 据点 UI | 大厅/仓库入口/队伍角色面板/抚摸/装备建议/神庙/出战站位 | 只写 AsakaSave，不直接改世界战斗数据 |
-| `src/missions.js` | 任务 | 当前主线、阶段、任务页、小地图点位 | 只通过 AsakaSave 写任务状态 |
+| `src/missions.js` | 任务 | 当前主线、阶段、任务页、小地图点位；任务点支持 `site` 坐标引用 | 只通过 AsakaSave 写任务状态 |
+| `src/asaka/field.js` | 现场 | 街区/住所/土地管理部/神庙的 3D 网格、NPC、平民、交互站点、任务光柱；`getFieldLayout()` 生成室内碰撞 | 只读存档；不播剧情、不写任务进度 |
+| `src/asaka/deploy.js` | 出战规划 | 全屏大地图、插入区、自由拖拽队员、角色/战术、阵型模板与落点校验；`plan → GameApp.startAsakaDeployment` | 不读写存档、不直接开战 |
+| `src/asaka/sites.js` | 坐标表 | 城北所有剧情门/出生点/插入区/目标/区域控制的唯一坐标真相源 | 不写逻辑，不依赖 Three.js |
+| `assets/chibi/*.svg` | 角色占位 | 凯特/玲娜/不闻的 Q 版占位立绘；缺失时角色面板用首字占位 | 不是最终美术，替换时保持同名路径 |
 | `src/bagUI.js` | UI | 背包/搜刮/详情/拖拽/装填扣弹/创造物品库入口 | 不直接改 `player.weapons` |
 | `src/combatlog.js` | UI | 战斗记录/结算页面 | 不参与伤害计算 |
 | `src/market.js` | 业务 | 市场价格/买卖 | 不直接改装备栏 |

@@ -1,6 +1,6 @@
 # 剧情 / 任务 / 结算阶段
 
-> 版本：2026-11-28 第十三轮
+> 版本：2026-11-29 第十七轮·补记
 > 适用文件：`src/story.js`、`src/story/asaka.prologue.js`、`src/story/rhythm.js`、`src/missions.js`、`src/asakaSave.js`、`src/game.js`
 
 ---
@@ -13,6 +13,9 @@
 | 章节数据 | `src/story/asaka.prologue.js` | 剧情节点、选择、效果、条件、音游触发 | 🈲 调用运行时函数 |
 | 结算阶段 | `src/story/rhythm.js` | 音轨音游、氛围/默契、角色节奏偏好、结算框 | 🈲 直接写 AsakaSave |
 | 任务系统 | `src/missions.js` | 当前主线、阶段、任务页、小地图点位 | 🈲 直接改进度数值之外的存档 |
+| 现场层 | `src/asaka/field.js` | 3D 街道/室内、NPC、平民、交互站点、任务光柱 | 🈲 播剧情 / 写任务进度 |
+| 坐标表 | `src/asaka/sites.js` | 剧情门、出生点、插入区、目标的唯一坐标 | 🈲 写逻辑 |
+| 出战规划 | `src/asaka/deploy.js` | 大地图、自由站位、角色/战术、落点校验 | 🈲 直接开战或写存档 |
 | 长期存档 | `src/asakaSave.js` | 好感/队伍/属性/默契/信用点/任务 | 🈲 由 UI 直接改字段 |
 
 剧情只向 `GameApp` 发“效果”，由 `GameApp.applyStoryEffects / startMission / applyRhythmResult` 落地。
@@ -105,6 +108,8 @@ requires: {
 
 同一个节点只自动播一次；**不提供“重新听”**。旁白默认不朗读，角色台词默认朗读。
 
+**据点里的好感分层语音**：`home.js` 的 `AFF_GREET` 是另一套“见面/靠近”台词，按好感档位变化，由 `HomeScreen._speak()` 走浏览器朗读兜底（受 `story.voice` 开关控制）。它**不是**抚摸语音（`_petText`），两者互不替代：`AFF_GREET` 是打开角色面板时的问候，`_petText` 是摸头/摸耳羽/摸尾巴/握手时的反应。
+
 ---
 
 ## 6. 结算阶段（音游）
@@ -117,6 +122,16 @@ requires: {
   - 凯特：先慢后快；氛围过快去点她收益下降、失误惩罚更重。
 - 默契/氛围过低会提前中断；结算框显示命中/失误/连击/本次默契/氛围/评价词与一句话。
 - Q 版图依赖：`assets/chibi/<角色>.png`，缺失时用首字占位，不影响逻辑。
+- **触发原则（硬规则）**：音游 = **个人献礼**，不是音乐播放器，也不是好感到了就自动播。它只能由**个人线**里的 `rhythm` 字段在以下三个条件同时成立时触发：
+  1. **高好感**：`affectionMin` ≥ 20（个人线进入门槛是 12，献礼门槛是 20）；
+  2. **先提出请求**：节点前必须有一段“愿不愿意把今晚交给我/如果你不愿意，我们就到这里”的台词，不能由环境或第三方代提；
+  3. **双方同意**：请求之后要有一个明确的同意选择（带 `timeLimit` 的“继续 / 停下”，超时视作停下）。
+  - 门槛写在**选项的 `requires`** 与 **`rhythm.requires`** 两处，缺一不可；
+  - 选项文本是“牵她回屋，把门关好”这类明确的献礼请求，不是“听她说话”“接上电源”；
+  - 场景必须是个人线里、私密、没有战斗与第三人在场的收束时刻；共通线、战斗前夜、公共街头、任务途中不放音游。
+  - 不满足时选项锁定，章节走“停下/就到这里”分支，不弹音游。
+- **个人线（当前实现）**：`asaka.kate_route` / `asaka.lingna_route`，从据点战术板进入，`affectionMin ≥ 12`。线内是暧昧→爱情的多段选择（陪伴、握手、亲吻、拥抱、告白、请求、同意），最终以音游收束。结局节点写 `compatibility` 与 `*_route_done` flag。
+- **尺度**：这是健康向的爱情描写，不是色情。音游在设定上代替最亲密的演出；界面必须明确标注「本段为音游代替演出，代替原 NSFW 内容；不含露骨描写或画面」，只保留呼吸/节拍文案。露骨描写与画面不出现。
 
 ---
 
@@ -125,7 +140,7 @@ requires: {
 - 定义表：`content.missions`（`title/chapter/desc/stages/waypoint/category`）。
 - 状态：`AsakaSave.data.missions = { current, active:{id:{stage}}, done:{id} }`。
 - 左上角只显示当前主线：所在章 + 标题 + 当前阶段；点击进入任务页。
-- 任务页：全部可显示任务、阶段勾选、描述、小地图标记；**没有二游式奖励**。
+- 任务页：只列**已接到 / 已完成**的任务、阶段勾选、描述、小地图标记；未开始的主线留在计划树，不在任务页剧透；**没有二游式奖励**。
 - 主模式的 `TaskSystem` 不再显示 Straight 的击杀/搜刮任务。
 
 ---
@@ -134,8 +149,11 @@ requires: {
 
 - 两类：`latest`（退出前最新状态）与 `keyframes`（关键节点）。
 - 存储介质：浏览器 `localStorage`（`LaiAsaka_AsakaSave_v2`），不是服务器。
-- 剧情演出中途不写盘；章节开始/结束由 `GameApp.onStoryStart/onStoryEnd` 写关键节点。
-- 退出/切后台 `beforeunload/visibilitychange` → `saveLatest`。
+- 剧情演出中途不写盘：`AsakaSave.suspend=true`，节点 effects 只改内存；章节结束 `onStoryEnd` 先解除挂起，再写 flags/队伍/关键节点。
+- 章节开始不写盘，只有里程碑章节结束（接头/买房/第一晚/沙城之前）写关键节点。
+- 退出（关闭页面 / 回主菜单 / 行动结束）→ `saveLatest({notify:true, force:true})`，即使演出中途也强制落盘，右上角亮退出存档图标；
+- 切后台/锁屏 → `saveLatest({notify:false})` 静默写，不刷新图标；
+- 新档只在 `prologue_start` 写一次，序章中途不再每个章节都写。
 
 ---
 
@@ -143,22 +161,58 @@ requires: {
 
 已实现：
 
-- 剧情机制、序章、任务、结算音游、语音三接口；
-- **DOM 据点**：大厅/仓库入口/终端/任务/休息/队伍面板/神庙/出战准备；
-- 角色面板（Aselevel、部位伤、技能、Prazing、默契定性）；
+- 剧情机制、任务、结算音游、语音三接口；
+- **主世界 3D 现场**：480m 城北街区（道路/建筑/招牌/路灯/摊位/平民）、可进入的住所/土地管理部/神庙室内、实体家具与交互站点、跟随入队的凯特/玲娜；
+- **序章四章 + 第一章至沙城之前**：
+  - `asaka.monologue → asaka.meet → asaka.purchase → asaka.firstnight`（序章）；
+  - `asaka.first_deployment`（据点大门首次触发：第一次出击简报）；
+  - `asaka.after_first`（首次出战成功回据点触发：第一次回来的违和与工厂线索）；
+  - `asaka.factory_brief`（据点大门触发：NF-17C 工厂突袭计划，选择潜入/强攻/断电）；
+  - `asaka.factory_after`（工厂 raid 成功回据点触发：谢廖沙顿之死、女儿画册、银行编号）；
+  - `asaka.bank`（城东大陆银行站点触发：雪乃、主人电话、画册编号交易）；
+  - `asaka.buwen`（城东废车场站点触发：布雯·叶的杀/放/收编）；
+  - `asaka.krona`（城南检查线告示触发：陲延镇、黑奈契、沙城雪夜）；
+  - `asaka.before_sandcity`（据点终端触发：最后一夜、强攻/回头/先探再打）。
+  - **个人线**：`asaka.kate_route` / `asaka.lingna_route`（好感 ≥12 时，从据点战术板进入；暧昧→爱情的多段选择，最终以音游“个人献礼”收束）。
+  阶段仍由 `AsakaSave.data.flow.stage` 记录，新章节只写 flags/任务，不改 `flow.stage`；
+- 住所：大箱子（仓库网格）、终端（CP/Assee/任务/存档）、战术板（角色面板）、床（休息）、大门（去街区 / 出战准备）；
+- 出战大地图：插入区、目标点、敌情、自由拖拽队友、角色/战术、阵型模板、建筑内落点校验；AI 从仓库自行挑枪；
+- 神庙：Assee 供奉（普通/全图广播）、Prazer 选择、普勒语祷词、概率 Prazing 技巧；技巧的实战数值在 `content.prazing[*].combat`；
+- 区域控制：`ASAKA_SITES.deployRegions` 定义控制区/中立区/敌方领区；容器与 Assee 只生成在敌对领区，安全区只阻止追击不挡子弹；
+- 缴获物回住所自动入仓（安全箱除外），物品 `belongsTo` 记录归属，BagUI 显示归属；
+- 队友战死永久退队（`partyRoster/partyGear/party` 移除）；
+- 角色面板：Q 版立绘 + 基础/身体/技能/Prazing/默契分栏，默契显示数值，好感只给定性；
+- 新档：4 模板 + 自定义，开局锁定游戏性设置（`lockedGameplay`）；
 - 抚摸（好感为负时禁止；不改变好感）；
-- 队友装备交给/拿回与仓库武器建议；
-- 神庙供奉 + 普勒语祷词 + 概率获得 Prazing 技巧；
-- 出战准备的可拖动队伍站位与 320×320 城北街区地图 `maps/asaka_city.json`；
-- 城北战区平民：无武器、非敌对、靠近或听到枪声会逃跑；
+- 队友装备交给/拿回与仓库武器建议（物品保持 single instance，不复制）；
+- 出战准备：480×480 城北街区地图 `maps/asaka_city.json`，插入区/目标点/敌情/区域控制/自由站位；
+- 城北战区平民：无武器、非敌对、靠近会逃跑；
 - 战后回据点短对白、技能经验小幅成长。
+
+### 9.1 新章节触发点（当前实现）
+
+| 章节 | 入口 | 前置 | 结束落点 |
+|---|---|---|---|
+| `asaka.first_deployment` | 据点大门（第一次交互） | 任务 `first_deployment` 阶段 0 | 任务推进到阶段 1 |
+| `asaka.after_first` | 首次出战成功、回据点 | `missions.done.first_deployment` | 开启 `factory_job` |
+| `asaka.factory_brief` | 据点大门（工厂线索出现后） | `flags.factory_lead` 且未见本章 | 任务推进到阶段 1；大门出现“按计划出击” |
+| `asaka.factory_after` | NF-17C raid 成功、回据点 | `flags.factory_done` | 开启 `bank_job` |
+| `asaka.bank` | 城东「大陆银行 · 城北支行」站点 | `flags.bank_lead` | 开启 `buwen_job` |
+| `asaka.buwen` | 城东「废车场」站点 | `flags.buwen_lead` | 开启 `krona_job` |
+| `asaka.krona` | 城南检查线告示牌 | `flags.krona_lead` | 开启 `before_sandcity` |
+| `asaka.before_sandcity` | 据点终端 | `flags.before_sandcity_ready` | 写 `before_sandcity` 关键节点 |
+| `asaka.kate_route` | 据点战术板（好感够时） | `affectionMin.kate ≥ 12` 且未见本章 | 写 `kate_line` 节点 |
+| `asaka.lingna_route` | 据点战术板（好感够时） | `affectionMin.lingna ≥ 12` 且未见本章 | 写 `lingna_line` 节点 |
+
+> 新章节只写 flags 与任务，不改 `AsakaSave.data.flow.stage`；读档时 `continueAsaka` 按 flags 补挂缺失任务。工厂 raid 由 `GameApp.startAsakaRaid('factory')` 进入正式地图 `factory`，Boss 为 `boss_nipsel_leader`；只撤离、没打掉 Boss 不算完成。个人线不影响主线攻占进度，可在进入沙城之前反复从战术板进入。
 
 仍是后续：
 
-- 真正的 3D 城市步行、土地管理部/住所内部场景与可交互家具；
-- 大地图美术与真实占点/区域规划（当前为程序化街区 + DOM 抽象出战地图）；
-- Prazing 技巧的战斗内实际效果；队友 AI 对仓库装备的自主评分；
-- 角色 Q 版差分立绘与语音文件（当前为占位/浏览器 TTS）。
+- **沙城夜营 / 夜袭 / 四结局**：`before_sandcity` 之后的内容尚未写；当前主线停在“去不去沙城”的决定。
+- 动态占点/夺取控制区、AI 之间换装协商；
+- 手绘城市/室内美术资产（当前是程序化街区 + SVG Q 版占位）；
+- 角色语音文件（当前为浏览器 TTS）；
+- Prazing 技巧的更多情境触发与祈祷语分支。
 
 ---
 
@@ -213,7 +267,7 @@ requires: {
 2. `end:true` 的节点必须写 `nextNode`，且 `nextNode` 要在 `AsakaSave.KEY_NODES` 白名单里。
 3. 好感变化只写 `affection`，**不要在文本里写具体数值**；UI 只显示定性词。
 4. 需要“沉默/没回答”的分支就写 `timeLimit + timeoutNext + timeoutEffects`，不要用假的选项。
-5. 不要在一个节点里同时写 `rhythm` 和 `choices`；音游节点应单独放，节点后接 `next`。
+5. 不要在一个节点里同时写 `rhythm` 和 `choices`；音游节点应单独放，节点后接 `next`。音游是**个人献礼**：只能放在个人线里，`requires.affectionMin` ≥ 20，且必须由“请求 → 同意”两级选择到达（同意用 `timeLimit`，超时视作停下）；禁止把音游挂到共通线、第一晚、“接电源/听音乐/普通交谈”上。
 6. 语音字段：`voice: { audio:'assets/voice/xxx.ogg', tts:'browser', rate, pitch }`；没有文件就用浏览器朗读，不要写“重新听”按钮。
 7. 章节文本只写 **Asaka**，不要写“阿萨卡”。
 
@@ -286,4 +340,5 @@ chapter_x_main: {
 
 - 浏览器固定槽：`localStorage['LaiAsaka_AsakaSave_v2']`（主模式）与 engine 的 Straight 存档键。
 - 不提供运行时“导入/导出”按钮；读写在固定键上完成。
-- 自动保存/关键节点由 `AsakaSave` 写；退出/切后台由 `GameApp` 写 `latest`。
+- 自动保存只在里程碑由 `AsakaSave.saveKeyframe` 写；退出存档由 `GameApp` 写 `latest`。
+- 主菜单退出/行动结束/关闭页面会点亮右上角“退出前状态”图标；切后台/锁屏使用 `notify:false` 静默写，不刷图标。

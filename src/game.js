@@ -18,6 +18,8 @@ import { AsakaSave } from './asakaSave.js';
 import { ModeSettings } from './settings.js';
 import { getPlanNode } from './story/asaka-plan.js';
 import { getStoryChapter } from './story/asaka.prologue.js';
+import { FieldSystem, getFieldLayout, isFieldMap } from './asaka/field.js';
+import { ASAKA_SITES } from './asaka/sites.js';
 
 /* ============================================================
    [0] 战斗公式常数
@@ -76,6 +78,30 @@ const FIST_DEF = Object.freeze({  name: 'content.melee.fist.name',
    · mobile → 移动端按钮配置（null 表示无移动按钮）
    · actionId → 按钮实际触发的 action（默认等于自身 key，用于 fire_left 复用 fire）
    ============================================================ */
+// ★ 游戏性设置键：新档开始时锁定，之后在主模式大厅/战局内都不能改。
+//   体验性设置（灵敏度/开镜方式等）不在此表，始终可调。
+const GAMEPLAY_SETTING_KEYS = [
+  'hud.hpBar', 'hud.cpBar', 'hud.ammoCounter', 'hud.taskList', 'hud.statusIcons',
+  'hud.warnings', 'hud.warnNade', 'hud.soundRadar',
+  'visual.damageNumbers', 'visual.hitMarkers', 'visual.minimap', 'visual.enemyOutline',
+  'visual.extractGuide', 'visual.bossMarkers',
+  'audio.pspaceVoice', 'audio.enemyVoice',
+  'skills.enabled', 'skills.cooldownReduction',
+  'world.squadProtect', 'world.asceDebug', 'world.devMode',
+  'combat.limbDamage', 'combat.armorLayerBreak', 'combat.bulletDrop',
+  'combat.headshotInstantKill', 'combat.realisticRecoil', 'combat.realisticReload',
+  'combat.friendlyFire',
+];
+
+// 游戏性设置里“缺省为开/数值”的键：快照必须按真实默认值记，不能用 false 兜底，
+// 否则锁定会把“默认开启”的提示项误锁成关闭。
+const GAMEPLAY_SETTING_DEFAULTS = {
+  'hud.statusIcons': true, 'hud.warnings': true, 'hud.warnNade': true, 'hud.soundRadar': true,
+  'audio.pspaceVoice': true, 'audio.enemyVoice': true,
+  'hud.taskList': true,
+  'skills.cooldownReduction': 1.0,
+};
+
 const ACTION_MAP = {
   fire: {
     keys: [],
@@ -558,6 +584,10 @@ class EntityStatus {
 
   addEffect(id, duration, strength, awareness = 0) {
     if (this.godMode && NEGATIVE_EFFECT_IDS.has(id)) return;
+    // ★ Prazing「空间呼吸」等提供的是“概率抵抗负面状态”，不是免疫。
+    if (NEGATIVE_EFFECT_IDS.has(id) && this.entity && (this.entity.statusResist || 0) > 0) {
+      if (Math.random() < this.entity.statusResist) return;
+    }
     const existing = this.effects.get(id);
     const isNew = !existing;
     let gained = false;
@@ -1817,7 +1847,14 @@ const AISystem = {
       if (c.body && c.body.userData.type === 'enemy' && c.body.userData.ref === enemy) continue;
 
       const cFaction = c.faction || (c.spec ? c.spec.faction : 'player');
-      if (!world.isHostile(eFaction, cFaction)) continue; 
+      if (!world.isHostile(eFaction, cFaction)) continue;
+      // ★ 区域控制：安全区不挡子弹，只挡“跨区追击”。敌方可以在边界还击，
+      //   但 _aiMoveTo 会阻止他们踏进安全区。
+      if (this.regions && this.regions.length && enemy.home && !enemy.isBoss) {
+        const leash = (enemy.patrolRadius || 14) + 38;
+        if (Math.hypot(enemy.body.position.x - enemy.home.x, enemy.body.position.z - enemy.home.z) > leash) continue;
+        if (Math.hypot(c.body.position.x - enemy.home.x, c.body.position.z - enemy.home.z) > leash + 22) continue;
+      } 
       // Moments『初等』先警告后开火：被动阶段不把玩家/队友当目标，直到被挑衅
       if (enemy.isMoment && enemy.passiveMoment && !world._momentAggro
           && (c === world.player || cFaction === 'player')) continue;
@@ -1874,6 +1911,7 @@ const AISystem = {
       if (!(c.markedAllFactions || (c.markedFaction || 'player') === faction)) continue;
       const cf = c === world.player ? 'player' : (c.faction || (c.spec && c.spec.faction));
       if (!world.isHostile(faction, cf)) continue;
+      if (c.body && world.isInSafeZone && world.isInSafeZone(c.body.position.x, c.body.position.z)) continue;
       const d = Math.hypot(c.body.position.x - enemy.body.position.x, c.body.position.z - enemy.body.position.z);
       if (d < bestD) { bestD = d; best = c; }
     }
@@ -3301,6 +3339,22 @@ const AISystem = {
     const p = world.player;
     const ai = enemy.spec.ai || {};
     if (!p || !p.alive) return;
+
+    // ★ Prazing「血回声」：感知附近失血/受伤的敌人，把位置共享给小队（不是透视全图）。
+    if (enemy.prazingWoundedSense && world.time > (enemy._bloodEchoAt || 0)) {
+      enemy._bloodEchoAt = world.time + 5;
+      const R = enemy.prazingWoundedSense;
+      for (const e of world.enemies) {
+        if (!e || e === enemy || !e.alive || e.isAlly || e.isCivilian) continue;
+        if (!world.isHostile('player', e.spec ? e.spec.faction : 'nipsel')) continue;
+        const d = Math.hypot(e.body.position.x - enemy.body.position.x, e.body.position.z - enemy.body.position.z);
+        if (d > R) continue;
+        const hurt = e.status && (e.status.healthQuality < 70 || (e.status.blood || 0) < (e.status.maxBlood || 1) * 0.75);
+        if (!hurt) continue;
+        e.markedUntil = world.time + 7;
+        e.markedFaction = 'player';
+      }
+    }
     const st = enemy.status;
     if (enemy._mimicUntil && world.time > enemy._mimicUntil) world._endMimic(enemy);
     if (st && st.isDowned()) {
@@ -5709,11 +5763,18 @@ this.charId  = config.charId;
 this.diffId  = config.diffId;
 this.modeId  = config.modeId;
 this.kind    = config.kind;
+// ★ peaceful：可行走的现场（街区/住所/土地管理部/神庙）。这种局不刷敌人、
+//   不生成撤离点与容器，世界照常跑物理和交互，只是“不打”。
+this.peaceful = !!config.peaceful;
+this.field = null;
 this.layout  = config.layout || null;
 // ★ 主模式剧情触发点：来自地图 JSON 的 storyTriggers，剧情本身仍由 story.js 播放。
 this.storyTriggers = (this.layout && Array.isArray(this.layout.storyTriggers))
   ? this.layout.storyTriggers.slice()
   : [];
+// ★ 区域控制：地图 JSON 或 sites.js 注入的控制区/敌对领区。
+//   safe 区里敌方 AI 不会跨进来追；hostile 区才是容器/Assee 的生成范围。
+this.regions = (this.layout && Array.isArray(this.layout.regions)) ? this.layout.regions.slice() : [];
 this._storyTriggered = new Set();
 this._storyPlaying = false;
 const _asakaData = engine.app && engine.app.asakaSave ? engine.app.asakaSave.data : null;
@@ -5860,19 +5921,26 @@ this._navGrid = null;
 
   start(){
     this._setupScene();
+    // ★ 出战规划板的插入点必须在 _setupScene 之后覆盖（地图 JSON 会写默认出生点）。
+    const _plan = this.engine.app && this.engine.app._deploymentPlan;
+    if (_plan && _plan.spawn && Number.isFinite(Number(_plan.spawn.x)) && Number.isFinite(Number(_plan.spawn.z))) {
+      this._playerSpawnPos = { x: Number(_plan.spawn.x), z: Number(_plan.spawn.z), angle: Number(_plan.spawn.angle) || 0 };
+    }
     this._spawnPlayer();
     this._spawnEnemies();
     if (this.matchAllies) {
       try { this._spawnAllies(); }
       catch (e) { console.warn('[World] 友方 AI 生成失败（不影响本局）:', e); }
     }
-    this._spawnExtracts();
-    this._spawnContainers();
+    if (!this.peaceful) {
+      this._spawnExtracts();
+      this._spawnContainers();
+    }
     if (this.training) this._spawnTrainingRack();
     this._registerInputActions();
     this.tasks.initFromRegistry();
-    // 主模式空图不挂 Straight 的刷任务；正式任务以后由剧情/据点系统注入。
-    if (this.mapSpec.storyOnly && this.tasks) {
+    // 主模式空图/可行走现场不挂 Straight 的击杀/搜刮任务；主线只走 MissionSystem。
+    if ((this.mapSpec.storyOnly || this.peaceful) && this.tasks) {
       this.tasks.active.clear();
       this.tasks.render();
     }
@@ -6009,6 +6077,33 @@ if (this._playerSpawnPos && typeof this._playerSpawnPos.angle === 'number') {
     return ok;
   }
 
+  _regionAt(x, z){
+    for (const r of (this.regions || [])) {
+      if (!r) continue;
+      if (Math.abs(x - r.x) <= (r.w || 0) / 2 && Math.abs(z - r.z) <= (r.d || 0) / 2) return r;
+    }
+    return null;
+  }
+
+  // 安全区优先：住宅/南门/神庙/东高架下。安全区内不接收敌方追击。
+  isInSafeZone(x, z){
+    for (const r of (this.regions || [])) {
+      if (!r || !r.safe) continue;
+      if (Math.abs(x - r.x) <= (r.w || 0) / 2 && Math.abs(z - r.z) <= (r.d || 0) / 2) return true;
+    }
+    return false;
+  }
+
+  // 敌对控制区：容器、Assee、敌情都只应落在这里；安全区/中立区不刷物资。
+  isHostileZone(x, z){
+    if (this.isInSafeZone(x, z)) return false;
+    for (const r of (this.regions || [])) {
+      if (!r || !r.hostile) continue;
+      if (Math.abs(x - r.x) <= (r.w || 0) / 2 && Math.abs(z - r.z) <= (r.d || 0) / 2) return true;
+    }
+    return false;
+  }
+
   _setupScene(){
   const r = this.engine.renderer;
   r.clearScene();
@@ -6048,19 +6143,25 @@ _buildFromLayout(layout){
     const w = o.w || 3;
     const d = o.d || 3;
 
-    let color = 0xb4bcc8;
-    if (o.type === 'crate')       color = 0xd4b878;
-    else if (o.type === 'step')   color = 0x9aa8b8;
-    else if (o.type === 'platform') color = 0x8aa2ba;
-    else if (o.type === 'pillar') color = 0x7a8696;
-    else if (o.type === 'lowWall') color = 0xaab4c4;
-    else if (o.type === 'building' || o.type === 'roof') color = 0x8a96a8;
+    let color = o.color !== undefined ? o.color : 0xb4bcc8;
+    if (o.color === undefined) {
+      if (o.type === 'crate')       color = 0xd4b878;
+      else if (o.type === 'step')   color = 0x9aa8b8;
+      else if (o.type === 'platform') color = 0x8aa2ba;
+      else if (o.type === 'pillar') color = 0x7a8696;
+      else if (o.type === 'lowWall') color = 0xaab4c4;
+      else if (o.type === 'building' || o.type === 'roof') color = 0x8a96a8;
+    }
 
-    const mesh = this.engine.meshes.build('obstacle', { w, h, d, color });
-    mesh.position.x = o.x;
-    mesh.position.y = yMin + h / 2;
-    mesh.position.z = o.z;
-    r.scene.add(mesh);
+    // ★ noMesh：家具/墙体由 field.js 画精细网格，这里只保留碰撞盒，避免两层网格闪面。
+    let mesh = null;
+    if (!o.noMesh) {
+      mesh = this.engine.meshes.build('obstacle', { w, h, d, color });
+      mesh.position.x = o.x;
+      mesh.position.y = yMin + h / 2;
+      mesh.position.z = o.z;
+      r.scene.add(mesh);
+    }
 
     const body = this.physics.add(new Body({
       x: o.x, z: o.z,
@@ -6076,7 +6177,7 @@ _buildFromLayout(layout){
     // ★ 只有矮墙/箱子/台阶/平台能翻越；建筑、屋顶、高墙不可攀爬
     body.climbable = !!(o.climbable || ['lowWall', 'crate', 'step', 'platform'].includes(o.type));
     this.obstacles.push({ mesh, body });
-    this.pois.push({ x: o.x, z: o.z, type: 'obstacle', w, h: d, color: 'rgba(120,140,160,0.65)' });
+    if (!o.noPoi) this.pois.push({ x: o.x, z: o.z, type: 'obstacle', w, h: d, color: 'rgba(120,140,160,0.65)' });
   }
 
   if (Array.isArray(layout.containers)) {
@@ -6240,12 +6341,19 @@ _spawnAsce(forceNear = false) {
       if (!this._navGrid) this._ensureNavGrid();
       const path = this._findNavPath(px, pz, tx, tz);
       if (!path || !path.length) continue;
+      // ★ Assee 是敌对控制区事件：不能降落在安全区/住宅旁。
+      if (this.modeId === 'asaka' && (this.regions || []).length && !this.isHostileZone(tx, tz)) continue;
       best = d; x = tx; z = tz;
       if (best > 60) break;
     }
   }
-  // 极端地图/全是墙时：退化为玩家前方 18m
+  // 极端地图/全是墙时：主模式没有敌对区可落则不刷，不退化为“玩家旁边突然出现”。
   if (best < 0) {
+    if (this.modeId === 'asaka' && (this.regions || []).length) {
+      this._log('Assee 容器没有落在敌对控制区，本次不生成', 'y');
+      this._asceSpawnAt = null;
+      return null;
+    }
     const ang = p ? p.angle : 0;
     x = px + Math.sin(ang) * 18;
     z = pz - Math.cos(ang) * 18;
@@ -6500,7 +6608,8 @@ _updateAsce(dt) {
       this._log('Assee 降临失败：' + (err && err.message ? err.message : err), 'r');
       this._asceSpawnAt = this.time + 3;
     }
-    if (!this.asce) this._spawnAsceFallback();
+    // ★ 主模式不做事后保底：没有敌对区就不生成，不能让 Assee 落在玩家/住所旁。
+    if (!this.asce && this.modeId !== 'asaka') this._spawnAsceFallback();
   }
   const a = this.asce;
   if (!a) return;
@@ -9810,6 +9919,8 @@ _consumeAmmoInInventory(inv, ammoType, count) {
   }
 
   _spawnEnemies(){
+  // ★ 可行走的现场不刷普通敌人：街区里只有平民与剧情 NPC。
+  if (this.peaceful) return;
   // ★ 主模式空图（storyOnly）不刷普通敌人：剧情由 storyTriggers 驱动。
   if (this.mapSpec && this.mapSpec.storyOnly) return;
   const specs = this.engine.content.all('enemies').filter(s => !s.moment);
@@ -9848,7 +9959,9 @@ _consumeAmmoInInventory(inv, ammoType, count) {
 
   // ★ 地图 JSON 提供了具体兵种/小队/防区时，按布置生成
   if (this._enemySpawnPositions && this._enemySpawnPositions.length) {
-    const spawnList = this._enemySpawnPositions;
+    const spawnList = (this.mapSpec && this.mapSpec.raidLimit)
+      ? this._enemySpawnPositions.slice(0, this.mapSpec.raidLimit)
+      : this._enemySpawnPositions;
     let placed = 0;
     for (const pos of spawnList) {
       // 布置点如果离玩家出生点太近，直接跳过；不足的数量由后面的远处补位补上。
@@ -10357,23 +10470,70 @@ _consumeAmmoInInventory(inv, ammoType, count) {
       const _attrs = this.engine.app && this.engine.app.asakaSave
         ? ((this.engine.app.asakaSave.data.attributes || {})[charIds[i]] || {}) : {};
       const _praz = Array.isArray(_attrs.prazing) ? _attrs.prazing : [];
-      if (_praz.includes('cat_step')) spec.speed = (spec.speed || 5) * 1.06;
-      if (_praz.includes('ear_listen')) spec.ai.perception = Math.min(1, (spec.ai.perception || 0.8) + 0.12);
-      if (_praz.includes('pspace_breathe')) spec.statusResist = 0.15;
+      // ★ Prazing 技巧的实战效果统一读 content.prazing[*].combat，禁止在这里再写第二套数值。
+      let _prazBlast = 0, _prazMelee = 0, _prazStatus = 0, _prazSense = 0;
+      for (const pid of _praz) {
+        const pd = content.get('prazing', pid);
+        const cb = pd && pd.combat;
+        if (!cb) continue;
+        if (cb.moveMul) spec.speed = (spec.speed || 5) * cb.moveMul;
+        if (cb.perception) spec.ai.perception = Math.min(1, (spec.ai.perception || 0.8) + cb.perception);
+        if (cb.blastResist) _prazBlast = Math.max(_prazBlast, cb.blastResist);
+        if (cb.meleeResist) _prazMelee = Math.max(_prazMelee, cb.meleeResist);
+        if (cb.statusResist) _prazStatus = Math.max(_prazStatus, cb.statusResist);
+        if (cb.woundedSense) _prazSense = Math.max(_prazSense, cb.woundedSense);
+      }
+      spec.statusResist = Math.max(spec.statusResist || 0, _prazStatus);
+      spec.prazingBlastResist = _prazBlast;
+      spec.prazingMeleeResist = _prazMelee;
+      spec.prazingWoundedSense = _prazSense;
       const ang = (p.angle || 0) + (i === 0 ? 2.35 : -2.35);
       const plan = this.engine.app && this.engine.app._deploymentOffsets;
       const off = plan && plan[charIds[i]];
-      const px = p.body.position.x + (off ? Number(off.x) || 0 : Math.cos(ang) * 3.4);
-      const pz = p.body.position.z + (off ? Number(off.z) || 0 : Math.sin(ang) * 3.4);
+      // ★ 出战规划板给的是地图绝对坐标（off.abs）；旧阵型按钮给的是相对偏移（off.x/z）。
+      let px, pz;
+      if (off && off.abs && Number.isFinite(Number(off.abs.x)) && Number.isFinite(Number(off.abs.z))) {
+        px = Number(off.abs.x); pz = Number(off.abs.z);
+      } else {
+        px = p.body.position.x + (off ? Number(off.x) || 0 : Math.cos(ang) * 3.4);
+        pz = p.body.position.z + (off ? Number(off.z) || 0 : Math.sin(ang) * 3.4);
+      }
       this._spawnEnemy(spec, px, pz, 1, {
         faction: 'player', squad: 'ally', angle: p.angle || 0, patrolRadius: 800,
       });
       const ally = this.enemies[this.enemies.length - 1];
       if (!ally) continue;
       ally.isAlly = true;
-      ally.allyRole = i === 0 ? 'assault' : 'medic';
+      // ★ 出战规划板指定的角色/战术：只改 AI 距离、侵略性与职责，不额外加血量。
+      const _pr = (this.engine.app && this.engine.app._deploymentRoles && this.engine.app._deploymentRoles[charIds[i]]) || null;
+      const _role = _pr ? _pr.role : '';
+      const _tactic = _pr ? _pr.tactic : '';
+      // ★ AI 参数挂在 spec.ai（AISystem 读 enemy.spec.ai），不是 enemy.ai。
+      const _ai = (ally.spec && ally.spec.ai) ? ally.spec.ai : null;
+      if (_ai) {
+        if (_role === 'sniper') { _ai.keepDistance = 32; _ai.aggression = 0.55; _ai.composure = 0.95; }
+        else if (_role === 'assault') { _ai.keepDistance = 10; _ai.aggression = 0.95; }
+        else if (_role === 'support') { _ai.keepDistance = 18; _ai.grenade = 0.92; }
+        else if (_role === 'recon') { _ai.perception = Math.min(1, (_ai.perception || 0.85) + 0.1); _ai.keepDistance = 22; }
+        else if (_role === 'shield') { _ai.keepDistance = 6; _ai.aggression = 0.9; }
+        if (_tactic === 'suppress') { _ai.keepDistance = Math.max(_ai.keepDistance || 14, 25); _ai.aggression = 0.7; }
+        if (_tactic === 'hunt') { _ai.aggression = 0.95; _ai.opportunism = 0.95; }
+        if (_tactic === 'flank') { _ai.keepDistance = Math.max(_ai.keepDistance || 14, 22); }
+      }
+      if (_tactic === 'hold') { ally.home = { x: px, z: pz }; ally.patrolRadius = 8; ally.state = 'prep'; ally._prepUntil = this.time + 5; }
+      if (_tactic === 'flank') ally._flank = true;
+      if (_tactic === 'hunt') ally._huntOrder = true;
+      ally.planRole = _role; ally.planTactic = _tactic;
+      ally.allyRole = _role === 'support' ? 'medic' : (i === 0 ? 'assault' : 'medic');
+      ally.statusResist = Math.max(ally.statusResist || 0, spec.statusResist || 0);
+      ally.prazingBlastResist = spec.prazingBlastResist || 0;
+      ally.prazingMeleeResist = spec.prazingMeleeResist || 0;
+      ally.prazingWoundedSense = spec.prazingWoundedSense || 0;
       ally.allyIndex = i;
       ally.allyName = this.engine.i18n.t(char.name);
+      // ★ 队伍持续状态、角色面板、装备建议都用 charId 对齐；
+      //   旧版实体上没有 charId，serializeParty 退回翻译后的名字，面板会查不到部位伤。
+      ally.charId = charIds[i];
       // ★ 开局先“整备/观察”：找附近掩体蹲下、检查弹匣与周围，而不是一落地就冲。
       ally.state = 'prep';
       ally._prepUntil = this.time + 7 + i * 2.5;
@@ -10773,6 +10933,7 @@ _refillTrainingLoadout() {
 }
   _spawnExtracts(){
   if (this.training) return; // 靶场没有撤离点
+  if (this.peaceful) return; // 街区/住所里没有撤离点，那是“生活”，不是“战局”
   // ★ 主模式空图不自动生成撤离点；以后由任务/地图显式布置。
   if (this.mapSpec && this.mapSpec.storyOnly) return;
   if (this.extracts.length > 0) return;
@@ -10805,6 +10966,8 @@ _refillTrainingLoadout() {
   if (this.containers.length > 0) return;
   const half = this.mapSpec.size / 2 - 6;
   const count = this.mapSpec.containerCount || 10;
+  const _ps = this._playerSpawnPos || { x: 0, z: 0 };
+  const _hostileOnly = this.modeId === 'asaka' && (this.regions || []).length > 0;
   // 容器类型权重：物资箱最多，保险柜/冷藏柜稀有（数据来自 content.containers）
   const typeWeights = { crate: 5, ammobox: 3, medbox: 2, toolbox: 2, safe: 1, fridge: 1 };
   const pool = [];
@@ -10813,12 +10976,20 @@ _refillTrainingLoadout() {
     for (let i = 0; i < w; i++) pool.push(t.id);
   }
   for (let i = 0; i < count; i++) {
-    let cx, cz, tries = 0;
-    do {
-      cx = (Math.random() * 2 - 1) * half;
-      cz = (Math.random() * 2 - 1) * half;
-      tries++;
-    } while (Math.hypot(cx, cz) < 8 && tries < 40);
+    let cx = null, cz = null;
+    for (let tries = 0; tries < 70; tries++) {
+      const tx = (Math.random() * 2 - 1) * half;
+      const tz = (Math.random() * 2 - 1) * half;
+      if (Math.hypot(tx, tz) < 8) continue;
+      // ★ 战区早期：容器只出现在敌方控制区，且离玩家插入点足够远。
+      //   不允许“一出门住宅旁边/安全区里突然刷个箱子”这种事。
+      if (_hostileOnly) {
+        if (!this.isHostileZone(tx, tz)) continue;
+        if (Math.hypot(tx - _ps.x, tz - _ps.z) < 85) continue;
+      }
+      cx = tx; cz = tz; break;
+    }
+    if (cx === null) continue; // 没有合适点位就少刷，不回落到安全区
     const typeId = pool.length ? pool[Math.floor(Math.random() * pool.length)] : 'crate';
     this._spawnContainerAt(cx, cz, typeId);
   }
@@ -10887,6 +11058,8 @@ _refillTrainingLoadout() {
   this._updateExtracts(dt);
   this._updateContainers(dt);
 this._updateNearbyList();
+  // ★ 主模式现场：平民、NPC、交互提示、任务信标都归 FieldSystem 管。
+  if (this.field) this.field.update(dt);
   this._updateAllyCarePanel();
   this._updateSquadOrderUI();
   this._updateTracers(dt);
@@ -15391,6 +15564,11 @@ _damageEnemy(enemy, energy, pen, hitPart = 'thorax', byPlayer = true, damageType
   // ★ 小队完整性保护（玩家在游戏性设置里自行开启）：
   //   队友受到的伤害大幅降低；致命伤在结算后被拉回“半血重伤”，
   //   用于剧情长期陪伴，但默认关闭保持纯仿真。
+  // ★ Prazing「尾守」：对破片/冲击与近战有短促防护弧，纯数据驱动，不是无敌。
+  if (enemy.isAlly) {
+    if (damageType === 'blast' && enemy.prazingBlastResist) remaining *= (1 - enemy.prazingBlastResist);
+    if (damageType === 'melee' && enemy.prazingMeleeResist) remaining *= (1 - enemy.prazingMeleeResist);
+  }
   const squadProtect = !!(enemy.isAlly && this.engine.profile.get('world.squadProtect', false));
   if (squadProtect) {
     remaining *= (damageType === 'melee' || damageType === 'blast') ? 0.35 : 0.45;
@@ -17359,6 +17537,20 @@ _scanNearby() {
   const R = 6.0;
   this._pruneGroundLoot();
 
+  // ★ 现场交互站点（门/仓库/终端/战术板/供坛/队友）：与容器同一套“最近交互”入口，
+  //   PC 的 Tab 与移动端「互动」按钮因此不需要第二套逻辑。
+  if (this.field && Array.isArray(this.field.stations)) {
+    for (const st of this.field.stations) {
+      const d = Math.hypot(p.body.position.x - st.x, p.body.position.z - st.z);
+      if (d < (st.r || 4)) results.push({ kind: 'station', ref: st, dist: d, label: st.label || '互动' });
+    }
+    const pet = this.field.nearestStation;
+    if (pet && pet.action === 'home.pet' && !this.field.stations.includes(pet)) {
+      const d = Math.hypot(p.body.position.x - pet.x, p.body.position.z - pet.z);
+      if (d < 3.2) results.push({ kind: 'station', ref: pet, dist: d, label: pet.label || '互动' });
+    }
+  }
+
   for (const c of this.containers) {
     const d = Math.hypot(p.body.position.x - c.x, p.body.position.z - c.z);
     if (d < R) results.push({ kind: 'container', ref: c, dist: d, label: c.label || this.engine.i18n.t('ui.nearby.container') });
@@ -17373,12 +17565,9 @@ _scanNearby() {
     }
   }
 
-  // 尸体/地面物品优先于普通容器，避免周围箱子多时把玩家刚丢的东西挤掉
-  results.sort((a, b) => {
-    const pa = a.kind === 'container' ? 1 : 0;
-    const pb = b.kind === 'container' ? 1 : 0;
-    return pa - pb || a.dist - b.dist;
-  });
+  // 尸体/地面物品优先于普通容器；交互站点再优先（门/仓库/终端旁边不该先弹箱子）。
+  const rank = (it) => (it.kind === 'station' ? 0 : (it.kind === 'container' ? 2 : 1));
+  results.sort((a, b) => rank(a) - rank(b) || a.dist - b.dist);
   return results.slice(0, 8);
 }
 
@@ -17414,7 +17603,7 @@ _updateNearbyList() {
     } else {
       name = item.ref.label || item.label;
     }
-    const icon = item.kind === 'container' ? '📦' : (item.kind === 'corpse' ? '💀' : '🎁');
+    const icon = item.kind === 'station' ? (item.ref.icon || '◈') : (item.kind === 'container' ? '📦' : (item.kind === 'corpse' ? '💀' : '🎁'));
     html += `<div class="nb-item" data-idx="${i}">` +
             `<span class="nb-icon">${icon}</span>` +
             `<span class="nb-name">${this._esc(name)}</span>` +
@@ -17449,6 +17638,11 @@ _interactNearest() {
 _openNearbyContainer(entry) {
   if (!entry) return;
   const target = entry.ref;
+  if (entry.kind === 'station') {
+    if (this.field) this.field.interactStation(target);
+    return;
+  }
+
   if (target && target.isWeaponRack) {
     const app = this.engine.app;
     if (app && app._openTrainingWeaponRack) app._openTrainingWeaponRack();
@@ -17457,6 +17651,12 @@ _openNearbyContainer(entry) {
 
   if (entry.kind === 'corpse') {
     if (!target.lootInv) target.lootInv = new Inventory(this.engine.content);
+    // ★ 尸体上的东西也是缴获物：开尸体时标记，回据点自动入仓并登记归属。
+    for (const it of target.lootInv.items.values()) {
+      if (!it) continue;
+      it.looted = true;
+      if (!it.belongsTo) it.belongsTo = 'captain';
+    }
     this.engine.app.bagUI.openLoot(target);
     return;
   }
@@ -17546,6 +17746,12 @@ _openNearbyContainer(entry) {
             it.aseA = 1e21;
             it.anchored = false;
           }
+        }
+        // ★ 战利品标记：回据点时这些物品自动进仓库，并登记为队长的东西。
+        const _lootItem = inv.items.get(uid);
+        if (_lootItem) {
+          _lootItem.looted = true;
+          if (!_lootItem.belongsTo) _lootItem.belongsTo = 'captain';
         }
         inv.addToContainer('loot', uid);
       }
@@ -20046,7 +20252,7 @@ _trySearchContainer(){
       '<div style="font-size:9px;color:#8fb0c8">部位：' + parts + '</div>' +
       '<div style="font-size:9px;color:#8fb0c8;margin-top:2px">状态：' + this._esc(eff) + '</div>' +
       medHtml +
-      '<div style="font-size:8px;color:#5c82a8;margin-top:4px">靠近 4.5m 内可见 · 按 U 关闭面板</div>';
+      '<div style="font-size:8px;color:#5c82a8;margin-top:4px">靠近 4.5m 内可见 · 按 U 合上</div>';
     el.style.display = 'block';
     if (!this._allyCareHinted) {
       this._allyCareHinted = true;
@@ -21373,6 +21579,11 @@ _trySearchContainer(){
 
   _aiMoveTo(enemy, tx, tz, speed, dt) {
     if (!enemy || !enemy.body) return false;
+    // ★ 区域控制：敌方单位不越过安全区边界追人；安全区里没有“全图追杀”。
+    if (!enemy.isAlly && !enemy.isCivilian && this.regions && this.regions.length
+        && this.isInSafeZone(tx, tz) && !this.isInSafeZone(enemy.body.position.x, enemy.body.position.z)) {
+      return false;
+    }
     // ★ 失稳/击倒的 AI 跑不快：稳定度越低，实际移动速度越慢。
     speed *= 0.55 + 0.45 * this._stabilityOf(enemy);
     const ex = enemy.body.position.x, ez = enemy.body.position.z;
@@ -22872,6 +23083,8 @@ try { this._processModeHook('onMatchEnd', success); }
 }
 
 destroy(){
+// ★ 退出战局/切换现场前先把 field 的 DOM、公民与信标清掉，避免残留到下一局。
+if (this.field) { try { this.field.detach(); } catch (e) { console.warn('[Field] detach', e); } }
 this.running = false;
 this.paused = false;
 // ★ 压弹进程属于本世界：退出时清掉锁定状态，避免背包 UI 把下一局物品当成“压弹中”。
@@ -23101,6 +23314,10 @@ export class GameApp {
     this.story = null;
     this.home = null;
     this._deploymentOffsets = {};
+    this._fieldSpawnOverride = null;
+    this._cityLayoutCache = null;
+    this._deployBoard = null;
+    this._newGameSetupOpen = false;
   }
 
   boot(){
@@ -23140,13 +23357,16 @@ export class GameApp {
     const el = document.createElement('div');
     el.id = 'save-indicator';
     el.style.cssText = 'position:fixed;right:18px;top:16px;z-index:210;padding:5px 10px;border-radius:5px;background:rgba(8,12,18,.86);border:1px solid rgba(216,170,80,.4);color:#ffd98a;font-size:9px;letter-spacing:2px;opacity:0;transition:opacity .2s;pointer-events:none;font-family:ui-monospace,monospace';
-    el.textContent = '✦ 已自动保存';
+    el.textContent = '✦ 走过的路已记下';
     document.body.appendChild(el);
     let hideTimer = null;
-    window.addEventListener('asaka-saved', () => {
+    window.addEventListener('asaka-saved', (ev) => {
+      // ★ 只有自动存档（关键节点）与退出存档会点亮图标；普通字段写入保持静默。
+      const kind = ev && ev.detail && ev.detail.kind;
+      el.textContent = kind === 'exit' ? '✦ 记下了 · 离开时的位置' : '✦ 走过的路已记下';
       el.style.opacity = '1';
       clearTimeout(hideTimer);
-      hideTimer = setTimeout(() => { el.style.opacity = '0'; }, 900);
+      hideTimer = setTimeout(() => { el.style.opacity = '0'; }, 1200);
     });
   }
   this._setupMenu();
@@ -23155,23 +23375,30 @@ export class GameApp {
   this._syncDevButton();
   // ★ 设置唯一持久化入口：任何设置变化都写入“当前所在模式”的本地设置文件。
   this.engine.profile.onChange(() => {
+    // ★ 这个存档的游戏性设置在开局后不可改：任何入口（预设/自定义/调试）都先回滚。
+    this._enforceGameplayLock();
     this._updateDifficultyDisplay();
     this._syncCustomSettingsUI();
     this._persistActiveSettings();
   });
   // ★ 主模式“退出前最新状态”：关闭页面/切后台/回大厅时同步写入（两类存档之一）。
-  const _saveAsakaLatest = () => {
+  const _saveAsakaLatest = (notify = false) => {
     try {
       if (this.world && this.world.modeId === 'asaka' && this.asakaSave) {
+        // 切后台/锁屏 30 秒内只写一次，避免手机每次切应用都刷一次 localStorage。
+        const now = Date.now();
+        if (!notify && this._lastSilentLatestAt && now - this._lastSilentLatestAt < 30000) return;
         this._syncAsakaInventory();
         this._syncAsakaParty();
-        this.asakaSave.saveLatest({ label: '退出前状态' });
+        this.asakaSave.saveLatest({ label: notify ? '退出前状态' : '切后台暂存', notify });
+        if (!notify) this._lastSilentLatestAt = now;
       }
     } catch (_) {}
   };
-  window.addEventListener('beforeunload', _saveAsakaLatest);
+  // 真退出（关闭页面）显示图标；切后台/锁屏只静默写，不刷图标。
+  window.addEventListener('beforeunload', () => _saveAsakaLatest(true));
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden') _saveAsakaLatest();
+    if (document.visibilityState === 'hidden') _saveAsakaLatest(false);
   });
 
   // ★ 两套库存分开加载：Straight 在 engine.save；主模式在 AsakaSave.data.inventory。
@@ -23214,7 +23441,7 @@ export class GameApp {
     };
   });
 
-  this._renderOptions('map-options', e.content.all('maps').filter(m => !m.training && !m.storyOnly), (i) => i.id === this.menuState.map, (i) => ({ title: i18n.t(i.name), sub: `${i.size}×${i.size}m`, value: i.id }), (i) => { this.menuState.map = i.id; });
+  this._renderOptions('map-options', e.content.all('maps').filter(m => !m.training && !m.storyOnly && !m.asakaOnly), (i) => i.id === this.menuState.map, (i) => ({ title: i18n.t(i.name), sub: `${i.size}×${i.size}m`, value: i.id }), (i) => { this.menuState.map = i.id; });
   this._renderOptions('char-options', e.content.all('characters'), (i) => i.id === this.menuState.char, (i) => ({ title: i18n.t(i.name), sub: i18n.t(i.tag), value: i.id }), (i) => { this.menuState.char = i.id; });
   this._renderPresetOptions();
 
@@ -23295,6 +23522,12 @@ export class GameApp {
   _selectPreset(id){
     const e = this.engine;
     if (!id || !e.profile.has(id)) return;
+    if (this.settingsContext === 'asaka' && this._gameplayLocked()) {
+      alert('这一档的辅助方式在出发时就定下了。\n想换，只能重新开始；灵敏度、开镜方式这些手感设置随时可调。');
+      this._enforceGameplayLock();
+      this._syncCustomSettingsUI();
+      return;
+    }
     this.menuState.profile = id;
     e.profile.setProfile(id);
     const data = e.save.data || (e.save.data = {});
@@ -23496,10 +23729,29 @@ export class GameApp {
   });
 
   window.addEventListener('keydown', (ev) => {
-    if (ev.key === 'Escape' && this.world && this.world.running) {
+    if (ev.key === 'Escape') {
+      // 输入框 / 下拉框里的 Esc 交给控件本身，不能弹暂停菜单。
+      const tag = ev.target && ev.target.tagName;
+      if (/^(INPUT|TEXTAREA|SELECT)$/.test(tag || '')) return;
+      // 上一层 UI 已经处理过 Esc（例如出战规划板自己关闭）时不再重复触发暂停。
+      if (ev.defaultPrevented) return;
+      // ★ 背包/据点面板/任务页/设置打开时，Esc 只关这一层，不能把人送回“主菜单观感”的暂停屏。
+      if (this.bagUI && this.bagUI.open) { ev.preventDefault(); try { this.bagUI.close(); } catch (_) {} return; }
+      if (this.home && this.home.isOpen()) { ev.preventDefault(); try { this.home.close(); } catch (_) {} return; }
+      const missionPage = document.getElementById('mission-page');
+      if (missionPage && missionPage.classList.contains('on')) {
+        ev.preventDefault();
+        try { this.world && this.world.missions && this.world.missions.close(); } catch (_) {}
+        return;
+      }
+      const settings = document.getElementById('settings-modal');
+      if (settings && settings.classList.contains('on')) { ev.preventDefault(); this.closeSettingsModal(); return; }
       if (this.story && this.story.isPlaying()) return;
-      ev.preventDefault();
-      this._togglePause();
+      if (this.world && this.world.running) {
+        ev.preventDefault();
+        this._togglePause();
+      }
+      return;
     }
     // ★ 动作取消热键：指针锁定时点不到 UI 按钮，Backspace 也能取消换弹/医疗/拔纤/灭火
     if (ev.key === 'Backspace' && this.world && this.world.running
@@ -23639,7 +23891,7 @@ export class GameApp {
             '<h2 style="font-size:17px;letter-spacing:3px;margin:0;color:#ffe8b0">靶场武器架</h2>' +
             '<button id="rack-close" class="icon-btn" style="padding:4px 12px">关闭</button>' +
           '</div>' +
-          '<div style="font-size:10px;color:#8fb0c8;margin-bottom:8px">点击「主」或「副」直接替换对应槽位；旧武器会放回背包/仓库。</div>' +
+          '<div style="font-size:10px;color:#8fb0c8;margin-bottom:8px">点「主」或「副」就换枪。换下来的枪会回到背包或仓库。</div>' +
           '<div id="rack-list" style="overflow-y:auto;max-height:66vh;display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:6px;font-size:11px"></div>' +
         '</div>';
       document.body.appendChild(modal);
@@ -24850,7 +25102,13 @@ async startMatch(kind){
   const e = this.engine;
   this._lastMatchKind = kind;
   this._matchSettled = false;
+  this._lastDeadAllies = [];
   this._settingsPausedWorld = false;
+  // ★ 每局先把天空/雾复位：上局是住所/神庙的室内雾，不能带进下一局。
+  try {
+    e.renderer.setClearColor(0xc8d4e0);
+    e.renderer.scene.fog = new THREE.Fog(0xd0dce8, 60, 200);
+  } catch (_) {}
 
   // ★ 开场统一复位：上一局可能残留暂停蒙版 / 换弹条 / 附近列表
   if (this.bagUI && this.bagUI.open) {
@@ -24873,6 +25131,8 @@ async startMatch(kind){
     else document.body.appendChild(loadingEl);
   }
   loadingEl.style.display = 'flex';
+  const _loadingTitle = loadingEl.querySelector('div');
+  if (_loadingTitle) _loadingTitle.textContent = kind === 'field' ? '推开门…' : (kind === 'training' ? '进入训练场…' : '进入战区…');
   const loadingBar = document.getElementById('match-loading-bar');
   if (loadingBar) loadingBar.style.width = '20%';
 
@@ -24929,6 +25189,11 @@ async startMatch(kind){
   // ★ 训练场保底：即使 content 表被外部覆盖/旧缓存漏掉 training，
   //   也必须能进入靶场，而不是抛「地图不存在」。
   let mapSpec = e.content.get('maps', matchMapId);
+  // ★ 主模式剧情 raid：只调整本局的敌人数/巡逻上限，不改 content 表里的地图定义。
+  if (this._asakaRaidSpec && this._asakaRaid && this._asakaRaid.mapId === matchMapId) {
+    mapSpec = Object.assign({}, mapSpec, this._asakaRaidSpec);
+    this._asakaRaidSpec = null;
+  }
   if (!mapSpec && kind === 'training') mapSpec = this._trainingMapSpec();
   if (!mapSpec) {
     if (loadingEl) loadingEl.style.display = 'none';
@@ -24956,6 +25221,20 @@ async startMatch(kind){
   if (kind === 'training' && (!layout || !Array.isArray(layout.obstacles))) {
     layout = this._trainingFallbackLayout();
   }
+  // ★ 室内现场：碰撞与家具坐标同源于 field.js，不依赖地图 JSON。
+  if (!layout && mapSpec.interior) {
+    layout = getFieldLayout(matchMapId);
+    if (!layout) console.warn('[Field] 室内布局缺失：' + matchMapId);
+  }
+  // ★ 城北战区的区域控制层：控制区/敌对领区由 sites.js 统一提供。
+  if (matchMapId === 'asaka_city' && layout) {
+    layout = Object.assign({}, layout, { regions: ASAKA_SITES.deployRegions });
+  }
+  // ★ 现场出生点：从哪扇门进来就出现在哪扇门旁边（街区 JSON 的默认出生点会被覆盖）。
+  if (layout && this._fieldSpawnOverride) {
+    layout = Object.assign({}, layout, { playerSpawn: Object.assign({}, this._fieldSpawnOverride) });
+  }
+  this._fieldSpawnOverride = null;
 
   try {
     this.world = new GameWorld(e, {
@@ -24967,14 +25246,33 @@ async startMatch(kind){
       kind,
       layout,
       matchAllies: !!this.menuState.matchAllies,
+      // 现场（街区/室内）为 peaceful；只有主模式的现场才允许，Straight/训练场一律战斗规则。
+      peaceful: this.menuState.mode === 'asaka' && !!this.menuState.peaceful,
     });
 
     this.world.onEnd = (success, stats) => this._onMatchEnd(success, stats);
 if (loadingBar) loadingBar.style.width = '70%';
 this.world.start();
+// ★ 主模式出战：先做一次“出发前急救”，把读档带回来的倒地/濒死队友拉回可战状态。
+//   据点里能休息、能包扎，没有理由让上一局的濒死状态原样带进下一局开场。
+if (this.menuState.mode === 'asaka' && !this.world.peaceful) {
+  try { this._stabilizeDeploymentParty(); } catch (e) { console.warn('[Asaka] 出发前急救失败', e); }
+}
+// ★ 现场层：只给 peaceful 的街区/室内挂载；出战地图不挂平民与交互站点。
+if (isFieldMap(matchMapId) && this.world.peaceful) {
+  try {
+    if (!this.field) this.field = new FieldSystem(this);
+    this.field.attach(this.world);
+  } catch (err) { console.error('[Field] attach failed:', err); }
+}
 // 主模式：把关键帧/最新状态里的部位、伤口、失血和效果灌回本局角色。
 if (this.menuState.mode === 'asaka' && this.asakaSave && this.asakaSave.data.party) {
   try { this.world.applyParty(this.asakaSave.data.party); } catch (e) { console.warn('[AsakaSave] party 恢复失败', e); }
+  // ★ 读档会把上一局的部位/失血/负面状态灌回来；出战开场必须再急救一次，
+  //   否则玩家会遇到“一进场队友就倒地/流血死”的荒谬情况。
+  if (!this.world.peaceful) {
+    try { this._stabilizeDeploymentParty(); } catch (e) { console.warn('[Asaka] 出发前急救失败', e); }
+  }
 }
 this._syncDevButton();
 if (isMobile) this.world._updateMobileButtons();
@@ -25106,6 +25404,14 @@ save.save();
 
     /* ---- 分支：主模式（Asaka）· 剧情空图/据点行动 ---- */
     if (world && world.modeId === 'asaka') {
+      // ★ 剧情 raid 的目标是谢廖沙顿本人：只撤离、没打掉 Boss，不算完成。
+      let raidBossAlive = false;
+      if (this._asakaRaid && success) {
+        try {
+          raidBossAlive = (world.enemies || []).some(e => e && e.alive && e.spec && e.spec.boss);
+        } catch (_) {}
+        if (raidBossAlive) success = false;
+      }
       const titleEl = document.getElementById('result-title');
       const statsEl2 = document.getElementById('result-stats');
       if (titleEl) {
@@ -25115,8 +25421,10 @@ save.save();
       if (statsEl2) {
         statsEl2.innerHTML = [
           `存活：<b>${Math.round(stats.time || 0)}s</b>　击杀：<b>${stats.kills || 0}</b>`,
-          `关键节点：<b>${(getPlanNode(this.asakaSave && this.asakaSave.data.node) || {}).label || '—'}</b>`,
-          `<div style="margin-top:8px;padding-top:8px;border-top:1px solid rgba(120,180,240,.2);color:var(--dim)">主模式不使用 Straight 的战利品结算。</div>`,
+          raidBossAlive
+            ? '目标：<b>谢廖沙顿</b> — 未确认死亡'
+            : `最后的位置：<b>${(getPlanNode(this.asakaSave && this.asakaSave.data.node) || {}).label || '—'}</b>`,
+          `<div style="margin-top:8px;padding-top:8px;border-top:1px solid rgba(120,180,240,.2);color:var(--dim)">活下来的人自己走回去。门还锁着。</div>`,
         ].join('<br>');
       }
       const againBtn2 = document.getElementById('btn-again');
@@ -25127,19 +25435,47 @@ save.save();
         menuBtn2.textContent = canHome ? '回据点' : '返回主大厅';
         menuBtn2.onclick = () => {
           document.getElementById('result-screen')?.classList.remove('on');
-          if (canHome) this.openHome({ tab: 'hall', debrief: this._postBattleDebrief(success, stats) });
-          else this._quitToMenu();
+          if (canHome) {
+            // ★ 回据点 = 进入 3D 住所，不再是 DOM 据点面板。
+            this._setFieldStage('free', 'home');
+            const firstDone = !!(this.asakaSave && this.asakaSave.data.missions
+              && this.asakaSave.data.missions.done && this.asakaSave.data.missions.done.first_deployment);
+            const willTell = !!(success && firstDone && this.asakaSave
+              && !this.asakaSave.hasSeenStory('asaka.after_first'));
+            const raidStory = this._pendingRaidStory || null;
+            this._pendingRaidStory = null;
+            const tellStory = raidStory || (willTell ? 'asaka.after_first' : null);
+            this.enterAsakaLocation('asaka_home', {
+              debrief: tellStory ? null : this._postBattleDebrief(success, stats),
+              story: tellStory,
+            });
+          } else this._quitToMenu();
         };
       }
       document.getElementById('btn-view-report')?.remove();
       document.getElementById('btn-death-replay')?.remove();
+      // ★ 队友战死永久退队：阵亡者不再出现在队伍/据点/出击列表里。
+      let _deadThisRun = [];
+      try { _deadThisRun = this._removeDeadAlliesFromRoster(); } catch (e) { console.warn('[Asaka] 处理阵亡队友失败', e); }
+      if (_deadThisRun && _deadThisRun.length) this._lastDeadAllies = _deadThisRun;
       this._awardSkillExp(stats, success);
+      // ★ 主模式剧情 raid：成功才推进任务/写 flag；失败保留任务，允许重打。
+      const raidResult = this._asakaRaid || null;
+      if (raidResult) {
+        if (success) {
+          if (raidResult.mission) this.completeMission(raidResult.mission);
+          if (raidResult.flag) this.setStoryFlag(raidResult.flag, true);
+          this._pendingRaidStory = raidResult.story || null;
+        }
+        this._asakaRaid = null;
+        this._asakaRaidSpec = null;
+      }
       if (success && this.asakaSave && this.asakaSave.data.missions
           && this.asakaSave.data.missions.active && this.asakaSave.data.missions.active.first_deployment) {
         this.completeMission('first_deployment');
       }
       this._lastDebrief = this._postBattleDebrief(success, stats);
-      if (this.asakaSave) this.asakaSave.saveLatest({ label: '行动结束' });
+      if (this.asakaSave) this.asakaSave.saveLatest({ label: '行动结束', notify: true });
       document.getElementById('result-screen')?.classList.add('on');
       e.bus.emit('matchEnded', { success, stats, reward: finalReward, assessment });
       return;
@@ -25385,6 +25721,10 @@ save.save();
 
     _quitToMenu(){
   const wasAsaka = !!(this.world && this.world.modeId === 'asaka') || this.menuState.mode === 'asaka';
+  // ★ 退出战局：清掉本局 raid 上下文，避免下一局被误判成 NF-17C。
+  this._asakaRaid = null;
+  this._asakaRaidSpec = null;
+  this._pendingRaidStory = null;
   // ★ Straight 中途退出必须结算，否则“退出”就成了无风险带出战利品的外挂。
   //   主模式当前是无战利品结算的剧情空图，不能走这套清空逻辑。
   if (!wasAsaka && this.world && !this.world.training && !this._matchSettled && this.world.running) {
@@ -25393,10 +25733,12 @@ save.save();
     this._abandonRaid();
   }
   if (wasAsaka && this.asakaSave) {
+    // 中途退出也算这局结束：阵亡队友同样永久退队，不能靠退出重进复活。
+    try { this._removeDeadAlliesFromRoster(); } catch (_) {}
     // 退出前保存“最新状态”：与计划树里的关键节点快照是两套东西。
     this._syncAsakaInventory();
     this._syncAsakaParty();
-    this.asakaSave.saveLatest({ label: '退出前状态' });
+    this.asakaSave.saveLatest({ label: '退出前状态', notify: true });
   }
   if (document.pointerLockElement) document.exitPointerLock();
 
@@ -25699,6 +26041,7 @@ _bindCameraControls() {
   /* ===================== 主大厅 / 分模式设置 / 主模式入口 ===================== */
   showTitle(){
     if (this.story && this.story.isPlaying()) return;
+    if (this.asakaSave) this.asakaSave.suspend = false;
     if (!this.story) this.story = new StoryPlayer(this);
     // 从 Straight 大厅返回时，先保存 Straight 快照，再切回主模式设置。
     if (this.settingsContext !== 'asaka') this._persistActiveSettings();
@@ -25723,11 +26066,14 @@ _bindCameraControls() {
 
   enterStraightLobby(){
     this._persistActiveSettings();
+    this.menuState.peaceful = false;
+    this.menuState.matchAllies = false;
     this.settingsContext = 'straight';
     this._applyModeSettings('straight');
     this._setActiveInventory('straight');
     this.menuState.mode = 'straight';
-    if (!this.menuState.map || this.menuState.map === 'asaka_void' || this.menuState.map === 'training') {
+    const _badMap = this.engine.content.get('maps', this.menuState.map);
+    if (!this.menuState.map || !_badMap || _badMap.asakaOnly || _badMap.storyOnly || _badMap.training) {
       this.menuState.map = 'factory';
     }
     this._showScreen('menu');
@@ -25869,10 +26215,45 @@ _bindCameraControls() {
       const sens = this.engine.profile.get('input.sensitivity', 1.0);
       if (this.engine.cameraCtl) this.engine.cameraCtl.sensitivity = sens;
       if (this.engine.input) this.engine.input.gyroSensitivity = this.engine.profile.get('input.gyroSensitivity', 1.0);
+      this._enforceGameplayLock();
       this._syncCustomSettingsUI();
       this._updateDifficultyDisplay();
     } finally {
       this._applyingSettings = false;
+    }
+  }
+
+  // ===================== 游戏性设置锁定 =====================
+  // 主模式新档开始时把游戏性设置定格；此后在大厅/战局/设置页任何入口都回滚。
+  _gameplayLocked(){
+    // 开局设置页正在打开：这是唯一允许改游戏性设置的地方（还没写新存档）。
+    if (this._newGameSetupOpen) return false;
+    return !!(this.asakaSave && this.asakaSave.hasSave && this.asakaSave.hasSave()
+      && this.asakaSave.data && this.asakaSave.data.lockedGameplay);
+  }
+
+  _gameplayDefault(key){
+    return Object.prototype.hasOwnProperty.call(GAMEPLAY_SETTING_DEFAULTS, key)
+      ? GAMEPLAY_SETTING_DEFAULTS[key] : false;
+  }
+
+  _snapshotGameplay(dest){
+    const out = dest || {};
+    for (const k of GAMEPLAY_SETTING_KEYS) out[k] = this.engine.profile.get(k, this._gameplayDefault(k));
+    return out;
+  }
+
+  _enforceGameplayLock(){
+    if (this._applyingLock || this._newGameSetupOpen) return;
+    const lk = this.asakaSave && this.asakaSave.data && this.asakaSave.data.lockedGameplay;
+    if (!lk) return;
+    this._applyingLock = true;
+    try {
+      for (const [k, v] of Object.entries(lk)) {
+        if (this.engine.profile.get(k, this._gameplayDefault(k)) !== v) this.engine.profile.set(k, v);
+      }
+    } finally {
+      this._applyingLock = false;
     }
   }
 
@@ -25938,6 +26319,8 @@ _bindCameraControls() {
         loadedQueue: it.loadedQueue,
       });
       if (!uid) continue;
+      const _created = this.asakaInventory.items.get(uid);
+      if (_created) _created.belongsTo = it.belongsTo || 'captain';
       let placed = false;
       for (const cName of ['bag', 'chest', 'pocket', 'safe', 'stash']) {
         if (this.asakaInventory.addToContainer(cName, uid).ok) { placed = true; break; }
@@ -25962,6 +26345,15 @@ _bindCameraControls() {
       for (const id of ids) if (id) this._addPartyMember(id);
     }
     if (effects.leaveParty) this._removePartyMember(effects.leaveParty);
+    // ★ 剧情给的初始配装：写 partyGear，出战/据点装备建议都读同一份。
+    if (effects.partyGear && typeof effects.partyGear === 'object') {
+      data.partyGear = data.partyGear || {};
+      for (const [cid, gear] of Object.entries(effects.partyGear)) {
+        if (!cid || !gear) continue;
+        data.partyGear[cid] = Object.assign({ main: null, side: null }, data.partyGear[cid] || {}, gear);
+      }
+    }
+    if (typeof effects.assee === 'number') data.assee = Math.max(0, (data.assee || 0) + effects.assee);
     if (effects.credits) data.credits = (data.credits || 0) + Number(effects.credits || 0);
     if (effects.planNode) this.asakaSave.setNode(effects.planNode);
     if (effects.home) {
@@ -26089,7 +26481,13 @@ _bindCameraControls() {
 
   _equipNewGameStarterKit(inv){
     if (!inv) return;
-    const make = (table, id, extras = {}) => inv.createItem(table, id, Object.assign({ lockValue: true }, extras));
+    // createItem 只认白名单字段，belongsTo 必须在创建后补写，不能靠 extras 透传。
+    const make = (table, id, extras = {}) => {
+      const uid = inv.createItem(table, id, Object.assign({ lockValue: true }, extras));
+      const it = uid ? inv.items.get(uid) : null;
+      if (it) it.belongsTo = 'captain';
+      return uid;
+    };
     // 主武器：AR-556 + 标准弹匣；副武器 P9 + 弹匣。这里不是“制式券”，只是开局自持装备。
     const ar = make('weapons', 'ar556', { loadedQty: 0 });
     const arMag = make('attach', 'mag_std_556', { loadedQueue: new Array(30).fill('5.56') });
@@ -26122,7 +26520,744 @@ _bindCameraControls() {
     }
   }
 
-  // ===================== 据点 / 出战 / 战后 =====================
+  // ===================== 据点 / 现场 / 出战 / 战后 =====================
+  // 主模式的“去哪里”只有这一组入口：
+  //   enterAsakaLocation —— 进入一个 peaceful 现场（街区/住所/土地管理部/神庙）
+  //   startAsakaDeployment —— 带着出战规划进入有敌人的城北战区
+  // 剧情只通过 fieldAction / onStoryEnd 推进，不在 UI 里直接改存档。
+  _ensureField(){
+    if (!this.field) this.field = new FieldSystem(this);
+    return this.field;
+  }
+
+  _fieldStage(){
+    const d = this.asakaSave && this.asakaSave.data;
+    return (d && d.flow && d.flow.stage) || 'intro';
+  }
+
+  _setFieldStage(stage, location){
+    if (!this.asakaSave) return;
+    const d = this.asakaSave.data;
+    d.flow = Object.assign({ stage: 'intro', location: 'city' }, d.flow || {});
+    if (stage) d.flow.stage = stage;
+    if (location) d.flow.location = location;
+    this.asakaSave.save();
+  }
+
+  // 城市场景加载一次后缓存：出战规划板与任务都要用同一份地形。
+  async _loadCityLayout(){
+    if (this._cityLayoutCache) return this._cityLayoutCache;
+    try {
+      const url = new URL('../maps/asaka_city.json', import.meta.url).href;
+      const res = await fetch(url, { cache: 'no-cache' });
+      if (res.ok) this._cityLayoutCache = await res.json();
+    } catch (e) { console.warn('[Field] 城北地图加载失败', e); }
+    return this._cityLayoutCache || { size: 480, obstacles: [], extracts: [], enemySpawns: [] };
+  }
+
+  _citySpawnForStage(stage){
+    if (stage === 'to_office') return { x: ASAKA_SITES.officeDoor.x, z: ASAKA_SITES.officeDoor.z + 7, angle: 0 };
+    if (stage === 'to_home') return { x: ASAKA_SITES.homeDoor.x, z: ASAKA_SITES.homeDoor.z + 9, angle: 0 };
+    if (stage === 'free' || stage === 'deploy') return { x: ASAKA_SITES.homeDoor.x + 5, z: ASAKA_SITES.homeDoor.z + 8, angle: 0 };
+    return ASAKA_SITES.spawn;
+  }
+
+  // 进入主世界现场：一律 peaceful（没有敌人、没有撤离点）。
+  async enterAsakaLocation(locationId = 'asaka_city', opts = {}){
+    const allowed = ['asaka_city', 'asaka_home', 'asaka_office', 'asaka_temple'];
+    if (!allowed.includes(locationId)) locationId = 'asaka_city';
+    // ★ 进入可行走现场 = 离开战局，清掉 raid 上下文（剧情 pending 不在这里清）。
+    this._asakaRaid = null;
+    this._asakaRaidSpec = null;
+    // 已经在同一个现场：不重开世界，只刷新目标（避免进门时整局白重载）。
+    if (!opts.force && this.world && this.world.modeId === 'asaka' && this.world.mapId === locationId && this.world.peaceful) {
+      this.menuState.peaceful = true;
+      this.refreshFieldObjective();
+      if (opts.debrief) this._showFieldDebrief(opts.debrief);
+      if (opts.story) setTimeout(() => this.playFieldStory(opts.story), opts.storyDelay || 900);
+      return true;
+    }
+    if (this.world) {
+      try { this._syncAsakaParty(); } catch (_) {}
+      try { this.world.destroy(); } catch (_) {}
+      this.world = null;
+    }
+    this.menuState.mode = 'asaka';
+    this.menuState.map = locationId;
+    this.menuState.char = 'captain';
+    this.menuState.matchAllies = false;
+    this.menuState.peaceful = true;
+    this._deploymentPlan = null;
+    this._deploymentOffsets = {};
+    this._fieldSpawnOverride = opts.spawn || (locationId === 'asaka_city' ? this._citySpawnForStage(opts.stage || this._fieldStage()) : null);
+    if (opts.location) this._setFieldStage(null, opts.location);
+    this._setActiveInventory('asaka');
+    this._applyModeSettings('asaka');
+    this._persistActiveSettings();
+    this._showScreen('game');
+    await this.startMatch('field');
+    this.refreshFieldObjective();
+    if (locationId === 'asaka_home') {
+      try { this._recoverPartyAtHome(); } catch (e) { console.warn('[Asaka] 据点恢复失败', e); }
+      try { this._depositLootToStash(); } catch (e) { console.warn('[Asaka] 缴获入仓失败', e); }
+    }
+    if (opts.debrief) this._showFieldDebrief(opts.debrief);
+    if (opts.story) setTimeout(() => this.playFieldStory(opts.story), opts.storyDelay || 900);
+    // 第一次进门：第一晚剧情（只播一次）。
+    if (locationId === 'asaka_home' && this.asakaSave && this.asakaSave.data.home && this.asakaSave.data.home.purchased
+        && !this.asakaSave.hasSeenStory('asaka.firstnight')) {
+      setTimeout(() => {
+        if (!this.world || this.world.mapId !== 'asaka_home') return;
+        this.playFieldStory('asaka.firstnight');
+      }, 700);
+    } else if (locationId === 'asaka_home' && this.asakaSave) {
+      // 打完第一次出战、从任何入口回到据点，都补一次“回来的人”。只播一次。
+      const ms = this.asakaSave.data.missions || {};
+      const doneFirst = !!(ms.done && ms.done.first_deployment);
+      const flags = this.asakaSave.data.flags || {};
+      if (doneFirst && !this.asakaSave.hasSeenStory('asaka.after_first')) {
+        setTimeout(() => {
+          if (!this.world || this.world.mapId !== 'asaka_home') return;
+          this.playFieldStory('asaka.after_first');
+        }, 1000);
+      } else if (flags.factory_done && !this.asakaSave.hasSeenStory('asaka.factory_after')) {
+        setTimeout(() => {
+          if (!this.world || this.world.mapId !== 'asaka_home') return;
+          this.playFieldStory('asaka.factory_after');
+        }, 1000);
+      }
+    }
+    return true;
+  }
+
+  // 新手引导：只在新档第一次进街区时出现一次，不阻塞操作，也不写存档。
+  _showFieldTutorial(){
+    if (document.getElementById('field-tutorial')) return;
+    const mobile = this.platform === 'mobile' || (this.platform === 'auto' && 'ontouchstart' in window);
+    const el = document.createElement('div');
+    el.id = 'field-tutorial';
+    el.style.cssText = 'position:fixed;left:18px;bottom:176px;z-index:120;max-width:340px;padding:13px 16px;border-radius:10px;border:1px solid rgba(216,170,80,.36);background:linear-gradient(180deg,rgba(14,17,22,.94),rgba(6,8,11,.94));color:#dce7f2;font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;font-size:11px;line-height:1.9;box-shadow:0 14px 40px rgba(0,0,0,.6);pointer-events:none;transition:opacity .6s';
+    el.innerHTML = '<div style="font-size:9px;letter-spacing:4px;color:#a78a56;margin-bottom:5px">新手引导 · 城北</div>'
+      + '<b style="color:#ffe0a0">' + (mobile ? '左侧摇杆移动，右侧按钮互动。' : 'WASD 移动 · 鼠标看 · Tab 互动。') + '</b><br>'
+      + '跟着画面中央的金色指引走。走近门、箱子、终端或人时，底部会出现「互动」按钮。<br>'
+      + '左上角只记着当前最要紧的一件事；想看全部，点「查看全部任务」。';
+    document.body.appendChild(el);
+    setTimeout(() => { el.style.opacity = '0'; }, 11000);
+    setTimeout(() => { el.remove(); }, 12000);
+  }
+
+  // 住所是和平区：有床、有灯、有止血带。回到这里时把队伍存档里的濒死状态拉回可生活水平，
+  // 但不会把已经死亡（不在存档里）的人复活；玩家自己的伤仍然保留，需要主动休息。
+  // ★ 撤离/回据点后，身上搜来的东西自动进大厅大箱子；仓库存放时标记 owner。
+  //   弹药、药品、贵重品、武器都走这条；安全箱里的东西不强制上交。
+  _depositLootToStash(){
+    const inv = this.asakaInventory;
+    if (!inv) return;
+    let moved = 0, left = 0;
+    for (const cName of ['bag', 'chest', 'pocket']) {
+      const box = inv.containers[cName];
+      if (!box) continue;
+      for (const uid of Array.from(box.items.keys())) {
+        const it = inv.items.get(uid);
+        if (!it || !it.looted) continue;
+        const res = inv.addToContainer('stash', uid);
+        if (res && res.ok) {
+          const still = inv.items.get(uid);
+          if (still) { still.looted = false; still.belongsTo = 'captain'; }
+          moved++;
+        } else {
+          left++;
+        }
+      }
+    }
+    if (moved) {
+      this._syncAsakaInventory();
+      this.asakaSave.save();
+      try { if (this.bagUI && this.bagUI.open) this.bagUI.refresh(); } catch (_) {}
+      const msg = '缴获物已自动入仓：' + moved + ' 件' + (left ? '（仓库容量不足，' + left + ' 件留在身上）' : '');
+      if (this.world && this.world._hint) this.world._hint(msg, 'y');
+    }
+  }
+
+  _recoverPartyAtHome(){
+    const d = this.asakaSave && this.asakaSave.data;
+    if (!d || !d.party) return;
+    // ★ 回住所不是免费治疗：只处理“濒死/致死状态”，把队友稳定到能说话、能走；
+    //   想真正养伤要去床边休息（HomeScreen 的休息会把部位抬回 60%）。
+    const PART_FLOOR = { head: 18, thorax: 170, abdomen: 130, larm: 90, rarm: 90, lleg: 110, rleg: 110 };
+    const LETHAL = new Set(['bleeding', 'hypovolemia', 'burning', 'burnShock', 'fiber_acute']);
+    let changed = false;
+    // 旧版队伍状态用翻译名做键（ally:凯特），现在统一 ally:<id>；进据点时迁移一次。
+    for (const id of ['kate', 'lingna', 'buwen']) {
+      const c = this.engine.content.get('characters', id);
+      const cn = c ? this.engine.i18n.t(c.name) : null;
+      if (!cn) continue;
+      const oldKey = 'ally:' + cn;
+      const newKey = 'ally:' + id;
+      if (d.party[oldKey] && !d.party[newKey]) { d.party[newKey] = d.party[oldKey]; delete d.party[oldKey]; changed = true; }
+    }
+    for (const key of Object.keys(d.party)) {
+      if (!key.startsWith('ally:')) continue;
+      const snap = d.party[key];
+      if (!snap) continue;
+      const thorax = snap.parts && snap.parts.thorax;
+      const lethal = (snap.effects || []).some(ef => ef && LETHAL.has(ef.id));
+      const downed = (snap.blood || 0) < 600 || (thorax && (thorax.hp || 0) <= 0);
+      if (!(lethal || downed)) continue;
+      snap.effects = (snap.effects || []).filter(ef => !(ef && LETHAL.has(ef.id)));
+      for (const [part, p] of Object.entries(snap.parts || {})) {
+        if (!p) continue;
+        const floor = PART_FLOOR[part] || 90;
+        if ((p.hp || 0) < floor) { p.hp = floor; p.wounds = (p.wounds || []).map(w => ({ ...w, treated: true })); }
+      }
+      if ((snap.blood || 0) < 1250) snap.blood = 1250;
+      if (!(snap.effects || []).some(ef => ef && ef.id === 'pain')) snap.effects.push({ id: 'pain', duration: 180, strength: 1.1, awareness: 0 });
+      changed = true;
+    }
+    if (changed) this.asakaSave.save();
+  }
+
+  _showFieldDebrief(text){
+    if (!text || !this.field) return;
+    this.field.showChoice({ title: '回到据点', text: String(text), options: [], closeLabel: '关上门' });
+  }
+
+  // 当前任务目标 → 3D 光柱 + 小地图金点 + 顶部距离。目标由流程阶段决定，只有一个来源。
+  refreshFieldObjective(){
+    const f = this.field;
+    if (!f || !f.isActive || !f.isActive()) return;
+    const stage = this._fieldStage();
+    const mapId = f.mapId;
+    if (mapId === 'asaka_home') {
+      f.setObjective(null);
+      return;
+    }
+    if (mapId === 'asaka_office') {
+      const bought = !!(this.asakaSave && this.asakaSave.data.home && this.asakaSave.data.home.purchased);
+      if (bought) f.setObjective({ x: 0, z: 9.6 }, '离开土地管理部', '房契已经写好');
+      else if (stage === 'to_office') f.setObjective({ x: 0, z: 5.8 }, '办事窗口', '和办事员谈房价');
+      else f.setObjective(null);
+      return;
+    }
+    if (mapId === 'asaka_temple') {
+      f.setObjective({ x: 0, z: -6.4 }, '供坛', '用 Assee 供奉');
+      return;
+    }
+    if (stage === 'intro') { f.setObjective(null); return; }
+    if (stage === 'to_meet') { f.setObjective(ASAKA_SITES.meet, '旧公路检查线', '穿过市场街，与凯特、玲娜会合'); return; }
+    if (stage === 'to_office') { f.setObjective(ASAKA_SITES.officeDoor, 'Asaka 土地管理部', '在办事窗口买下城北的房子'); return; }
+    if (stage === 'to_home') { f.setObjective(ASAKA_SITES.homeDoor, '住所大门', '走到门口，进门'); return; }
+    if (stage === 'free' || stage === 'deploy') {
+      const flags = (this.asakaSave && this.asakaSave.data.flags) || {};
+      if (flags.before_sandcity_ready && !flags.before_sandcity_done) {
+        f.setObjective(ASAKA_SITES.homeDoor, '住所 · 终端', '出发之前，把线索清点一遍');
+        return;
+      }
+      if (flags.krona_lead && !flags.krona_done) {
+        f.setObjective(ASAKA_SITES.kronaRoad, '城南检查线', '告示牌下有人留了话');
+        return;
+      }
+      if (flags.factory_done && this.asakaSave && !this.asakaSave.hasSeenStory('asaka.factory_after')) {
+        f.setObjective(ASAKA_SITES.homeDoor, '住所 · 终端', '回去把工厂里的事说完');
+        return;
+      }
+      if (flags.factory_lead && !flags.factory_done) {
+        f.setObjective(ASAKA_SITES.homeDoor, '住所大门', '按计划出击 NF-17C 工厂');
+        return;
+      }
+      if (flags.buwen_lead && !flags.buwen_done) {
+        f.setObjective(ASAKA_SITES.buwenYard, '城东废车场', '那里传来枪声');
+        return;
+      }
+      if (flags.bank_lead && !flags.bank_met) {
+        f.setObjective(ASAKA_SITES.bankDoor, '大陆银行 · 城北支行', '去问问那枚封条是谁的');
+        return;
+      }
+      f.setObjective(ASAKA_SITES.homeDoor, '住所大门', '随时可以回到这里');
+      return;
+    }
+    f.setObjective(null);
+  }
+
+  // 播一章现场剧情：已经看过的不重复播；剧情未结束时不叠第二段。
+  playFieldStory(chapterId, force = false){
+    if (!this.world || this.world._storyPlaying) return false;
+    if (!force && this.asakaSave && this.asakaSave.hasSeenStory(chapterId)) return false;
+    const chapter = getStoryChapter(chapterId);
+    if (!chapter) { console.warn('[Field] 章节不存在', chapterId); return false; }
+    return this.world.startStory(chapterId);
+  }
+
+  // 街区里的自动触发点：目前只有“走到市场口，凯特与玲娜在等你”。
+  onFieldBeat(key){
+    if (key !== 'meet') return;
+    if (this._fieldStage() !== 'to_meet') return;
+    if (!this.asakaSave || this.asakaSave.hasSeenStory('asaka.meet')) return;
+    this.playFieldStory('asaka.meet');
+  }
+
+  // 所有现场交互的唯一分发口（field.js 只回传 action 字符串）。
+  fieldAction(action, st){
+    if (!action) return;
+    if (this.world && this.world._storyPlaying) return;
+    const f = this.field;
+    const gold = (t) => { if (this.world && this.world._hint) this.world._hint(t, 'y'); };
+    switch (action) {
+      case 'city.office': {
+        const stage = this._fieldStage();
+        if (stage === 'intro' || stage === 'to_meet') {
+          gold('登记大厅还开着，但你还没把凯特和玲娜找齐。先去市场口完成接头。');
+          return;
+        }
+        this.enterAsakaLocation('asaka_office', { stage });
+        return;
+      }
+      case 'city.temple':
+        this.enterAsakaLocation('asaka_temple');
+        return;
+      case 'city.home': {
+        const bought = !!(this.asakaSave && this.asakaSave.data.home && this.asakaSave.data.home.purchased);
+        if (!bought) { gold('门是锁着的。先去土地管理部把房契办下来。'); return; }
+        this.enterAsakaLocation('asaka_home');
+        return;
+      }
+      case 'city.meet': {
+        if (this._fieldStage() !== 'to_meet') { gold('凯特和玲娜已经在队伍里了。'); return; }
+        this.playFieldStory('asaka.meet');
+        return;
+      }
+      case 'city.bank': {
+        if (!f) return;
+        const seen = this.asakaSave && this.asakaSave.hasSeenStory('asaka.bank');
+        const flags = (this.asakaSave && this.asakaSave.data.flags) || {};
+        if (seen || flags.bank_met) {
+          f.showChoice({
+            title: '大陆银行 · 城北支行',
+            text: '玻璃门里还是那股凉气。柜台后的职员抬头看了你一眼，又低头去核对一叠单据。\n二楼的窗帘拉着，看不见里面有没有人。',
+            options: [],
+            closeLabel: '离开',
+          });
+          return;
+        }
+        if (!flags.bank_lead) {
+          gold('银行的门开着。但你手上还没有什么值得存进去的东西。');
+          return;
+        }
+        this.playFieldStory('asaka.bank');
+        return;
+      }
+      case 'city.buwen': {
+        if (!f) return;
+        const seen = this.asakaSave && this.asakaSave.hasSeenStory('asaka.buwen');
+        const flags = (this.asakaSave && this.asakaSave.data.flags) || {};
+        if (seen || flags.buwen_done) {
+          f.showChoice({
+            title: '城东废车场',
+            text: '废车场里只剩下风吹铁皮的声音。\n地上有一道被重甲压出来的印子，从废公交一直延伸到街口。',
+            options: [],
+            closeLabel: '离开',
+          });
+          return;
+        }
+        if (!flags.buwen_lead) {
+          gold('废车场里传来几声金属碰撞，但离得太远，听不清是修车还是打枪。');
+          return;
+        }
+        this.playFieldStory('asaka.buwen');
+        return;
+      }
+      case 'city.notice': {
+        if (!f) return;
+        const flags = (this.asakaSave && this.asakaSave.data.flags) || {};
+        if (flags.krona_lead && !(this.asakaSave && this.asakaSave.hasSeenStory('asaka.krona'))) {
+          this.playFieldStory('asaka.krona');
+          return;
+        }
+        const cur = this.asakaSave && this.asakaSave.data.missions ? this.asakaSave.data.missions.current : null;
+        const def = cur ? this.engine.content.get('missions', cur) : null;
+        f.showChoice({
+          title: '城南检查线 · 告示',
+          text: '一张被风吹得卷边的告示：\n“城北空置房将于月底统一封存。现有住户请到土地管理部登记。”\n下面的日期被人用炭笔改过。\n\n当前主线：' + (def ? this.engine.i18n.t(def.title || def.id) : '暂无'),
+          options: [],
+          closeLabel: '继续走',
+        });
+        return;
+      }
+      case 'office.clerk': {
+        const bought = !!(this.asakaSave && this.asakaSave.data.home && this.asakaSave.data.home.purchased);
+        if (bought) {
+          if (f) f.showChoice({ title: '办事窗口', text: '办事员抬头看了你一眼，又低头去粘那张价目表。\n“房契已经写好了。别弄丢。补办要钱，也很麻烦。”', options: [], closeLabel: '离开' });
+          return;
+        }
+        this.playFieldStory('asaka.purchase');
+        return;
+      }
+      case 'office.exit':
+        this.enterAsakaLocation('asaka_city', { stage: this._fieldStage(), spawn: { x: ASAKA_SITES.officeDoor.x, z: ASAKA_SITES.officeDoor.z + 4, angle: Math.PI } });
+        return;
+      case 'temple.exit':
+        this.enterAsakaLocation('asaka_city', { stage: this._fieldStage(), spawn: { x: ASAKA_SITES.templeDoor.x + 4, z: ASAKA_SITES.templeDoor.z, angle: Math.PI / 2 } });
+        return;
+      case 'temple.altar':
+        this.openHomePanel('shrine');
+        return;
+      case 'home.door': {
+        if (!f) return;
+        const homeMissions = this.asakaSave && this.asakaSave.data.missions;
+        const homeFlags = (this.asakaSave && this.asakaSave.data.flags) || {};
+        const firstDoneDoor = !!(homeMissions && homeMissions.done && homeMissions.done.first_deployment);
+        if (firstDoneDoor && this.asakaSave && !this.asakaSave.hasSeenStory('asaka.after_first')) {
+          this.playFieldStory('asaka.after_first');
+          return;
+        }
+        if (homeFlags.factory_done && this.asakaSave && !this.asakaSave.hasSeenStory('asaka.factory_after')) {
+          this.playFieldStory('asaka.factory_after');
+          return;
+        }
+        // 第一次出门前，先演完简报；不把玩家直接扔进大地图。
+        const missions = homeMissions;
+        const first = missions && missions.active && missions.active.first_deployment;
+        if (first && (first.stage || 0) === 0 && this.asakaSave
+            && !this.asakaSave.hasSeenStory('asaka.first_deployment')) {
+          this.playFieldStory('asaka.first_deployment');
+          return;
+        }
+        // 工厂出击前，先在据点里把计划说完。
+        if (homeFlags.factory_lead && !homeFlags.factory_done && this.asakaSave
+            && !this.asakaSave.hasSeenStory('asaka.factory_brief')) {
+          this.playFieldStory('asaka.factory_brief');
+          return;
+        }
+        const doorOptions = [
+          {
+            label: '出门 · 去街区走走',
+            hint: '街上只有平民。不会有人先开枪。',
+            run: () => this.enterAsakaLocation('asaka_city', { stage: this._fieldStage(), spawn: { x: ASAKA_SITES.homeDoor.x, z: ASAKA_SITES.homeDoor.z + 4, angle: 0 } }),
+          },
+          {
+            label: '出战准备',
+            hint: '打开城北大地图，规划插入点、站位与战术。',
+            run: () => this.openDeployBoard(),
+          },
+        ];
+        if (homeFlags.factory_lead && !homeFlags.factory_done) {
+          doorOptions.unshift({
+            label: '按计划出击 · NF-17C',
+            hint: '工厂区。谢廖沙顿。队伍会跟着你进去。',
+            run: () => this.startAsakaRaid('factory'),
+          });
+        }
+        f.showChoice({
+          title: '大门',
+          text: '门外是城北的街。\n可以只是到街区里走走，也可以召集队伍出战。',
+          options: doorOptions,
+        });
+        return;
+      }
+      case 'home.stash':
+        this._openHomeStash();
+        return;
+      case 'home.terminal': {
+        const flags = (this.asakaSave && this.asakaSave.data.flags) || {};
+        const termMissions = this.asakaSave && this.asakaSave.data.missions;
+        const termFirstDone = !!(termMissions && termMissions.done && termMissions.done.first_deployment);
+        if (termFirstDone && this.asakaSave && !this.asakaSave.hasSeenStory('asaka.after_first')) {
+          this.playFieldStory('asaka.after_first');
+          return;
+        }
+        if (flags.factory_done && this.asakaSave && !this.asakaSave.hasSeenStory('asaka.factory_after')) {
+          this.playFieldStory('asaka.factory_after');
+          return;
+        }
+        if (flags.before_sandcity_ready && this.asakaSave
+            && !this.asakaSave.hasSeenStory('asaka.before_sandcity')) {
+          this.playFieldStory('asaka.before_sandcity');
+          return;
+        }
+        this.openHomePanel('terminal');
+        return;
+      }
+      case 'home.crew': {
+        // ★ 个人线：好感足够、还没看过时，先播个人线，而不是直接开队伍面板。
+        const aff = (this.asakaSave && this.asakaSave.data.affection) || {};
+        const roster = (this.asakaSave && this.asakaSave.data.partyRoster) || [];
+        if (roster.includes('kate') && (aff.kate || 0) >= 12
+            && this.asakaSave && !this.asakaSave.hasSeenStory('asaka.kate_route')) {
+          this.playFieldStory('asaka.kate_route');
+          return;
+        }
+        if (roster.includes('lingna') && (aff.lingna || 0) >= 12
+            && this.asakaSave && !this.asakaSave.hasSeenStory('asaka.lingna_route')) {
+          this.playFieldStory('asaka.lingna_route');
+          return;
+        }
+        this.openHomePanel('team');
+        return;
+      }
+      case 'home.rest':
+        this.openHomePanel('rest');
+        return;
+      case 'home.pet':
+        this.openHomePanel('pet', { charId: st && st.charId });
+        return;
+      default:
+        gold('这里暂时没有可做的事。');
+    }
+  }
+
+  _openHomeStash(){
+    // 没有任何运行中的世界时不要开背包：BagUI 会拒绝，但把界面状态留在半开状态。
+    if (!this.world || !this.world.running) {
+      if (this.world && this.world._hint) this.world._hint('仓库只在据点或战局内可用。', 'y');
+      return;
+    }
+    if (this.bagUI && this.bagUI.open) { try { this.bagUI.close(); } catch (_) {} return; }
+    // 面板打开时世界可能被暂停；仓库要接管输入，先把世界恢复到运行态。
+    try { if (this.world.paused) this.world.resume(); } catch (_) {}
+    this._setActiveInventory('asaka');
+    this._syncAsakaInventory();
+    try {
+      if (this.bagUI) this.bagUI.toggle();
+    } catch (e) {
+      console.error('[Asaka] 打开仓库失败', e);
+      if (this.world && this.world._hint) this.world._hint('仓库打开失败，请查看控制台。', 'r');
+    }
+  }
+
+  // 出战准备：大地图规划板。模块按需加载，缺少时给出可读提示而不是白屏。
+  async openDeployBoard(){
+    if (!this.asakaSave || !this.asakaSave.data.home || !this.asakaSave.data.home.purchased) {
+      if (this.world && this.world._hint) this.world._hint('还没有据点。先完成序章买房。', 'y');
+      return;
+    }
+    // 先停住世界，再异步加载地图/模块；否则加载那半秒玩家还能走。
+    try { if (this.world && this.world.running && !this.world.paused) this.world.pause(); } catch (_) {}
+    const layout = await this._loadCityLayout();
+    let mod = null;
+    try { mod = await import('./asaka/deploy.js'); }
+    catch (e) { console.error('[Deploy] 规划板加载失败', e); }
+    if (!mod || !mod.DeploymentBoard) {
+      if (this.world && this.world.paused) { try { this.world.resume(); } catch (_) {} }
+      if (this.world && this.world._hint) this.world._hint('出战规划板暂时不可用，请查看控制台。', 'r');
+      return;
+    }
+    try { if (this.world && this.world.running && !this.world.paused) this.world.pause(); } catch (_) {}
+    if (this.field) this.field.closeChoice();
+    if (this.bagUI && this.bagUI.open) { try { this.bagUI.close(); } catch (_) {} }
+    const c = this.engine.content;
+    const roster = this.getPartyRoster().map(r => {
+      const gear = (this.asakaSave.data.partyGear || {})[r.id] || {};
+      const wdef = gear.main ? c.get('weapons', gear.main) : null;
+      return {
+        id: r.id,
+        name: r.name,
+        role: '',
+        weapon: wdef ? this.engine.i18n.t(wdef.name) : '未配枪',
+        gearValue: wdef ? (wdef.value || 0) : 0,
+      };
+    });
+    if (!this._deployBoard) this._deployBoard = new mod.DeploymentBoard(this);
+    const intel = (layout.enemySpawns || []).map(e => ({ x: e.x, z: e.z, label: e.spec || '敌情', strength: 1 }));
+    this._deployBoard.open({
+      layout: Object.assign({}, layout, { regions: ASAKA_SITES.deployRegions }),
+      roster,
+      zones: ASAKA_SITES.deployZones,
+      regions: ASAKA_SITES.deployRegions,
+      objectives: ASAKA_SITES.deployObjectives,
+      enemyIntel: intel,
+      plan: this._deploymentPlanDraft || null,
+      onConfirm: (plan) => { this._deploymentPlanDraft = plan; this.startAsakaDeployment(plan); },
+      onClose: () => {
+        if (this.world && this.world.paused) { try { this.world.resume(); } catch (_) {} }
+        this.refreshFieldObjective();
+      },
+    });
+  }
+
+  // 出战前让队友自己从仓库挑更好的枪：只拿仓库里、且优先自己的东西。
+  // 这不是“凭空发装备”：被挑中的枪会从仓库移除，转成队友的 partyGear。
+  _autoEquipAlliesFromStash(){
+    const inv = this.asakaInventory;
+    const d = this.asakaSave && this.asakaSave.data;
+    if (!inv || !d) return [];
+    d.partyGear = d.partyGear || {};
+    const roster = d.partyRoster || [];
+    const content = this.engine.content;
+    const logs = [];
+    const ROLE_PREF = {
+      kate: { sniper: true }, lingna: { rifle: true },
+    };
+    for (const id of roster) {
+      const char = content.get('characters', id);
+      if (!char) continue;
+      const gear = d.partyGear[id] || (d.partyGear[id] = { main: char.weapon || null, side: char.sidearm || null });
+      const curDef = gear.main ? content.get('weapons', gear.main) : null;
+      const curVal = curDef ? (curDef.value || 0) : 0;
+      let bestUid = null, bestDef = null, bestScore = 0;
+      for (const it of inv.items.values()) {
+        if (!it || it.table !== 'weapons') continue;
+        if (inv.parentOf.get(it.uid) !== 'c:stash') continue;
+        // 别人登记过的枪，AI 不主动拿；只有自己的/无主的才考虑。
+        if (it.belongsTo && it.belongsTo !== id && it.belongsTo !== 'captain') continue;
+        if (it.owner && it.owner !== id) continue;
+        const def = content.get('weapons', it.defId);
+        if (!def) continue;
+        let score = (def.value || 0);
+        // 性格偏好：凯特偏远程/狙击，玲娜偏中近距离步枪与冲锋枪。
+        const longGun = /sr|dmr|sniper|762/i.test(it.defId) || (def.tag && /狙击|精确/.test(String(def.tag)));
+        const closeGun = /smg|ar|shot|sg/i.test(it.defId);
+        if (id === 'kate' && longGun) score *= 1.35;
+        if (id === 'lingna' && closeGun) score *= 1.3;
+        if (score > bestScore) { bestScore = score; bestUid = it.uid; bestDef = def; }
+      }
+      if (bestUid && bestScore > curVal * 1.12) {
+        const it = inv.items.get(bestUid);
+        const name = this.engine.i18n.t(bestDef.name);
+        gear.main = bestDef.id;
+        // 同时给一个满的制式弹匣，避免“拿了枪没弹匣”。
+        if (bestDef.stdMag) gear.mag = bestDef.stdMag;
+        if (it) {
+          // ★ 不销毁：枪仍然在仓库里，但登记到这名队友名下。
+          //   这样仓库能显示“谁的东西”，也不会出现“AI 用了枪但仓库少一把”的黑洞。
+          it.belongsTo = id;
+          it.looted = false;
+        }
+        logs.push((char.name ? this.engine.i18n.t(char.name) : id) + ' 从仓库取用「' + name + '」（登记在' + (char.name ? this.engine.i18n.t(char.name) : id) + '名下）');
+      }
+    }
+    if (logs.length) {
+      this.asakaSave.save();
+      this._syncAsakaInventory();
+      if (this.world && this.world._hint) this.world._hint(logs.join('；'), 'y');
+    }
+    return logs;
+  }
+
+  // 出战开场急救：只处理“已经倒地/濒死”的队友，不给他们加额外血量上限。
+  _stabilizeDeploymentParty(){
+    const w = this.world;
+    if (!w || !Array.isArray(w.allies)) return;
+    // ★ 仿真优先：不做“每次出发全员满血”，只把“读档带回来的濒死/倒地”拉回可行动，
+    //   并付出疼痛与未完全愈合的代价；普通挂彩照常带进战局。
+    const LETHAL = new Set(['bleeding', 'hypovolemia', 'burning', 'burnShock', 'fiber_acute']);
+    let n = 0;
+    for (const a of w.allies) {
+      if (!a || !a.status) continue;
+      const st = a.status;
+      const downed = (typeof st.isDowned === 'function' && st.isDowned()) || !a.alive;
+      const thoraxGone = st.parts && st.parts.thorax && st.parts.thorax.hp <= 0;
+      const bloodGone = (st.blood || 0) < (st.maxBlood || 5000) * 0.12;
+      const hasLethal = Array.from(st.effects.keys()).some(id => LETHAL.has(id));
+      if (!(downed || thoraxGone || bloodGone || hasLethal)) continue;
+      // 只解除会立刻致死的状态，保留疼痛/骨折/耳鸣等真实后果。
+      for (const id of Array.from(st.effects.keys())) {
+        if (LETHAL.has(id)) st.removeEffect(id);
+      }
+      for (const k in (st.parts || {})) {
+        const p = st.parts[k];
+        if (!p) continue;
+        // 20% 是“能站起来、能开枪，但随时会倒”的下限，不是满血。
+        p.hp = Math.max(p.hp, (p.maxHp || 100) * 0.2);
+        p.wounds = (p.wounds || []).map(w => ({ ...w, treated: true }));
+      }
+      st.blood = Math.max(st.blood || 0, (st.maxBlood || 5000) * 0.25);
+      st.addEffect('pain', 90, 1.3, 0);
+      st.updateOverallHealth();
+      a.alive = true;
+      n++;
+    }
+    if (n && w._hint) w._hint('出发前急救：' + n + ' 名队友从濒死状态被拉回可行动（仍带疼痛）', 'y');
+  }
+
+  // 主模式剧情 raid：把小队送进一张正式地图（当前只有 NF-17C）。
+  // 与 Straight 的区别：modeId 仍是 asaka，结果结算/回据点/剧情钩子都走主模式。
+  async startAsakaRaid(mapId = 'factory'){
+    if (!this.asakaSave || !mapId) return false;
+    const RAID = {
+      factory: {
+        label: 'NF-17C 工厂',
+        mission: 'factory_job',
+        flag: 'factory_done',
+        story: 'asaka.factory_after',
+        enemyCount: 10,
+        raidLimit: 10,
+      },
+    };
+    const raid = RAID[mapId];
+    if (!raid) return false;
+    if (this.world) {
+      try { this._syncAsakaParty(); } catch (_) {}
+      try { this.world.destroy(); } catch (_) {}
+      this.world = null;
+    }
+    this._asakaRaid = Object.assign({ mapId }, raid);
+    this._asakaRaidSpec = { enemyCount: raid.enemyCount, raidLimit: raid.raidLimit };
+    this.menuState.mode = 'asaka';
+    this.menuState.map = mapId;
+    this.menuState.char = 'captain';
+    this.menuState.peaceful = false;
+    const roster = this.asakaSave.data.partyRoster || [];
+    this.menuState.matchAllies = roster.length > 0;
+    this._deploymentPlan = null;
+    this._deploymentOffsets = {};
+    this._deploymentRoles = {};
+    this._fieldSpawnOverride = null;
+    this._setActiveInventory('asaka');
+    try { this._autoEquipAlliesFromStash(); } catch (e) { console.warn('[Raid] 自动配装失败', e); }
+    this._setFieldStage('free', 'home');
+    this._applyModeSettings('asaka');
+    this._persistActiveSettings();
+    this._showScreen('game');
+    await this.startMatch('normal');
+    if (this.world && this.world._log) {
+      this.world._log('出击：' + raid.label + '。这不是巡逻线。', 'r');
+    }
+    return true;
+  }
+
+  // 出门 → 有敌人的城北战区。plan 来自出战规划板（含插入点与队友绝对站位）。
+  async startAsakaDeployment(plan){
+    if (!plan || !plan.spawn) plan = { spawn: { x: ASAKA_SITES.deployZones[0].x, z: ASAKA_SITES.deployZones[0].z, angle: 0 }, allies: [] };
+    this._deploymentPlan = plan;
+    this._deploymentOffsets = {};
+    for (const a of (plan.allies || [])) {
+      if (!a || !a.id) continue;
+      const abs = { x: Number(a.x), z: Number(a.z) };
+      if (Number.isFinite(abs.x) && Number.isFinite(abs.z)) this._deploymentOffsets[a.id] = { abs, x: 0, z: 0 };
+    }
+    if (this._deployBoard && this._deployBoard.close) { try { this._deployBoard.close(); } catch (_) {} }
+    this.menuState.mode = 'asaka';
+    this.menuState.map = 'asaka_city';
+    this.menuState.char = 'captain';
+    this.menuState.peaceful = false;
+    const roster = (this.asakaSave && this.asakaSave.data.partyRoster) || [];
+    this.menuState.matchAllies = roster.length > 0;
+    // ★ 队员在出发前自己决定配装：只从仓库拿，并优先自己的/无主的枪。
+    try { this._autoEquipAlliesFromStash(); } catch (e) { console.warn('[Deploy] 自动配装失败', e); }
+    // 把规划板里的角色/战术带到本局，供 _spawnAllies 调整 AI 距离与职责。
+    this._deploymentRoles = {};
+    for (const a of (plan.allies || [])) {
+      if (a && a.id) this._deploymentRoles[a.id] = { role: a.role || 'assault', tactic: a.tactic || 'follow' };
+    }
+    this._setFieldStage('deploy', 'city');
+    if (this.asakaSave && this.asakaSave.data.missions && this.asakaSave.data.missions.active
+        && this.asakaSave.data.missions.active.first_deployment) {
+      this.advanceMission('first_deployment', 1);
+    }
+    this._showScreen('game');
+    await this.startMatch('normal');
+    // 战区里仍然把选中的目标点标在最小地图上，方便地面推进。
+    if (this.world && plan.objectiveId) {
+      const obj = (ASAKA_SITES.deployObjectives || []).find(o => o.id === plan.objectiveId);
+      if (obj && this.world.missions) {
+        this.world.missions._waypointPoi = { x: obj.x, z: obj.z, type: 'mission', color: '#ffd36b' };
+        this.world.pois.push(this.world.missions._waypointPoi);
+      }
+    }
+    if (this.world && this.world._log) this.world._log('按出战计划从' + ((ASAKA_SITES.deployZones.find(z => z.id === (plan.spawn.zoneId)) || {}).label || '预定位置') + '进入城北战区', 'p');
+  }
+
+  // 旧的 DOM 据点入口：现在只负责“进入 3D 住所”，不再是一整屏 HUD。
   openHome(opts = {}){
     if (!this.asakaSave) return false;
     const data = this.asakaSave.data;
@@ -26130,38 +27265,93 @@ _bindCameraControls() {
       if (this.world && this.world._hint) this.world._hint('还没有据点。先完成序章的买房任务。', 'y');
       return false;
     }
+    this._setActiveInventory('asaka');
+    this._syncAsakaInventory();
+    this._syncAsakaParty();
+    return this.enterAsakaLocation('asaka_home', { debrief: opts.debrief });
+  }
+
+  // 面板（仓库/终端/队伍/休息/供奉）：由 3D 交互站点打开，不再承担“据点主界面”。
+  openHomePanel(tab = 'terminal', opts = {}){
+    if (!this.asakaSave) return false;
     if (!this.home) this.home = new HomeScreen(this);
     this._setActiveInventory('asaka');
     this._syncAsakaInventory();
-    this.home.open(opts);
+    this._syncAsakaParty();
+    this.home.open(Object.assign({ tab }, opts));
     return true;
   }
 
-  startAsakaDeployment(){
-    this._deployingFromHome = true;
-    if (this.home) this.home.close();
-    this._deployingFromHome = false;
-    this.menuState.mode = 'asaka';
-    this.menuState.map = 'asaka_city';
-    this.menuState.char = 'captain';
-    const roster = this.asakaSave && this.asakaSave.data.partyRoster ? this.asakaSave.data.partyRoster : [];
-    this.menuState.matchAllies = roster.length > 0;
-    if (this.asakaSave && this.asakaSave.data.missions && this.asakaSave.data.missions.active
-        && this.asakaSave.data.missions.active.first_deployment) {
-      this.advanceMission('first_deployment', 1);
+  onStorySummaryClosed(chapterId){
+    // 剧情播完、结算框关掉以后，世界已经恢复；这时才移动目标/提示下一步。
+    const stage = this._fieldStage();
+    if (chapterId === 'asaka.monologue') {
+      this._showFieldTutorial();
+      if (this.world && this.world._hint) this.world._hint('任务已更新：穿过市场街，去旧公路检查线。', 'y');
+    } else if (chapterId === 'asaka.meet') {
+      if (this.world && this.world._hint) this.world._hint('凯特、玲娜已入队。去 Asaka 土地管理部买下城北的旧仓库。', 'y');
+    } else if (chapterId === 'asaka.purchase') {
+      if (this.world && this.world._hint) this.world._hint('房契已写好。从土地管理部出去，走到城北的住所门口。', 'y');
+    } else if (chapterId === 'asaka.firstnight') {
+      if (this.world && this.world._hint) this.world._hint('据点已建立。走到大门，天亮了，该决定第一次出门怎么走。', 'y');
+    } else if (chapterId === 'asaka.first_deployment') {
+      if (this.world && this.world._hint) this.world._hint('简报结束。再走到大门，选择「出战准备」。', 'y');
+    } else if (chapterId === 'asaka.after_first') {
+      if (this.world && this.world._hint) this.world._hint('城西北的 NF-17C 工厂。谢廖沙顿在那里。', 'y');
+    } else if (chapterId === 'asaka.factory_brief') {
+      if (this.world && this.world._hint) this.world._hint('计划定了。再走到大门，按计划出击。', 'y');
+    } else if (chapterId === 'asaka.factory_after') {
+      if (this.world && this.world._hint) this.world._hint('银行在城东。带上画册里的编号。', 'y');
+    } else if (chapterId === 'asaka.bank') {
+      if (this.world && this.world._hint) this.world._hint('银行记住了你们的名字。城东废车场那边，还有人在等。', 'y');
+    } else if (chapterId === 'asaka.buwen') {
+      if (this.world && this.world._hint) this.world._hint('城南检查线的告示牌下有人留了话。', 'y');
+    } else if (chapterId === 'asaka.krona') {
+      if (this.world && this.world._hint) this.world._hint('回据点。出发之前，在终端前把线索清点一遍。', 'y');
+    } else if (chapterId === 'asaka.before_sandcity') {
+      if (this.world && this.world._hint) this.world._hint('决定已经做出。沙城在西北。', 'y');
     }
-    this._showScreen('game');
-    this.startMatch('normal');
+    // 个人线可进入时，给一句不剧透的提示。
+    const _aff = (this.asakaSave && this.asakaSave.data.affection) || {};
+    const _roster = (this.asakaSave && this.asakaSave.data.partyRoster) || [];
+    const _routeReady =
+      (_roster.includes('kate') && (_aff.kate || 0) >= 12 && this.asakaSave && !this.asakaSave.hasSeenStory('asaka.kate_route'))
+      || (_roster.includes('lingna') && (_aff.lingna || 0) >= 12 && this.asakaSave && !this.asakaSave.hasSeenStory('asaka.lingna_route'));
+    if (_routeReady && this.world && this.world._hint) {
+      this.world._hint('有人好像有话想单独和你说——去战术板看看。', 'y');
+    }
+    this.refreshFieldObjective();
   }
 
-  onStorySummaryClosed(chapterId){
-    // 序章结束后把玩家带回据点，而不是丢在空图里。
-    if (this.asakaSave && this.asakaSave.data.home && this.asakaSave.data.home.purchased) {
-      const debrief = chapterId === 'asaka.opening'
-        ? '你们在城北的旧仓库里坐下。门关上了，凯特把枪靠在墙边，玲娜已经去翻那只大箱子。'
-        : '';
-      this.openHome({ tab: 'hall', debrief });
+  // 供奉面板：只消耗 Assee；没有 Prazer 时不能供奉（由 home.js 判断）。
+  openAsseeOffering(){
+    return this.openHomePanel('shrine');
+  }
+
+  _removeDeadAlliesFromRoster(){
+    const w = this.world;
+    const d = this.asakaSave && this.asakaSave.data;
+    if (!w || !d || !Array.isArray(w.allies)) return [];
+    const dead = [];
+    for (const a of w.allies) {
+      if (a && a.charId && a.alive === false) dead.push(a.charId);
     }
+    if (!dead.length) return [];
+    d.partyRoster = (d.partyRoster || []).filter(id => !dead.includes(id));
+    for (const id of dead) {
+      if (d.partyGear) delete d.partyGear[id];
+      if (d.party) delete d.party['ally:' + id];
+      d.flags = d.flags || {};
+      d.flags['ally_dead_' + id] = true;
+      // 阵亡者名下的仓库物品转回公共/队长，避免仓库里留着“死人的枪”却永远拿不到。
+      for (const it of (this.asakaInventory ? this.asakaInventory.items.values() : [])) {
+        if (it && it.belongsTo === id) it.belongsTo = 'captain';
+      }
+    }
+    this.asakaSave.save();
+    this._syncAsakaInventory();
+    if (w._log) w._log('阵亡：' + dead.map(id => this._charDisplayName(id)).join('、') + '。不会再回到队伍。', 'r');
+    return dead;
   }
 
   _awardSkillExp(stats, success){
@@ -26195,53 +27385,88 @@ _bindCameraControls() {
 
   _postBattleDebrief(success, stats){
     const name = (this.asakaSave && this.asakaSave.data.partyRoster && this.asakaSave.data.partyRoster[0]) || null;
-    if (!name) return success ? '你回到了据点。大厅里只有你自己的脚步声。' : '你回到了据点。没有人说话。';
+    const _dead = (this._lastDeadAllies || []).map(id => this._charDisplayName(id)).join('、');
+    const _deadText = _dead ? '\n\n阵亡：' + _dead + '。名字已经从队伍名册上划掉，不会再回来。' : '';
+    if (!name) return (success ? '你回到了据点。大厅里只有你自己的脚步声。' : '你回到了据点。没有人说话。') + _deadText;
     const who = this._charDisplayName(name);
+    let base;
     if (success) {
-      return who + '把装备放下，先检查了你的伤。\n“回来了就好。下一次别把后背交给无人机。”';
+      base = who + '把装备放下，先检查了你的伤。\n“回来了就好。下一次别把后背交给无人机。”';
+    } else {
+      base = who + '在门口等你。看到你活着回来，她没有先问战利品。\n“先坐下。剩下的待会儿再说。”';
     }
-    return who + '在门口等你。看到你活着回来，她没有先问战利品。\n“先坐下。剩下的待会儿再说。”';
+    const dead = this._lastDeadAllies || [];
+    if (dead.length) {
+      base += '\n\n阵亡：' + dead.map(id => this._charDisplayName(id)).join('、') + '。名字已经从队伍名册上划掉，不会再回来。';
+    }
+    return base;
   }
 
   // 开主模式新档：只重置主模式进度，Straight 的仓库/设置不受影响。
-  startAsakaNewGame(profileId){
+  async startAsakaNewGame(profileId, opts = {}){
     if (!this.asakaSave) this.asakaSave = new AsakaSave();
+    this.asakaSave.suspend = false;
     this.asakaSave.newGame();
-    this.asakaSave.data.profileLocked = profileId || this.engine.profile.currentProfileId || 'tactical';
-    // 序章开始前写唯一自动存档：演出途中不能再存，读档只能回到这里。
-    this.asakaSave.autosave('prologue_start', {
-      chapter: 'asaka.opening',
-      label: '序章 · 沙尘里的第一间房',
-    });
+    const pid = profileId || this.engine.profile.currentProfileId || 'tactical';
+    // ★ 游戏性设置在新档开始时定格：4 个预设只是模板，custom 允许玩家自己勾。
+    try {
+      if (pid === 'custom') {
+        // 自定义模板 = 玩家在开局设置页调好的当前值，不再回落到战术模板。
+        for (const [k, v] of Object.entries(opts.overrides || {})) this.engine.profile.set(k, v);
+        this.engine.profile.custom = true;
+      } else if (this.engine.profile.has(pid)) {
+        this.engine.profile.setProfile(pid);
+      }
+    } catch (e) { console.warn('[NewGame] 设定应用失败', e); }
+    this.asakaSave.data.profileLocked = pid;
+    // 顺序很重要：先把开局页选定的设置写进本模式快照，再套回运行时，
+    // 最后才定格 lockedGameplay，三处必须完全一致。
+    this.settingsContext = 'asaka';
+    this._persistActiveSettings();
+    this._applyModeSettings('asaka');
+    this.asakaSave.data.lockedGameplay = this._snapshotGameplay();
+    this.asakaSave.save();
     // 新主模式存档 = 新的主模式库存；不碰 Straight 仓库。
     this.asakaSave.data.inventory = null;
     this.asakaSave.data.party = {};
+    this.asakaSave.data.partyGear = { kate: { main: 'sr762', side: 'p9' }, lingna: { main: 'ar556', side: 'smg45' } };
+    this.asakaSave.data.flow = { stage: 'intro', location: 'city' };
     this.asakaSave.save();
     this.asakaInventory = new Inventory(this.engine.content);
-    // ★ 新档必须有初始装备与初始财产：之前主模式新档是空手进图的，连房都买不了。
     this._equipNewGameStarterKit(this.asakaInventory);
-    this.asakaSave.data.credits = this.asakaSave.data.credits || 4200;
+    this.asakaSave.data.credits = 4200;
+    this.asakaSave.data.assee = 120;
+    // 初始装备先序列化进存档，再写 prologue_start 关键帧，保证回档不会空手。
+    this._syncAsakaInventory();
     this.asakaSave.save();
+    this.asakaSave.autosave('prologue_start', {
+      chapter: 'asaka.monologue',
+      label: '序章 · 沙尘里的第一间房',
+    });
     this._setActiveInventory('asaka');
     if (this.bagUI && this.bagUI.open) { try { this.bagUI.close(); } catch (_) {} }
-    this._persistActiveSettings();
-    this.settingsContext = 'asaka';
-    this._applyModeSettings('asaka');
-    if (profileId && this.engine.profile.has(profileId)) {
-      this.engine.profile.setProfile(profileId);
-      this._persistActiveSettings();
-    }
+    this._newGameSetupOpen = false;
     this.menuState.mode = 'asaka';
-    this.menuState.map = 'asaka_void';
+    this.menuState.map = 'asaka_city';
     this.menuState.char = 'captain';
+    this.menuState.peaceful = true;
     this.menuState.matchAllies = false;
+    this._deploymentPlan = null;
+    this._fieldSpawnOverride = Object.assign({}, ASAKA_SITES.spawn);
     this._showScreen('game');
-    this.startMatch('normal');
+    await this.startMatch('field');
+    this.refreshFieldObjective();
+    // 开场独白：等加载遮罩收起后再播，避免台词被加载条挡住。
+    setTimeout(() => {
+      if (!this.world || this.world.mapId !== 'asaka_city') return;
+      if (this.asakaSave.hasSeenStory('asaka.monologue')) return;
+      this.playFieldStory('asaka.monologue', true);
+    }, 650);
   }
 
-  continueAsaka(opts = {}){
+  async continueAsaka(opts = {}){
     if (!this.asakaSave || !this.asakaSave.hasSave()) {
-      alert('还没有主模式存档。');
+      alert('这城里还没有你的落脚处。');
       return;
     }
     // 计划树点某个重要节点：回滚到该节点的快照；否则读取退出前的最新状态。
@@ -26251,39 +27476,84 @@ _bindCameraControls() {
       this.asakaSave.restoreLatest();
     }
     this._loadAsakaInventoryFromSave();
+    this.asakaSave.suspend = false;
     this._setActiveInventory('asaka');
-    this._persistActiveSettings();
-    this.settingsContext = 'asaka';
     this._applyModeSettings('asaka');
-    this.menuState.mode = 'asaka';
-    const _homeOwned = !!(this.asakaSave.data.home && this.asakaSave.data.home.purchased);
-    this.menuState.map = _homeOwned ? 'asaka_city' : 'asaka_void';
-    this.menuState.char = 'captain';
-    this.menuState.matchAllies = _homeOwned && (this.asakaSave.data.partyRoster || []).length > 0;
-    this._showScreen('game');
-    this.startMatch('normal').then(() => {
-      if (!this.world) return;
-      const auto = this.asakaSave.getAutosave();
-      if (auto) this.world._log('已读取关键节点：' + (getPlanNode(auto.nodeId)?.label || auto.nodeId), 'p');
-    });
+    this._enforceGameplayLock();
+    this._persistActiveSettings();
+    // ★ 旧存档没有 lockedGameplay：第一次读档时就地定格当前游戏性设置，之后同样不能再改。
+    if (this.asakaSave.hasSave() && !this.asakaSave.data.lockedGameplay) {
+      this.asakaSave.data.lockedGameplay = this._snapshotGameplay();
+      this.asakaSave.save();
+    }
+    const d = this.asakaSave.data;
+    const _seenMono = this.asakaSave.hasSeenStory('asaka.monologue') || this.asakaSave.hasSeenStory('asaka.opening');
+    const _progressed = !!(d.home && d.home.purchased) || (d.partyRoster || []).length > 0 || _seenMono;
+    // flow 缺失，或旧档被 _read 补成了 intro 但其实已经推进过：都按存档事实重新推断。
+    if (!d.flow || !d.flow.stage || (d.flow.stage === 'intro' && _progressed)) {
+      let stage = 'intro';
+      if (d.home && d.home.purchased) stage = 'free';
+      else if (!_seenMono) stage = 'intro';
+      else if ((d.partyRoster || []).length >= 2) stage = 'to_office';
+      else stage = 'to_meet';
+      d.flow = { stage, location: stage === 'free' ? 'home' : 'city' };
+      this.asakaSave.save();
+    }
+    const stage = d.flow.stage;
+    const homeOwned = !!(d.home && d.home.purchased);
+    let loc = 'asaka_city';
+    if (stage === 'free' || stage === 'deploy') loc = homeOwned ? 'asaka_home' : 'asaka_city';
+    await this.enterAsakaLocation(loc, { stage });
+    // 读档时如果独白还没播完，要接着播，否则 stage 会永远停在 intro。
+    if (stage === 'intro' && !this.asakaSave.hasSeenStory('asaka.monologue') && !this.asakaSave.hasSeenStory('asaka.opening')) {
+      setTimeout(() => {
+        if (!this.world || this.world.mapId !== 'asaka_city') return;
+        this.playFieldStory('asaka.monologue');
+      }, 600);
+    }
+    // 继续游戏时补齐任务：只补“还没开始也没完成”的那一条。
+    if (stage === 'to_meet') this.startMissionIfMissing('opening_meet');
+    if (stage === 'to_office') this.startMissionIfMissing('opening_home');
+    if (stage === 'free') {
+      this.startMissionIfMissing('first_deployment');
+      const fl = d.flags || {};
+      if (fl.factory_lead && !fl.factory_done) this.startMissionIfMissing('factory_job');
+      if (fl.bank_lead && !fl.bank_met) this.startMissionIfMissing('bank_job');
+      if (fl.buwen_lead && !fl.buwen_done) this.startMissionIfMissing('buwen_job');
+      if (fl.krona_lead && !fl.krona_done) this.startMissionIfMissing('krona_job');
+      if (fl.before_sandcity_ready && !fl.before_sandcity_done) this.startMissionIfMissing('before_sandcity');
+    }
+    if (!this.world) return;
+    const auto = this.asakaSave.getAutosave();
+    if (auto) this.world._log('回到了上一次停下的地方：' + ((getPlanNode(auto.nodeId) || {}).label || auto.nodeId), 'p');
   }
 
-  // 主模式章节开始：只有关键节点才写入自动存档，且已读章节不会被回放覆盖。
+  // 只在任务既没开始也没完成时启动；避免读档把已完成任务重新挂上。
+  startMissionIfMissing(id){
+    const d = this.asakaSave && this.asakaSave.data;
+    if (!d) return false;
+    d.missions = d.missions || { current: null, active: {}, done: {} };
+    if (d.missions.done && d.missions.done[id]) return false;
+    if (d.missions.active && d.missions.active[id]) return false;
+    return this.startMission(id);
+  }
+
+  // 主模式章节开始：只同步运行时状态，不写盘。
+  // ★ 自动存档只在真正的里程碑（见 onStoryEnd）和退出时发生；
+  //   旧版每个章节开始/结束都存一次，玩家会觉得“走两步就保存一次”。
   onStoryStart(chapter){
     if (!chapter || !this.asakaSave) return;
     this._syncAsakaInventory();
     this._syncAsakaParty();
-    if (chapter.autoSaveNode && !this.asakaSave.hasSeenStory(chapter.id)) {
-      this.asakaSave.autosave(chapter.autoSaveNode, {
-        chapter: chapter.id,
-        label: chapter.title || chapter.id,
-      });
-    }
+    // 演出期间不写盘：节点 effects 只改内存；章节结束/退出时统一落地。
+    this.asakaSave.suspend = true;
   }
 
   // 主模式章节结束：推进计划树节点、记录选择轨迹，不额外写自动存档。
   onStoryEnd(chapterId, state, endNode){
     if (!this.asakaSave) return;
+    // 章节结束：恢复写盘，再把 flags/队伍/里程碑一次落地。
+    this.asakaSave.suspend = false;
     this._syncAsakaInventory();
     this._syncAsakaParty();
     this.asakaSave.markStorySeen(chapterId);
@@ -26301,12 +27571,35 @@ _bindCameraControls() {
       affection,
       trail: { chapter: chapterId, choices: (state && state.choices) || [] },
     });
-    // 章节已经演完，才允许把“序章完成”写成新的关键节点自动存档。
+    // ★ 支线章节的“到过”节点：主线 nextNode 仍是 first_deployment，
+    //   但计划树要把银行/布雯/黑奈契这三根枝点亮。
+    const _branchNode = {
+      'asaka.factory_after': 'factory',
+      'asaka.bank': 'bank_job',
+      'asaka.buwen': 'buwen',
+      'asaka.krona': 'krona',
+      'asaka.kate_route': 'kate_line',
+      'asaka.lingna_route': 'lingna_line',
+    };
+    if (_branchNode[chapterId]) {
+      this.asakaSave.setNode(_branchNode[chapterId]);
+    }
+    // 章节已经演完，才允许把“里程碑”写成关键节点自动存档。
+    // ★ 只有接头/买房/第一晚/沙城之前会写；独白结束不写（新档已经写过 prologue_start），
+    //   避免序章里反复闪存档图标。
+    const _milestone = {
+      'asaka.meet': 'squad_formed',
+      'asaka.purchase': 'base_purchased',
+      'asaka.firstnight': 'base_purchased',
+      'asaka.before_sandcity': 'before_sandcity',
+    };
     const _chapter = getStoryChapter(chapterId);
-    this.asakaSave.autosave(nextNode, {
-      chapter: chapterId,
-      label: (_chapter && _chapter.title ? _chapter.title : chapterId) + ' · 完成',
-    });
+    if (_milestone[chapterId]) {
+      this.asakaSave.autosave(_milestone[chapterId], {
+        chapter: chapterId,
+        label: (_chapter && _chapter.title ? _chapter.title : chapterId) + ' · 完成',
+      });
+    }
     // 同步给本局运行时，后续任务/对话可以直接读，不必再查存档。
     if (this.world) {
       if (!this.world.asakaFlags) this.world.asakaFlags = {};
@@ -26318,13 +27611,28 @@ _bindCameraControls() {
       }
       // ★ 入队后在本局直接生成队友，不用等到下一次战局。
       const roster = this.asakaSave.data.partyRoster || [];
-      if (this.world.modeId === 'asaka' && roster.length && !this.world._alliesSpawned) {
+      // ★ 可行走的现场不生成战斗 AI：队友由 field.js 作为跟随 NPC 出现；
+      //   只有在出战（peaceful=false）时才走 _spawnAllies 的战斗编队。
+      if (this.world.modeId === 'asaka' && roster.length && !this.world.peaceful && !this.world._alliesSpawned) {
         this.menuState.matchAllies = true;
         this.world.matchAllies = true;
         try { this.world._spawnAllies(); } catch (e) { console.warn('[Asaka] 队友生成失败', e); }
-        this.world._log('已入队：凯特、玲娜。下一次出战他们会在你身边。', 'p');
-        this.world._hint('队友已入队 · 左上角任务栏可查看下一步', 'y');
+        this.world._log('已入队：' + roster.map(id => this._charDisplayName(id)).join('、') + '。', 'p');
+        this.world._hint('身边的人多了。回据点可以看看她们的脸色。', 'y');
+      } else if (this.world.peaceful && this.field && this.field.addCompanions) {
+        try { this.field.addCompanions(); } catch (e) { console.warn('[Field] 同伴加入失败', e); }
       }
+    }
+    // ★ 主流程阶段只由章节 id 推进（唯一契约）：文本可以改，阶段名不要改。
+    const _stageMap = {
+      'asaka.monologue': 'to_meet', 'asaka.opening': 'to_meet',
+      'asaka.meet': 'to_office',
+      'asaka.purchase': 'to_home',
+      'asaka.firstnight': 'free',
+    };
+    if (_stageMap[chapterId]) {
+      const _loc = this.world && this.world.mapId === 'asaka_home' ? 'home' : 'city';
+      this._setFieldStage(_stageMap[chapterId], _loc);
     }
     if (this.world && this.world._log) {
       this.world._log('剧情推进：' + (getPlanNode(nextNode)?.label || nextNode), 'p');
@@ -26369,6 +27677,14 @@ _bindCameraControls() {
 
   if (expEl) expEl.innerHTML = '';
   if (gameEl) gameEl.innerHTML = '';
+  // ★ 存档已经锁定游戏性设置：这里只展示，不允许改。体验性设置不受影响。
+  const _lockGameplay = this._gameplayLocked();
+  if (gameEl && _lockGameplay) {
+    const note = document.createElement('div');
+    note.style.cssText = 'grid-column:1/-1;padding:8px 10px;border-radius:6px;border:1px solid rgba(216,170,80,.3);background:rgba(90,64,26,.2);color:#ffd98a;font-size:10px;line-height:1.6;letter-spacing:1px';
+    note.textContent = '这一档的辅助方式在出发时已经定下（' + (this.asakaSave.data.profileLocked || '—') + '）。\n想换，只能重新开始；手感与画面随时可调。';
+    gameEl.appendChild(note);
+  }
   let devAllowed = false;
   try { devAllowed = new URLSearchParams(location.search).has('dev'); } catch (_) {}
   try { if (localStorage.getItem('LaiAsaka_AsceDebug') === '1') devAllowed = true; } catch (_) {}
@@ -26419,6 +27735,11 @@ _bindCameraControls() {
     }
 
     label.appendChild(document.createTextNode(opt.name));
+    if (_lockGameplay && opt.group === 'gameplay') {
+      label.style.opacity = '0.55';
+      label.title = '这一档的辅助方式在出发时定下';
+      label.querySelectorAll('input').forEach(input => { input.disabled = true; input.style.cursor = 'not-allowed'; });
+    }
     host.appendChild(label);
   }
   this._syncCustomSettingsUI();

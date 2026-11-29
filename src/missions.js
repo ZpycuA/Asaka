@@ -9,6 +9,8 @@
    剧情/战局通过 GameApp.startMission / advanceMission / completeMission 写入。
    ============================================================ */
 
+import { waypointOf } from './asaka/sites.js';
+
 function esc(s){
   return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
@@ -153,7 +155,7 @@ export class MissionSystem {
     if (!el) return;
     const cur = this.current();
     if (!cur) {
-      el.innerHTML = '<div class="mission-kicker">主线 · 暂无</div><div class="mission-stage">回到据点后，靠近大门准备下一次出战。</div>';
+      el.innerHTML = '<div class="mission-kicker">主线 · 暂无</div><div class="mission-stage">街上的事还没找上门。先走走，或者回据点看看。</div>';
       return;
     }
     const def = cur.def;
@@ -175,19 +177,24 @@ export class MissionSystem {
     this.page.classList.add('on');
     const defs = this._defs();
     const d = this._data() || { active: {}, done: {}, current: null };
-    this._selected = this._selected && (d.active[this._selected] || d.done[this._selected]) ? this._selected : (d.current || Object.keys(d.active)[0] || (defs[0] && defs[0].id));
+    // ★ 只显示已经接到的任务；未开始的主线留在计划树里，不在任务页剧透。
+    const visible = defs.filter(def => !def.hidden && (d.active[def.id] || d.done[def.id]));
+    this._selected = this._selected && (d.active[this._selected] || d.done[this._selected]) ? this._selected : (d.current || Object.keys(d.active)[0] || (visible[0] && visible[0].id));
+    if (!visible.some(def => def.id === this._selected)) this._selected = visible[0] ? visible[0].id : null;
+    if (!visible.length) {
+      this.elList.innerHTML = '<div class="mission-stage">手头还没有新的事。先出门走走。</div>';
+      this.elDetail.innerHTML = '<div class="mdesc">等街上有人来找你，这里才会有字。</div>';
+      return;
+    }
     let html = '';
-    for (const def of defs) {
-      if (def.hidden) continue;
+    for (const def of visible) {
       const active = !!d.active[def.id];
       const done = !!d.done[def.id];
-      if (!active && !done && def.category !== 'main') continue;
       html += '<div class="mission-entry' + (this._selected === def.id ? ' on' : '') + '" data-mid="' + esc(def.id) + '">' +
         '<div class="mt">' + esc(this.app.engine.i18n.t(def.title || def.id)) + '</div>' +
         '<div class="mc">' + esc(def.chapter || '') + '</div>' +
         '<div class="md">' + (done ? '已完成' : (active ? '进行中' : '未开始')) + '</div></div>';
     }
-    if (!html) html = '<div class="mission-stage">还没有可显示的任务。</div>';
     this.elList.innerHTML = html;
     this.elList.querySelectorAll('.mission-entry').forEach(el => {
       el.addEventListener('click', () => { this._selected = el.dataset.mid; this.open(); });
@@ -214,24 +221,42 @@ export class MissionSystem {
       '<div class="mdesc">' + esc(def.desc || '') + '</div>' +
       '<div class="mchap">阶段</div>' + stageHtml +
       '<div class="mission-actions">' +
-        (def.waypoint ? '<button type="button" id="mission-waypoint">在小地图标记方向</button>' : '') +
-        (inst ? '<button type="button" id="mission-complete">标记完成</button>' : '') +
+        ((def.waypoint || (def.waypoints && def.waypoints.length)) ? '<button type="button" id="mission-waypoint">在大地图 / 小地图标记方向</button>' : '') +
       '</div>';
     this.elDetail.querySelector('#mission-waypoint')?.addEventListener('click', () => this.setWaypoint(def));
-    this.elDetail.querySelector('#mission-complete')?.addEventListener('click', () => this.complete(def.id));
+  }
+
+  // ★ 任务点方向：优先用当前阶段的 waypoints[stage]，否则退回 waypoint。
+  //   坐标只来自 src/asaka/sites.js（site key），禁止在任务表里再手写一份。
+  _waypointFor(def){
+    const d = this._data();
+    const inst = d && d.active && d.active[def.id];
+    const stage = inst ? (inst.stage || 0) : 0;
+    const src = def.waypoints && def.waypoints.length
+      ? (def.waypoints[Math.min(stage, def.waypoints.length - 1)] || def.waypoints[0])
+      : def.waypoint;
+    return waypointOf(src);
   }
 
   setWaypoint(def){
-    if (!def || !def.waypoint || !this.world) return;
+    const wp = def ? this._waypointFor(def) : null;
+    if (!wp || !this.world) return;
     if (this._waypointPoi) {
       const i = this.world.pois.indexOf(this._waypointPoi);
       if (i >= 0) this.world.pois.splice(i, 1);
     }
-    this._waypointPoi = { x: def.waypoint.x, z: def.waypoint.z, type: 'mission', color: '#ffd36b' };
-    this.world.pois.push(this._waypointPoi);
+    this._waypointPoi = null;
+    // ★ 现场（field）里由 FieldSystem 同时管小地图金点与 3D 光柱；
+    //   只有不在现场（例如 Straight/训练场）时才由任务系统自己放 POI。
+    if (this.app && this.app.field && this.app.field.isActive && this.app.field.isActive()) {
+      this.app.field.setObjective({ x: wp.x, z: wp.z }, this.app.engine.i18n.t(def.title || def.id));
+    } else {
+      this._waypointPoi = { x: wp.x, z: wp.z, type: 'mission', color: '#ffd36b' };
+      this.world.pois.push(this._waypointPoi);
+    }
     if (this.world._log) {
       const p = this.world.player;
-      const d = p ? Math.round(Math.hypot(p.body.position.x - def.waypoint.x, p.body.position.z - def.waypoint.z)) : 0;
+      const d = p ? Math.round(Math.hypot(p.body.position.x - wp.x, p.body.position.z - wp.z)) : 0;
       this.world._log('任务点已标记：' + this.app.engine.i18n.t(def.title || def.id) + '（约 ' + d + 'm）', 'p');
     }
     this.close();

@@ -1,0 +1,1163 @@
+/* ============================================================
+   LaiAsaka · 主模式 3D 现场（街区 / 土地管理部 / 住所 / 神庙）
+   ------------------------------------------------------------
+   本模块只负责“看得见、走得到、能互动”的实体场景：
+     · 城市：路面、路灯、摊位、招牌、平民、剧情 NPC；
+     · 室内：住所大厅、土地管理部、神庙，全部用实体网格 + 家具；
+     · 交互站点（stations）：靠近后按 Tab / 点「互动」按钮触发；
+     · 任务信标：world.pois 的金色任务点 + 3D 光柱。
+   流程判断（什么时候播哪一章、买不买房）在 GameApp.fieldAction，
+   本模块不写存档、不改任务进度、不播放剧情，只回调 app。
+
+   坐标来源：src/asaka/sites.js（唯一真相源）。
+   室内布局：本文件的 INTERIORS 同时生成碰撞（getFieldLayout）与网格，
+   禁止在别处再手写一套家具坐标。
+   ============================================================ */
+
+import * as THREE from 'three';
+import { ASAKA_SITES } from './sites.js';
+
+const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const FONT = '-apple-system,"PingFang SC","Microsoft YaHei",sans-serif';
+const HALF = (size) => size / 2;
+
+/* ============================================================
+   0. 室内规格（碰撞 + 网格同源）
+   ============================================================ */
+function wall(x, z, w, d, h = 3.2, color = '#4b4238') {
+  return { kind: 'wall', x, z, w, d, h, color };
+}
+function prop(type, x, z, w, d, h, extra = {}) {
+  return Object.assign({ kind: 'prop', type, x, z, w, d, h }, extra);
+}
+
+// 住所：40×32 的大厅 + 后半隔出的卧室角落
+const HOME = {
+  id: 'asaka_home',
+  size: 48,
+  floor: '#3b332b',
+  fog: 0x14100d,
+  spawn: ASAKA_SITES.homeSpawn,
+  label: '城北 · 旧仓库住所',
+  pieces: [
+    wall(-20, 0, 0.5, 32), wall(20, 0, 0.5, 32), wall(0, -16, 40, 0.5),
+    wall(-11, 16, 18, 0.5), wall(11, 16, 18, 0.5), // 南墙留 4m 门洞
+    wall(-13, -2, 14, 0.4), wall(10, -2, 20, 0.4), // 卧室隔断，中部留 6m 口
+    // 家具（solid = 参与碰撞）
+    prop('chest', -14, 6, 2.4, 1.6, 1.3, { solid: true, label: '大箱子' }),
+    prop('desk', 11, -8, 3.2, 1.2, 0.8, { solid: true, label: '终端桌' }),
+    prop('pc', 11, -8, 0.9, 0.5, 0.55, { label: '终端' }),
+    prop('board', 16.2, 8, 0.25, 2.4, 2.2, { solid: true, label: '战术板' }),
+    prop('bed', -14, -10, 2.4, 4.2, 0.7, { solid: true, label: '床' }),
+    prop('sofa', 4, 6, 6, 2.2, 0.9, { solid: true, label: '沙发' }),
+    prop('table', 4, 3.2, 3.6, 1.8, 0.75, { solid: true, label: '桌' }),
+    prop('shelf', -18.8, -8, 0.8, 5, 2.4, { solid: true, label: '货架' }),
+    prop('kitchen', -17.5, 1.5, 0.9, 4.4, 0.9, { solid: true, label: '灶台' }),
+    prop('rug', 0, 0, 14, 10, 0.02, { solid: false }),
+    prop('crate', -16.5, 11.5, 1.4, 1.4, 1.2, { solid: true }),
+    prop('crate', -12, 12.5, 1.2, 1.2, 1, { solid: true }),
+    prop('lamp', -8, 10, 0.4, 0.4, 2.1, { solid: false }),
+    prop('lamp', 12, 12, 0.4, 0.4, 2.1, { solid: false }),
+    prop('lamp', 0, -12, 0.4, 0.4, 2.1, { solid: false }),
+    prop('painting', 0, -15.7, 3.2, 0.15, 2, { y: 2.1, solid: false }),
+  ],
+};
+
+// 土地管理部：32×22 的登记大厅
+const OFFICE = {
+  id: 'asaka_office',
+  size: 36,
+  floor: '#4a4339',
+  fog: 0x171310,
+  spawn: ASAKA_SITES.officeSpawn,
+  label: 'Asaka 土地管理部',
+  pieces: [
+    wall(-16, 0, 0.5, 22), wall(16, 0, 0.5, 22), wall(0, -11, 32, 0.5),
+    wall(-9, 11, 14, 0.5), wall(9, 11, 14, 0.5),
+    prop('counter', 0, 3.6, 14, 1.4, 1.15, { solid: true, label: '登记窗口' }),
+    prop('desk', 0, 0.8, 8, 1.4, 0.8, { solid: true }),
+    prop('file', -12, -8, 2.2, 1.2, 1.9, { solid: true }),
+    prop('file', -12, -5.4, 2.2, 1.2, 1.9, { solid: true }),
+    prop('file', 13, -8, 2, 1.2, 1.9, { solid: true }),
+    prop('bench', -9, 7, 4, 1.4, 0.9, { solid: true }),
+    prop('bench', 9, 7, 4, 1.4, 0.9, { solid: true }),
+    prop('plant', -15, 9.5, 1, 1, 1.6, { solid: true }),
+    prop('plant', 15, 9.5, 1, 1, 1.6, { solid: true }),
+    prop('signboard', 0, -10.5, 9, 0.2, 1.6, { y: 2.4, text: 'Asaka 土地管理部 · 房屋登记', color: '#c9a45c', solid: false }),
+    prop('lamp', -9, 1, 0.4, 0.4, 2.4, { solid: false }),
+    prop('lamp', 9, 1, 0.4, 0.4, 2.4, { solid: false }),
+  ],
+};
+
+// 神庙：34×28 的前厅与祭坛
+const TEMPLE = {
+  id: 'asaka_temple',
+  size: 40,
+  floor: '#33291f',
+  fog: 0x120e0a,
+  spawn: ASAKA_SITES.templeSpawn,
+  label: 'Asaka 神庙',
+  pieces: [
+    wall(-17, 0, 0.5, 28), wall(17, 0, 0.5, 28), wall(0, -14, 34, 0.5),
+    wall(-9, 14, 16, 0.5), wall(9, 14, 16, 0.5),
+    prop('altar', 0, -9, 9, 2.2, 1.25, { solid: true, label: '供坛' }),
+    prop('statue', 0, -12, 4, 2.2, 4.2, { solid: true, label: '神像' }),
+    prop('candle', -3.4, -7.2, 0.3, 0.3, 0.9, { solid: false }),
+    prop('candle', 3.4, -7.2, 0.3, 0.3, 0.9, { solid: false }),
+    prop('bench', -6, -2, 5, 1.2, 0.7, { solid: true }),
+    prop('bench', 6, -2, 5, 1.2, 0.7, { solid: true }),
+    prop('bench', -6, 4, 5, 1.2, 0.7, { solid: true }),
+    prop('bench', 6, 4, 5, 1.2, 0.7, { solid: true }),
+    prop('brazier', -12, -8, 1.2, 1.2, 1.4, { solid: true }),
+    prop('brazier', 12, -8, 1.2, 1.2, 1.4, { solid: true }),
+    prop('banner', -16.4, -4, 0.2, 3.4, 2.6, { y: 1.4, solid: false }),
+    prop('banner', 16.4, -4, 0.2, 3.4, 2.6, { y: 1.4, solid: false }),
+    prop('lamp', -8, 8, 0.4, 0.4, 2.1, { solid: false }),
+    prop('lamp', 8, 8, 0.4, 0.4, 2.1, { solid: false }),
+  ],
+};
+
+export const INTERIORS = { asaka_home: HOME, asaka_office: OFFICE, asaka_temple: TEMPLE };
+
+// 室内布局同时给 GameWorld 的碰撞与 field 的渲染：只导出一次，避免两套坐标。
+export function getFieldLayout(mapId) {
+  const spec = INTERIORS[mapId];
+  if (!spec) return null;
+  const obstacles = [];
+  for (const p of spec.pieces) {
+    if (p.kind === 'wall' || p.solid) {
+      obstacles.push({
+        x: p.x, z: p.z, w: p.w, d: p.d,
+        yMin: 0, yMax: p.h, type: p.kind === 'wall' ? 'wall' : 'furniture',
+        color: p.color || '#5a5045', noMesh: true, noPoi: true,
+      });
+    }
+  }
+  // 房间外还有一圈不可见的边界：玩家不能从门缝走进虚空。
+  const h = spec.size / 2 - 0.6;
+  obstacles.push(
+    { x: 0, z: -h, w: spec.size, d: 0.8, yMin: 0, yMax: 4, type: 'wall', noMesh: true, noPoi: true },
+    { x: 0, z: h, w: spec.size, d: 0.8, yMin: 0, yMax: 4, type: 'wall', noMesh: true, noPoi: true },
+    { x: -h, z: 0, w: 0.8, d: spec.size, yMin: 0, yMax: 4, type: 'wall', noMesh: true, noPoi: true },
+    { x: h, z: 0, w: 0.8, d: spec.size, yMin: 0, yMax: 4, type: 'wall', noMesh: true, noPoi: true },
+  );
+  return {
+    id: mapId,
+    size: spec.size,
+    playerSpawn: Object.assign({}, spec.spawn),
+    obstacles,
+    containers: [],
+    extracts: [],
+    enemySpawns: [],
+    storyTriggers: [],
+    interior: spec.id,
+  };
+}
+
+/* ============================================================
+   1. FieldSystem
+   ============================================================ */
+export class FieldSystem {
+  constructor(app) {
+    this.app = app;
+    this.world = null;
+    this.mapId = null;
+    this.spec = null;
+    this.stations = [];
+    this.npcs = [];
+    this.civilians = [];
+    this.el = null;
+    this.elPrompt = null;
+    this.elObjective = null;
+    this.elChoice = null;
+    this.nearestStation = null;
+    this._beacon = null;
+    this._objective = null;
+    this._objectivePoi = null;
+    this._t = 0;
+    this._promptSig = '';
+    this._beatAt = 0;
+    this._saveFog = null;
+    this._saveClear = 0;
+    this._bound = false;
+    this._style();
+  }
+
+  _style() {
+    if (document.getElementById('field-style')) return;
+    const st = document.createElement('style');
+    st.id = 'field-style';
+    st.textContent = `
+body.field-mode #bottom-right,body.field-mode #bottom-left,body.field-mode #status-bar,
+body.field-mode #skill-bar,body.field-mode #throwable-hint,body.field-mode #alert-bar,
+body.field-mode #kill-feed,body.field-mode #sound-radar-canvas,body.field-mode #dmg-indicator,
+body.field-mode #armor-hit-indicator,body.field-mode #cp-row,body.field-mode #tactical-state,
+body.field-mode #squad-chat,body.field-mode #squad-advance-btn,body.field-mode #squad-retreat-btn,
+body.field-mode #ally-care,body.field-mode #extract-progress,body.field-mode #quick-melee-hint,
+body.field-mode #training-attack-panel,body.field-mode #drone-panel,body.field-mode #drone-hud{display:none!important}
+body.field-mode #crosshair{opacity:.65}
+body.field-mode #crosshair.pet{opacity:1;transform:translate(-50%,-50%) scale(1.1)}
+body.field-mode #crosshair.pet:after{content:'✋';position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:22px;color:#ffd98a;text-shadow:0 0 10px rgba(0,0,0,.9)}
+body.field-mode #crosshair.pet .ch-dot{display:none}
+body.field-mode #minimap-container{opacity:.92}
+body.field-mode #mobile-controls [data-action-id="fire"],
+body.field-mode #mobile-controls [data-action-id="reload"],
+body.field-mode #mobile-controls [data-action-id="throw"],
+body.field-mode #mobile-controls [data-action-id="armThrow"],
+body.field-mode #mobile-controls [data-action-id="throwWheel"],
+body.field-mode #mobile-controls [data-action-id="medWheel"],
+body.field-mode #mobile-controls [data-action-id="skill1"],
+body.field-mode #mobile-controls [data-action-id="skill2"],
+body.field-mode #mobile-controls [data-action-id="droneControl"],
+body.field-mode #mobile-controls [data-action-id="allyCare"],
+body.field-mode #mobile-controls [data-action-id="fireMode"],
+body.field-mode #mobile-controls [data-action-id="switchWeapon"]{display:none!important}
+#field-ui{position:fixed;inset:0;z-index:58;pointer-events:none;font-family:${FONT}}
+#field-objective{position:absolute;left:50%;top:74px;transform:translateX(-50%);display:none;padding:7px 16px 8px;border-radius:7px;background:linear-gradient(180deg,rgba(10,12,16,.85),rgba(6,8,12,.7));border:1px solid rgba(216,170,80,.28);color:#ffe0a0;font-size:12px;letter-spacing:1px;text-align:center;box-shadow:0 8px 24px rgba(0,0,0,.45)}
+#field-objective.on{display:block}
+#field-objective .fo-k{font-size:8px;letter-spacing:4px;color:#a78a56;margin-bottom:3px}
+#field-objective .fo-d{font-size:9px;color:#8fa3b6;margin-top:3px}
+#field-prompt{position:absolute;left:50%;bottom:128px;transform:translateX(-50%);display:none;align-items:center;gap:10px;padding:8px 12px 8px 14px;border-radius:9px;background:rgba(7,10,15,.9);border:1px solid rgba(150,190,230,.3);box-shadow:0 10px 30px rgba(0,0,0,.55);pointer-events:auto}
+#field-prompt.on{display:flex}
+#field-prompt .fp-ico{font-size:18px}
+#field-prompt .fp-label{color:#e8f1fa;font-size:12px;letter-spacing:1px}
+#field-prompt .fp-key{color:#8fa3b6;font-size:9px;letter-spacing:1px;margin-top:2px}
+#field-prompt button{padding:7px 14px;border-radius:6px;border:1px solid rgba(255,204,120,.5);background:rgba(120,80,30,.45);color:#ffe8c0;font-family:inherit;font-size:11px;letter-spacing:2px;cursor:pointer}
+#field-choice{position:fixed;inset:0;z-index:150;display:none;align-items:center;justify-content:center;background:rgba(3,5,9,.72);backdrop-filter:blur(5px);pointer-events:auto;font-family:${FONT}}
+#field-choice.on{display:flex}
+#field-choice .fc-card{width:min(520px,92vw);max-height:84vh;overflow-y:auto;padding:22px 24px;border-radius:13px;border:1px solid rgba(216,170,80,.36);background:linear-gradient(180deg,rgba(28,24,18,.98),rgba(7,9,12,.98));box-shadow:0 30px 100px rgba(0,0,0,.7);color:#e9eef5}
+#field-choice h3{margin:0 0 6px;font-size:17px;letter-spacing:4px;color:#ffe0a0}
+#field-choice .fc-k{font-size:8px;letter-spacing:4px;color:#a78a56;margin-bottom:4px}
+#field-choice p{font-size:12px;line-height:1.9;color:#c3d1de;white-space:pre-wrap;margin:8px 0 14px}
+#field-choice .fc-opts{display:flex;flex-direction:column;gap:7px}
+#field-choice .fc-opt{text-align:left;padding:10px 13px;border-radius:7px;border:1px solid rgba(150,190,230,.22);background:rgba(20,30,42,.6);color:#dbe8f3;font-family:inherit;font-size:12px;cursor:pointer;transition:.15s}
+#field-choice .fc-opt:hover{border-color:rgba(255,204,120,.55);background:rgba(90,64,26,.35);color:#ffecc4}
+#field-choice .fc-opt small{display:block;margin-top:3px;color:#8fa3b6;font-size:10px}
+#field-choice .fc-opt.close{color:#9fb3c6;text-align:center}
+#field-choice .fc-foot{display:flex;justify-content:flex-end;margin-top:12px}
+#field-choice .fc-foot button{padding:7px 16px;border-radius:6px;border:1px solid rgba(160,180,200,.3);background:rgba(30,40,50,.5);color:#cfdae6;font-family:inherit;font-size:11px;cursor:pointer}
+`;
+    document.head.appendChild(st);
+  }
+
+  // ===================== 挂载 / 卸载 =====================
+  attach(world) {
+    if (!world) return;
+    this.detach();
+    this._pausedForChoice = false;
+    this.world = world;
+    this.mapId = world.mapId;
+    world.field = this;
+    world.peaceful = true;
+    this._buildUI();
+    document.body.classList.add('field-mode');
+    this._saveFog = world.engine.renderer.scene.fog;
+    this._saveClear = world.engine.renderer.getClearColor(new THREE.Color()).getHex();
+    const interior = INTERIORS[this.mapId];
+    if (interior) {
+      this.spec = interior;
+      this._attachInterior(interior);
+    } else {
+      this._attachCity(world.layout && world.layout.city);
+    }
+    // 本次现场已经建立，立刻按当前任务刷新一次目标。
+    if (this.app && this.app.refreshFieldObjective) {
+      try { this.app.refreshFieldObjective(); } catch (e) { console.warn('[Field] objective', e); }
+    }
+  }
+
+  detach() {
+    document.body.classList.remove('field-mode');
+    if (this.world && this.world.player && this.world.player.mesh) this.world.player.mesh.visible = false;
+    if (this.el && this.el.parentNode) this.el.parentNode.removeChild(this.el);
+    this.el = null; this.elPrompt = null; this.elObjective = null; this.elChoice = null;
+    this.stations = []; this.npcs = []; this.civilians = [];
+    this.nearestStation = null;
+    this._objectivePoi = null; this._beacon = null; this._objective = null;
+    try {
+      const r = this.world && this.world.engine && this.world.engine.renderer;
+      if (r) {
+        if (this._saveFog) r.scene.fog = this._saveFog;
+        else r.scene.fog = null;
+        if (this._saveClear) r.setClearColor(this._saveClear);
+      }
+    } catch (_) {}
+    this._pausedForChoice = false;
+    this.world = null; this.spec = null; this.mapId = null;
+  }
+
+  isActive() { return !!(this.world && this.el); }
+
+  // ===================== UI =====================
+  _buildUI() {
+    if (this.el && this.el.isConnected) { this.el.style.display = ''; return; }
+    let root = document.getElementById('field-ui');
+    if (!root) {
+      root = document.createElement('div');
+      root.id = 'field-ui';
+      root.innerHTML = `
+        <div id="field-objective"><div class="fo-k">当前目标</div><div class="fo-t"></div><div class="fo-d"></div></div>
+        <div id="field-prompt"><div class="fp-ico">◈</div><div><div class="fp-label"></div><div class="fp-key">Tab / 点击按钮</div></div><button type="button" id="field-action-btn">互动</button></div>
+        <div id="field-choice"><div class="fc-card"><div class="fc-k">ASAKA · FIELD</div><h3></h3><p></p><div class="fc-opts"></div><div class="fc-foot"></div></div></div>`;
+      document.body.appendChild(root);
+      root.querySelector('#field-action-btn')?.addEventListener('click', (ev) => {
+        ev.preventDefault(); ev.stopPropagation();
+        if (this.world && this.world._interactNearest) this.world._interactNearest();
+      });
+      root.querySelector('#field-choice')?.addEventListener('pointerdown', (ev) => {
+        if (ev.target && ev.target.id === 'field-choice') this.closeChoice();
+      });
+    }
+    this.el = root;
+    this.elObjective = root.querySelector('#field-objective');
+    this.elPrompt = root.querySelector('#field-prompt');
+    this.elChoice = root.querySelector('#field-choice');
+  }
+
+  setObjective(target, label, detail) {
+    if (this._objectivePoi && this.world) {
+      const i = this.world.pois.indexOf(this._objectivePoi);
+      if (i >= 0) this.world.pois.splice(i, 1);
+    }
+    this._objectivePoi = null;
+    this._objective = null;
+    if (this._beacon) {
+      try { this.world.engine.renderer.scene.remove(this._beacon); } catch (_) {}
+      this._beacon = null;
+    }
+    if (!target || !this.world) {
+      if (this.elObjective) this.elObjective.classList.remove('on');
+      return;
+    }
+    const p = { x: Number(target.x) || 0, z: Number(target.z) || 0 };
+    this._objective = { x: p.x, z: p.z, label: label || target.label || '目标' };
+    this._objectivePoi = { x: p.x, z: p.z, type: 'mission', color: '#ffd36b' };
+    this.world.pois.push(this._objectivePoi);
+    this._beacon = this._makeBeacon();
+    this._beacon.position.set(p.x, 0, p.z);
+    this.world.engine.renderer.scene.add(this._beacon);
+    if (this.elObjective) {
+      this.elObjective.querySelector('.fo-t').textContent = label || target.label || '目标';
+      this.elObjective.querySelector('.fo-d').textContent = detail || '';
+      this.elObjective.classList.add('on');
+    }
+  }
+
+  _makeBeacon() {
+    const g = new THREE.Group();
+    const ringMat = new THREE.MeshBasicMaterial({ color: 0xffd36b, transparent: true, opacity: 0.55, side: THREE.DoubleSide });
+    const ring = new THREE.Mesh(new THREE.RingGeometry(1.6, 2.2, 32), ringMat);
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.y = 0.08;
+    g.add(ring);
+    const colMat = new THREE.MeshBasicMaterial({ color: 0xffd36b, transparent: true, opacity: 0.12, side: THREE.DoubleSide, depthWrite: false });
+    const col = new THREE.Mesh(new THREE.CylinderGeometry(1.9, 1.9, 26, 20, 1, true), colMat);
+    col.position.y = 13;
+    g.add(col);
+    g.userData = { ring, col };
+    return g;
+  }
+
+  // ===================== 城市 =====================
+  _attachCity(city) {
+    const r = this.world.engine.renderer;
+    const scene = r.scene;
+    this._baseVisuals('#3a3d40', city && city.name);
+    // 路面与路缘：只做视觉，不参与碰撞。
+    const roads = (city && Array.isArray(city.roads)) ? city.roads : [];
+    for (const rd of roads) {
+      const w = rd.dir === 'v' ? rd.w : rd.d;
+      const d = rd.dir === 'v' ? rd.d : rd.w;
+      const plane = new THREE.Mesh(
+        new THREE.PlaneGeometry(w, d),
+        new THREE.MeshStandardMaterial({ color: 0x22252a, roughness: 0.95 })
+      );
+      plane.rotation.x = -Math.PI / 2;
+      plane.position.set(rd.dir === 'v' ? rd.x : 0, 0.035, rd.dir === 'v' ? 0 : rd.z);
+      if (rd.dir === 'h') plane.position.x = 0;
+      scene.add(plane);
+      // 中线虚线：用 InstancedMesh 合成一次 draw call，避免几百个小平面拖慢手机。
+      const dashMat = new THREE.MeshBasicMaterial({ color: 0xd8cba8, transparent: true, opacity: 0.4 });
+      const along = rd.dir === 'v' ? rd.d : rd.w;
+      const step = 14;
+      const dashCount = Math.max(0, Math.floor((along - 6) / step));
+      if (dashCount > 0) {
+        const dashGeo = new THREE.PlaneGeometry(rd.dir === 'v' ? 0.18 : 3.2, rd.dir === 'v' ? 3.2 : 0.18);
+        const inst = new THREE.InstancedMesh(dashGeo, dashMat, dashCount);
+        const m4 = new THREE.Matrix4();
+        const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(-Math.PI / 2, 0, 0));
+        const sc = new THREE.Vector3(1, 1, 1);
+        for (let i = 0; i < dashCount; i++) {
+          const s = -along / 2 + 3 + i * step;
+          const pos = rd.dir === 'v' ? new THREE.Vector3(rd.x, 0.05, s) : new THREE.Vector3(s, 0.05, rd.z);
+          m4.compose(pos, q, sc);
+          inst.setMatrixAt(i, m4);
+        }
+        inst.instanceMatrix.needsUpdate = true;
+        scene.add(inst);
+      }
+    }
+    // 人行道
+    const walkMat = new THREE.MeshStandardMaterial({ color: 0x55565a, roughness: 0.9 });
+    for (const rd of roads) {
+      if (rd.dir !== 'v') continue;
+      for (const sx of [-1, 1]) {
+        const walk = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.14, rd.d), walkMat);
+        walk.position.set(rd.x + sx * (rd.w / 2 + 1.3), 0.07, 0);
+        scene.add(walk);
+      }
+    }
+    // 中央广场地砖
+    if (city && city.plaza) {
+      const pl = new THREE.Mesh(new THREE.CircleGeometry(city.plaza.r, 40), new THREE.MeshStandardMaterial({ color: 0x5c554a, roughness: 0.95 }));
+      pl.rotation.x = -Math.PI / 2;
+      pl.position.set(city.plaza.x, 0.04, city.plaza.z);
+      scene.add(pl);
+    }
+    // 建筑招牌 + 门廊
+    for (const lm of (city && city.landmarks) || []) this._landmarkSign(lm);
+    // 街景小物件
+    for (const p of (city && city.props) || []) {
+      const obj = this._propMesh(p.type, p);
+      if (obj) scene.add(obj);
+    }
+    // 平民
+    const anchors = (city && city.civilians) || [];
+    for (const a of anchors) this._spawnCivilian(a.x, a.z);
+    // 剧情 NPC 与交互站点
+    this._cityStations();
+    this._cityNpcs();
+  }
+
+  _baseVisuals(groundColor, name) {
+    const r = this.world.engine.renderer;
+    const scene = r.scene;
+    r.setClearColor(0x9a8f7f);
+    scene.fog = new THREE.Fog(0xb0a28c, 50, 300);
+    // 城市地面：把世界默认地板的灰色换成沥青；网格隐藏。
+    scene.traverse(o => {
+      if (o.isGridHelper) o.visible = false;
+      if (o.isMesh && o.geometry && o.geometry.type === 'PlaneGeometry' && o.rotation.x < -1.4) {
+        if (o.material && o.material.color) o.material.color.set(groundColor);
+        if (o.material) { o.material.roughness = 0.95; o.material.metalness = 0.02; }
+      }
+    });
+  }
+
+  _landmarkSign(lm) {
+    const scene = this.world.engine.renderer.scene;
+    const tex = this._textTexture(lm.sign || lm.label || '', { w: 512, h: 128, bg: 'rgba(12,14,17,.92)', color: lm.signColor || '#d8b26a', size: 54 });
+    const mat = new THREE.MeshBasicMaterial({ map: tex, transparent: true });
+    const w = Math.min(lm.w * 0.85, 14);
+    const plane = new THREE.Mesh(new THREE.PlaneGeometry(w, w / 4), mat);
+    if (lm.signSide === 'east') {
+      plane.position.set(lm.x + lm.w / 2 + 0.08, Math.min(5, lm.h * 0.55), lm.z);
+      plane.rotation.y = Math.PI / 2;
+    } else {
+      plane.position.set(lm.x, Math.min(5, lm.h * 0.55), lm.z + lm.d / 2 + 0.08);
+    }
+    scene.add(plane);
+    // 门口雨棚
+    const awn = new THREE.Mesh(
+      new THREE.BoxGeometry(Math.min(lm.w * 0.7, 12), 0.18, 2.6),
+      new THREE.MeshStandardMaterial({ color: 0x4a3f33, roughness: 0.85 })
+    );
+    if (lm.signSide === 'east') awn.position.set(lm.x + lm.w / 2 + 1.3, 3.1, lm.z);
+    else awn.position.set(lm.x, 3.1, lm.z + lm.d / 2 + 1.3);
+    scene.add(awn);
+    // 窗光：给每栋地标楼加几排暖色窗
+    const winMat = new THREE.MeshBasicMaterial({ color: 0xffca7a, transparent: true, opacity: 0.5 });
+    const rows = Math.max(2, Math.floor(lm.h / 4));
+    for (let i = 0; i < rows; i++) {
+      for (const sx of [-0.3, 0, 0.3]) {
+        const wm = new THREE.Mesh(new THREE.PlaneGeometry(1.4, 1.1), winMat);
+        wm.position.set(lm.x + sx * lm.w, 2.5 + i * 3.4, lm.z + lm.d / 2 + 0.06);
+        scene.add(wm);
+      }
+    }
+  }
+
+  _cityStations() {
+    const save = this.app && this.app.asakaSave ? this.app.asakaSave.data : null;
+    const owned = !!(save && save.home && save.home.purchased);
+    const st = [];
+    st.push({ id: 'city_office', x: ASAKA_SITES.officeDoor.x, z: ASAKA_SITES.officeDoor.z, r: 5, label: 'Asaka 土地管理部', icon: '🏛', action: 'city.office' });
+    st.push({ id: 'city_temple', x: ASAKA_SITES.templeDoor.x, z: ASAKA_SITES.templeDoor.z, r: 5, label: 'Asaka 神庙', icon: '⛩', action: 'city.temple' });
+    st.push({ id: 'city_bank', x: ASAKA_SITES.bankDoor.x, z: ASAKA_SITES.bankDoor.z, r: 4.6, label: '大陆银行 · 城北支行', icon: '🏦', action: 'city.bank' });
+    st.push({ id: 'city_buwen', x: ASAKA_SITES.buwenYard.x, z: ASAKA_SITES.buwenYard.z, r: 5, label: '城东废车场', icon: '🔧', action: 'city.buwen' });
+    if (owned) {
+      st.push({ id: 'city_home', x: ASAKA_SITES.homeDoor.x, z: ASAKA_SITES.homeDoor.z, r: 4.6, label: '住所大门', icon: '🚪', action: 'city.home' });
+    }
+    // 城南检查线：可读的告示，给玩家一个“这是主世界”的锚点
+    st.push({ id: 'city_gate', x: 0, z: 214, r: 4, label: '城南检查线告示', icon: '📜', action: 'city.notice' });
+    this.stations = st;
+  }
+
+  _cityNpcs() {
+    const save = this.app && this.app.asakaSave ? this.app.asakaSave.data : null;
+    const roster = (save && save.partyRoster) || [];
+    const recruited = roster.includes('kate') && roster.includes('lingna');
+    const homeOwned = !!(save && save.home && save.home.purchased);
+    if (recruited) {
+      // 已经入队：街区里她们会跟在玩家身后，而不是继续站在市场口。
+      this.addCompanions();
+      return;
+    }
+    if (!homeOwned) {
+      // 接头阶段：两人在检查线旁的市集口待机
+      this.npcs.push(this._spawnPerson(ASAKA_SITES.meet.x - 3.2, ASAKA_SITES.meet.z + 1.6, { name: '凯特', color: 0x8a3f38, prazer: true, tall: true, charId: 'kate' }));
+      this.npcs.push(this._spawnPerson(ASAKA_SITES.meet.x + 2.4, ASAKA_SITES.meet.z - 1.2, { name: '玲娜', color: 0x3d6a6a, prazer: true, small: true, charId: 'lingna' }));
+      this.stations.push({ id: 'city_meet', x: ASAKA_SITES.meet.x, z: ASAKA_SITES.meet.z, r: 8, label: '与凯特、玲娜交谈', icon: '💬', action: 'city.meet' });
+    }
+  }
+
+  // 入队后把凯特/玲娜从“待机 NPC”变成跟随的同伴；室内不跟随（住所里她们有固定位置）。
+  addCompanions(){
+    if (!this.world || this.mapId !== 'asaka_city') return;
+    const p = this.world.player;
+    if (!p || !p.body) return;
+    const save = this.app && this.app.asakaSave ? this.app.asakaSave.data : null;
+    const roster = (save && save.partyRoster) || [];
+    // 先清掉市场口待机的两人，避免同一张图里出现四个凯特。
+    this.npcs = this.npcs.filter(n => {
+      if (n.charId === 'kate' || n.charId === 'lingna') {
+        try { this.world.engine.renderer.scene.remove(n.group); } catch (_) {}
+        return false;
+      }
+      return true;
+    });
+    // 接头站点只属于“还没入队”的市场口，入队后必须撤掉。
+    this.stations = this.stations.filter(st => st.id !== 'city_meet');
+    const defs = [
+      { id: 'kate', name: '凯特', color: 0x8a3f38, tall: true },
+      { id: 'lingna', name: '玲娜', color: 0x3d6a6a, small: true },
+      { id: 'buwen', name: '布雯', color: 0x9aa04a, prazer: false },
+    ];
+    let i = 0;
+    for (const d of defs) {
+      if (!roster.includes(d.id)) continue;
+      const n = this._spawnPerson(p.body.position.x + (i % 2 ? 2.4 : -2.4), p.body.position.z + 2.6 + i * 0.8, {
+        name: d.name, color: d.color, prazer: d.prazer !== false, small: d.small, tall: d.tall, charId: d.id,
+      });
+      n.follow = true;
+      this.npcs.push(n);
+      i++;
+    }
+  }
+
+  _spawnCivilian(x, z) {
+    const group = new THREE.Group();
+    const colors = [0x8a7a68, 0x6a6f74, 0x7a5f4a, 0x5f6a5a, 0x80706a, 0x6d5f62];
+    const col = colors[Math.floor(Math.random() * colors.length)];
+    const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.26, 0.86, 3, 8), new THREE.MeshStandardMaterial({ color: col, roughness: 0.9 }));
+    body.position.y = 1.0;
+    group.add(body);
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.2, 10, 8), new THREE.MeshStandardMaterial({ color: 0xd8b39a, roughness: 0.85 }));
+    head.position.y = 1.62;
+    group.add(head);
+    group.position.set(x, 0, z);
+    this.world.engine.renderer.scene.add(group);
+    this.civilians.push({ group, body, head, x, z, heading: Math.random() * Math.PI * 2, speed: 1.2, state: 'idle', timer: Math.random() * 3, legs: 0 });
+  }
+
+  _spawnPerson(x, z, opts = {}) {
+    const group = new THREE.Group();
+    const scale = opts.small ? 0.9 : (opts.tall ? 1.08 : 1);
+    const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.28 * scale, 0.95 * scale, 3, 10), new THREE.MeshStandardMaterial({ color: opts.color || 0x6a6f74, roughness: 0.85 }));
+    body.position.y = 1.02 * scale;
+    group.add(body);
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.21 * scale, 12, 10), new THREE.MeshStandardMaterial({ color: 0xe0bda6, roughness: 0.8 }));
+    head.position.y = 1.7 * scale;
+    group.add(head);
+    if (opts.prazer) {
+      for (const sx of [-1, 1]) {
+        const ear = new THREE.Mesh(new THREE.ConeGeometry(0.09, 0.26, 6), new THREE.MeshStandardMaterial({ color: opts.color || 0x6a6f74, roughness: 0.8 }));
+        ear.position.set(sx * 0.13, 1.94 * scale, 0);
+        ear.rotation.z = sx * 0.18;
+        group.add(ear);
+      }
+      const tail = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.06, 0.9, 6), new THREE.MeshStandardMaterial({ color: opts.color || 0x6a6f74, roughness: 0.8 }));
+      tail.position.set(0, 0.85 * scale, 0.34);
+      tail.rotation.x = -0.5;
+      group.add(tail);
+    }
+    if (opts.name) {
+      const sprite = this._textSprite(opts.name, { color: '#ffe0a0', bg: 'rgba(8,10,14,.72)', size: 42 });
+      sprite.position.set(0, 2.35 * scale, 0);
+      sprite.scale.set(2.2, 0.62, 1);
+      group.add(sprite);
+    }
+    group.position.set(x, 0, z);
+    this.world.engine.renderer.scene.add(group);
+    const npc = { group, body, head, name: opts.name || '', x, z, baseAngle: Math.random() * Math.PI * 2, charId: opts.charId || null, pet: !!opts.pet };
+    group.rotation.y = npc.baseAngle;
+    return npc;
+  }
+
+  // ===================== 室内 =====================
+  _attachInterior(spec) {
+    const r = this.world.engine.renderer;
+    const scene = r.scene;
+    r.setClearColor(0x0b0a09);
+    scene.fog = new THREE.Fog(spec.fog || 0x15110d, 14, 46);
+    scene.traverse(o => {
+      if (o.isGridHelper) o.visible = false;
+      if (o.isMesh && o.geometry && o.geometry.type === 'PlaneGeometry' && o.rotation.x < -1.4) {
+        if (o.material && o.material.color) o.material.color.set(spec.floor || '#3b332b');
+        if (o.material) { o.material.roughness = 0.92; o.material.metalness = 0.03; }
+      }
+    });
+    // 室内顶灯：暖色点光 + 天花板压暗，营造“有屋顶”的错觉。
+    const lampColor = spec.id === 'asaka_temple' ? 0xffb56a : 0xffd9a0;
+    for (const [lx, lz, inten] of [[0, 4, 26], [-10, -6, 16], [10, -6, 16]]) {
+      const light = new THREE.PointLight(lampColor, inten, 26, 2);
+      light.position.set(lx, 3.1, lz);
+      scene.add(light);
+    }
+    // 地面木纹/地砖：程序化条纹，不依赖贴图。
+    const floorMat = new THREE.MeshStandardMaterial({ color: spec.floor || '#3b332b', roughness: 0.94 });
+    const floor = new THREE.Mesh(new THREE.PlaneGeometry(spec.size, spec.size), floorMat);
+    floor.rotation.x = -Math.PI / 2;
+    floor.position.y = 0.02;
+    scene.add(floor);
+    // 天花板：让室内真的是“室内”，也挡住从墙头看出去的虚空。
+    const ceil = new THREE.Mesh(
+      new THREE.PlaneGeometry(spec.size, spec.size),
+      new THREE.MeshStandardMaterial({ color: spec.id === 'asaka_temple' ? 0x211a14 : 0x1b1713, roughness: 1, side: THREE.DoubleSide })
+    );
+    ceil.rotation.x = Math.PI / 2;
+    ceil.position.y = 3.28;
+    scene.add(ceil);
+    for (const p of spec.pieces) {
+      if (p.kind === 'wall') { this._wallMesh(p); this._wallTrim(p); }
+      else {
+        const obj = this._propMesh(p.type, p);
+        if (obj) scene.add(obj);
+      }
+    }
+    // 交互站点与室内 NPC
+    this._interiorStations(spec);
+    this._interiorNpcs(spec);
+  }
+
+  _wallMesh(p) {
+    const mesh = new THREE.Mesh(
+      new THREE.BoxGeometry(p.w, p.h, p.d),
+      new THREE.MeshStandardMaterial({ color: new THREE.Color(p.color || '#4b4238'), roughness: 0.95 })
+    );
+    mesh.position.set(p.x, p.h / 2, p.z);
+    this.world.engine.renderer.scene.add(mesh);
+  }
+
+  _wallTrim(p) {
+    const trim = new THREE.Mesh(new THREE.BoxGeometry(p.w + 0.04, 0.16, p.d + 0.04), new THREE.MeshStandardMaterial({ color: 0x2a241e, roughness: 0.9 }));
+    trim.position.set(p.x, 0.08, p.z);
+    this.world.engine.renderer.scene.add(trim);
+  }
+
+  _interiorStations(spec) {
+    const st = [];
+    if (spec.id === 'asaka_home') {
+      st.push({ id: 'home_door', x: 0, z: 14.6, r: 3.4, label: '大门 · 出门', icon: '🚪', action: 'home.door' });
+      st.push({ id: 'home_stash', x: -14, z: 7.6, r: 2.6, label: '大箱子 · 仓库', icon: '🧰', action: 'home.stash' });
+      st.push({ id: 'home_terminal', x: 11, z: -6.6, r: 2.6, label: '终端', icon: '💻', action: 'home.terminal' });
+      st.push({ id: 'home_crew', x: 15.6, z: 8, r: 2.6, label: '战术板 · 队伍', icon: '📋', action: 'home.crew' });
+      st.push({ id: 'home_bed', x: -14, z: -7.2, r: 2.6, label: '床 · 休息', icon: '🛏', action: 'home.rest' });
+    } else if (spec.id === 'asaka_office') {
+      st.push({ id: 'office_exit', x: 0, z: 10.2, r: 2.6, label: '离开土地管理部', icon: '🚪', action: 'office.exit' });
+      st.push({ id: 'office_clerk', x: 0, z: 5.8, r: 3.2, label: '办事窗口', icon: '🖋', action: 'office.clerk' });
+    } else if (spec.id === 'asaka_temple') {
+      st.push({ id: 'temple_exit', x: 0, z: 12.4, r: 3.2, label: '离开神庙', icon: '🚪', action: 'temple.exit' });
+      st.push({ id: 'temple_altar', x: 0, z: -6.4, r: 3.4, label: '供坛 · 献上 Assee', icon: '🕯', action: 'temple.altar' });
+    }
+    this.stations = st;
+  }
+
+  _interiorNpcs(spec) {
+    const save = this.app && this.app.asakaSave ? this.app.asakaSave.data : null;
+    const roster = (save && save.partyRoster) || [];
+    if (spec.id === 'asaka_home') {
+      if (roster.includes('kate')) this.npcs.push(this._spawnPerson(-7, -4, { name: '凯特', color: 0x8a3f38, prazer: true, tall: true, charId: 'kate', pet: true }));
+      if (roster.includes('lingna')) this.npcs.push(this._spawnPerson(7, 1, { name: '玲娜', color: 0x3d6a6a, prazer: true, small: true, charId: 'lingna', pet: true }));
+      if (roster.includes('buwen')) this.npcs.push(this._spawnPerson(1, 6, { name: '布雯', color: 0x9aa04a, prazer: false, charId: 'buwen' }));
+    } else if (spec.id === 'asaka_office') {
+      // 三人一起进的登记大厅：她们站在门口等你谈完。
+      if (roster.includes('kate')) this.npcs.push(this._spawnPerson(-6.5, 8.2, { name: '凯特', color: 0x8a3f38, prazer: true, tall: true, charId: 'kate' }));
+      if (roster.includes('lingna')) this.npcs.push(this._spawnPerson(6.5, 8.6, { name: '玲娜', color: 0x3d6a6a, prazer: true, small: true, charId: 'lingna' }));
+      this.npcs.push(this._spawnPerson(0.6, -0.6, { name: '办事员', color: 0x55514a, charId: null }));
+    } else if (spec.id === 'asaka_temple') {
+      this.npcs.push(this._spawnPerson(2.2, -6.4, { name: '祭司', color: 0x6b4f3a, prazer: true, charId: null }));
+      if (roster.includes('kate')) this.npcs.push(this._spawnPerson(-5, 10, { name: '凯特', color: 0x8a3f38, prazer: true, tall: true, charId: 'kate' }));
+      if (roster.includes('lingna')) this.npcs.push(this._spawnPerson(5, 10, { name: '玲娜', color: 0x3d6a6a, prazer: true, small: true, charId: 'lingna' }));
+    }
+  }
+
+  // ===================== 通用小物件 =====================
+  _propMesh(type, p) {
+    const scene = this.world.engine.renderer.scene;
+    const g = new THREE.Group();
+    const col = p.color ? new THREE.Color(p.color) : 0x6a6157;
+    const mat = () => new THREE.MeshStandardMaterial({ color: col, roughness: 0.9 });
+    const y0 = p.y || 0;
+    const box = (w, h, d, x, y, z, color) => {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), color !== undefined ? new THREE.MeshStandardMaterial({ color, roughness: 0.9 }) : mat());
+      m.position.set(x, y, z);
+      g.add(m);
+      return m;
+    };
+    switch (type) {
+      case 'lamp': {
+        box(0.12, 3.1, 0.12, 0, 1.55, 0, 0x2e3136);
+        const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.17, 8, 8), new THREE.MeshBasicMaterial({ color: 0xffd9a0 }));
+        bulb.position.set(0, 3.1, 0);
+        g.add(bulb);
+        // 街区有几十盏灯：只用自发光灯头做视觉，实时点光源只给室内（性能）。
+        if (this.mapId !== 'asaka_city') {
+          const glow = new THREE.PointLight(0xffc87a, 8, 14, 2);
+          glow.position.set(0, 3.0, 0);
+          g.add(glow);
+        }
+        break;
+      }
+      case 'tree': {
+        box(0.28, 2.2, 0.28, 0, 1.1, 0, 0x4a3a2a);
+        const crown = new THREE.Mesh(new THREE.IcosahedronGeometry(1.7, 0), new THREE.MeshStandardMaterial({ color: 0x4f6247, roughness: 1 }));
+        crown.position.set(0, 3.1, 0);
+        crown.scale.set(1, 0.9, 1);
+        g.add(crown);
+        break;
+      }
+      case 'bush': {
+        const b = new THREE.Mesh(new THREE.IcosahedronGeometry(0.9, 0), new THREE.MeshStandardMaterial({ color: 0x47553f, roughness: 1 }));
+        b.position.y = 0.7;
+        g.add(b);
+        break;
+      }
+      case 'bench': {
+        box(1.8, 0.12, 0.5, 0, 0.48, 0, 0x6b5a44);
+        box(1.8, 0.4, 0.12, 0, 0.7, -0.2, 0x6b5a44);
+        box(0.12, 0.5, 0.5, -0.75, 0.25, 0, 0x3a3733);
+        box(0.12, 0.5, 0.5, 0.75, 0.25, 0, 0x3a3733);
+        break;
+      }
+      case 'stall': {
+        box(2.4, 1.0, 1.2, 0, 0.5, 0, 0x6b5a44);
+        for (const sx of [-1, 1]) for (const sz of [-0.5, 0.5]) box(0.08, 2.2, 0.08, sx * 1.1, 1.1, sz, 0x4a3a2a);
+        break;
+      }
+      case 'awning': {
+        const a = box(2.8, 0.08, 1.6, 0, 2.1, 0, col);
+        a.rotation.x = 0.18;
+        break;
+      }
+      case 'signboard': {
+        const tex = this._textTexture(p.text || '', { w: 512, h: 128, bg: 'rgba(10,12,16,.9)', color: p.color || '#d8b26a', size: 52 });
+        const plane = new THREE.Mesh(new THREE.PlaneGeometry(4.2, 1.05), new THREE.MeshBasicMaterial({ map: tex, transparent: true }));
+        plane.position.set(0, p.y || 2.6, 0);
+        g.add(plane);
+        box(0.12, 2.2, 0.12, -1.8, 1.1, 0, 0x3a3733);
+        box(0.12, 2.2, 0.12, 1.8, 1.1, 0, 0x3a3733);
+        break;
+      }
+      case 'rubble': {
+        for (let i = 0; i < 4; i++) {
+          const s = 0.3 + Math.random() * 0.7;
+          box(s, s * 0.6, s, (Math.random() - 0.5) * 1.2, s * 0.3, (Math.random() - 0.5) * 1.2, 0x55504a);
+        }
+        break;
+      }
+      case 'crate': {
+        box(1.3, 0.9, 1.1, 0, 0.45, 0, 0x7a5f3f);
+        box(1.34, 0.08, 1.14, 0, 0.9, 0, 0x5a452f);
+        break;
+      }
+      case 'lantern': {
+        box(0.18, 2.4, 0.18, 0, 1.2, 0, 0x4a4038);
+        const b = box(0.42, 0.5, 0.42, 0, 2.55, 0, 0xffca7a);
+        const l = new THREE.PointLight(0xffb56a, 6, 10, 2);
+        l.position.set(0, 2.6, 0);
+        g.add(l);
+        break;
+      }
+      case 'statue': {
+        box(2.2, 1.0, 2.2, 0, 0.5, 0, 0x5f544a);
+        const body = new THREE.Mesh(new THREE.ConeGeometry(0.8, 1.7, 8), new THREE.MeshStandardMaterial({ color: 0x7a6a58, roughness: 0.95 }));
+        body.position.y = 1.85;
+        g.add(body);
+        const head = new THREE.Mesh(new THREE.SphereGeometry(0.3, 10, 8), new THREE.MeshStandardMaterial({ color: 0x7a6a58, roughness: 0.95 }));
+        head.position.y = 2.95;
+        g.add(head);
+        break;
+      }
+      // ---- 室内家具 ----
+      case 'chest': {
+        box(2.2, 1.1, 1.5, 0, 0.55, 0, 0x6a4a2a);
+        box(2.26, 0.16, 1.56, 0, 1.16, 0, 0x8a6438);
+        box(0.24, 0.3, 0.1, 0, 0.95, 0.79, 0xc9a45c);
+        break;
+      }
+      case 'desk': {
+        box(3.0, 0.12, 1.1, 0, 0.78, 0, 0x5a4632);
+        for (const sx of [-1.3, 1.3]) for (const sz of [-0.4, 0.4]) box(0.1, 0.76, 0.1, sx, 0.38, sz, 0x3a2f24);
+        break;
+      }
+      case 'pc': {
+        box(0.8, 0.5, 0.12, 0, 0.88, 0, 0x1a1d22);
+        const scr = new THREE.Mesh(new THREE.PlaneGeometry(0.68, 0.38), new THREE.MeshBasicMaterial({ color: 0x6fd8ff }));
+        scr.position.set(0, 0.9, 0.07);
+        g.add(scr);
+        box(0.12, 0.22, 0.1, 0, 0.78, 0, 0x2a2d32);
+        break;
+      }
+      case 'board': {
+        box(0.12, 2.0, 2.2, 0, 1.1, 0, 0x2f3a44);
+        box(0.16, 2.1, 2.3, 0, 1.1, 0, 0x5a4a32);
+        const glow = new THREE.Mesh(new THREE.PlaneGeometry(1.9, 1.7), new THREE.MeshBasicMaterial({ color: 0x2c6a86, transparent: true, opacity: 0.55 }));
+        glow.rotation.y = Math.PI / 2;
+        glow.position.set(0.09, 1.1, 0);
+        g.add(glow);
+        break;
+      }
+      case 'bed': {
+        box(2.2, 0.4, 4.0, 0, 0.3, 0, 0x4a3a2a);
+        box(2.1, 0.24, 3.8, 0, 0.56, 0, 0x8f8578);
+        box(1.6, 0.16, 0.9, 0, 0.72, -1.3, 0xc8b9a2);
+        break;
+      }
+      case 'sofa': {
+        box(5.6, 0.5, 1.8, 0, 0.35, 0, 0x4f5a4a);
+        box(5.6, 0.7, 0.4, 0, 0.75, -0.7, 0x44503f);
+        break;
+      }
+      case 'table': {
+        box(3.2, 0.1, 1.5, 0, 0.72, 0, 0x6a563e);
+        box(0.16, 0.7, 0.16, -1.4, 0.35, 0, 0x3a2f24);
+        box(0.16, 0.7, 0.16, 1.4, 0.35, 0, 0x3a2f24);
+        break;
+      }
+      case 'shelf': {
+        box(0.8, 2.3, 2.2, 0, 1.15, 0, 0x4a3f32);
+        for (let i = 0; i < 3; i++) box(0.82, 0.06, 2.0, 0, 0.5 + i * 0.7, 0, 0x6a5a44);
+        break;
+      }
+      case 'kitchen': {
+        box(0.9, 0.85, 4.2, 0, 0.43, 0, 0x555a5f);
+        box(0.86, 0.06, 4.1, 0, 0.89, 0, 0x8d939a);
+        box(0.6, 0.3, 0.6, 0, 1.05, -1.2, 0x2e3238);
+        break;
+      }
+      case 'rug': {
+        const rug = new THREE.Mesh(new THREE.PlaneGeometry(p.w || 10, p.d || 8), new THREE.MeshStandardMaterial({ color: 0x5a3f37, roughness: 1 }));
+        rug.rotation.x = -Math.PI / 2;
+        rug.position.y = 0.03;
+        g.add(rug);
+        break;
+      }
+      case 'painting': {
+        box(3.0, 1.8, 0.08, 0, 0, 0, 0x2a2622);
+        break;
+      }
+      case 'counter': {
+        box(13.6, 1.05, 1.3, 0, 0.55, 0, 0x5a4632);
+        box(14.0, 0.08, 1.5, 0, 1.12, 0, 0x7a5f3f);
+        box(14.0, 0.5, 0.08, 0, 0.4, -0.72, 0x4a3a2a);
+        break;
+      }
+      case 'file': {
+        box(1.8, 1.9, 1.1, 0, 0.95, 0, 0x55606a);
+        for (let i = 0; i < 4; i++) box(1.6, 0.06, 1.14, 0, 0.35 + i * 0.42, 0, 0x8a949e);
+        break;
+      }
+      case 'plant': {
+        box(0.7, 0.5, 0.7, 0, 0.25, 0, 0x5a452f);
+        const b = new THREE.Mesh(new THREE.IcosahedronGeometry(0.55, 0), new THREE.MeshStandardMaterial({ color: 0x4f6247, roughness: 1 }));
+        b.position.y = 0.95;
+        g.add(b);
+        break;
+      }
+      case 'altar': {
+        box(8.6, 1.1, 2.0, 0, 0.55, 0, 0x4a3f36);
+        box(9.0, 0.12, 2.2, 0, 1.16, 0, 0x6a5a48);
+        box(1.2, 0.5, 1.2, 0, 1.3, 0, 0xc9a45c);
+        break;
+      }
+      case 'candle': {
+        box(0.16, 0.7, 0.16, 0, 0.35, 0, 0xd8cdb8);
+        const f = new THREE.Mesh(new THREE.SphereGeometry(0.07, 6, 6), new THREE.MeshBasicMaterial({ color: 0xffd08a }));
+        f.position.y = 0.75;
+        g.add(f);
+        break;
+      }
+      case 'brazier': {
+        box(0.8, 0.5, 0.8, 0, 0.25, 0, 0x3a3733);
+        const fire = new THREE.Mesh(new THREE.ConeGeometry(0.32, 0.8, 6), new THREE.MeshBasicMaterial({ color: 0xff9a4a }));
+        fire.position.y = 0.9;
+        g.add(fire);
+        const l = new THREE.PointLight(0xff8a3a, 9, 12, 2);
+        l.position.y = 1.0;
+        g.add(l);
+        break;
+      }
+      case 'banner': {
+        box(p.w || 0.06, p.h || 2.6, p.d || 3.4, 0, 0, 0, 0x6a3a2a);
+        break;
+      }
+      default: {
+        box(p.w || 1, p.h || 1, p.d || 1, 0, (p.h || 1) / 2, 0);
+      }
+    }
+    if (type === 'signboard') g.position.set(p.x, 0, p.z);
+    else g.position.set(p.x, y0, p.z);
+    if (p.rot) g.rotation.y = p.rot;
+    return g;
+  }
+
+  // ===================== 文本贴图 =====================
+  _textTexture(text, opts = {}) {
+    const w = opts.w || 512, h = opts.h || 128;
+    const c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    const ctx = c.getContext('2d');
+    if (opts.bg) { ctx.fillStyle = opts.bg; ctx.fillRect(0, 0, w, h); }
+    ctx.fillStyle = opts.color || '#d8b26a';
+    ctx.font = '700 ' + (opts.size || 52) + 'px ' + FONT;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(String(text || ''), w / 2, h / 2 + 2);
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    return tex;
+  }
+
+  _textSprite(text, opts = {}) {
+    const tex = this._textTexture(text, { w: 256, h: 64, bg: opts.bg || 'rgba(8,10,14,.72)', color: opts.color || '#ffe0a0', size: opts.size || 38 });
+    const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false });
+    const sp = new THREE.Sprite(mat);
+    return sp;
+  }
+
+  // ===================== 每帧 =====================
+  update(dt) {
+    const w = this.world;
+    const p = w && w.player;
+    if (!w || !p || !p.body) return;
+    this._t += dt;
+    const px = p.body.position.x, pz = p.body.position.z;
+    // 选项/对话打开时让世界停住：这是界面，不是“边跑边点”的 HUD。
+    if (this._pausedForChoice) return;
+    // 平民：靠近就跑，跑远继续游荡；没有武器、也不参与战斗。
+    for (const c of this.civilians) {
+      const d = Math.hypot(px - c.x, pz - c.z);
+      if (d < 8.5) { c.state = 'flee'; c.timer = 4.5; c.heading = Math.atan2(c.x - px, c.z - pz); }
+      else if (c.timer > 0 && c.state === 'flee') { c.timer -= dt; if (c.timer <= 0) c.state = 'idle'; }
+      if (c.state === 'flee') {
+        c.speed = 4.2;
+        const nx = c.x + Math.sin(c.heading) * c.speed * dt;
+        const nz = c.z + Math.cos(c.heading) * c.speed * dt;
+        if (this._walkable(nx, nz)) { c.x = nx; c.z = nz; }
+        else c.heading += 1.4;
+        c.legs += dt * 15;
+      } else {
+        c.timer -= dt;
+        if (c.timer <= 0) {
+          c.timer = 2 + Math.random() * 4;
+          c.state = Math.random() < 0.55 ? 'walk' : 'idle';
+          c.heading = Math.random() * Math.PI * 2;
+          c.speed = 0.9 + Math.random() * 0.5;
+        }
+        if (c.state === 'walk') {
+          const nx = c.x + Math.sin(c.heading) * c.speed * dt;
+          const nz = c.z + Math.cos(c.heading) * c.speed * dt;
+          if (this._walkable(nx, nz)) { c.x = nx; c.z = nz; }
+          else c.heading += 1.2;
+          c.legs += dt * 6;
+        }
+      }
+      c.group.position.set(c.x, 0, c.z);
+      c.group.rotation.y = c.heading;
+      c.body.position.y = 1.0 + Math.sin(c.legs) * 0.03;
+      c.head.position.y = 1.62 + Math.sin(c.legs) * 0.03;
+    }
+    // NPC：看向玩家，轻微呼吸；同伴会跟在身后（被墙挡住时不硬挤）。
+    for (const n of this.npcs) {
+      const d = Math.hypot(px - n.x, pz - n.z);
+      if (n.follow) {
+        if (d > 3.6) {
+          const sp = Math.min(4.6, (d - 2.2) * 1.6);
+          const nx = n.x + (px - n.x) / Math.max(0.01, d) * sp * dt;
+          const nz = n.z + (pz - n.z) / Math.max(0.01, d) * sp * dt;
+          if (this._walkable(nx, nz)) { n.x = nx; n.z = nz; }
+        }
+        n.group.position.set(n.x, 0, n.z);
+      }
+      if (d < 7) {
+        const ang = Math.atan2(px - n.x, pz - n.z);
+        n.group.rotation.y += (ang - n.group.rotation.y) * Math.min(1, dt * 4);
+      }
+      n.body.position.y = 1.02 + Math.sin(this._t * 1.4 + n.x) * 0.012;
+    }
+    // 接头自动触发：走进市场口范围就通知 GameApp（是否播章节由它判断）。
+    if (this.mapId === 'asaka_city') {
+      const md = Math.hypot(px - ASAKA_SITES.meet.x, pz - ASAKA_SITES.meet.z);
+      if (md < (ASAKA_SITES.meet.r || 12)) {
+        if (!this._meetBeat) { this._meetBeat = true; this.onProximityBeat('meet'); }
+      } else if (md > (ASAKA_SITES.meet.r || 12) + 8) {
+        this._meetBeat = false;
+      }
+    }
+    // 交互提示：每 0.12s 算一次最近站点，避免每帧重建 DOM
+    this._promptT = (this._promptT || 0) - dt;
+    if (this._promptT <= 0) {
+      this._promptT = 0.12;
+      this._updateNearest(px, pz);
+    }
+    // 剧情 NPC 也是交互对象（抚摸/交谈）：动态站点
+    this._objT = (this._objT || 0) - dt;
+    if (this._objT <= 0) { this._objT = 0.25; this.refreshObjectiveDistance(); }
+    // 信标呼吸
+    if (this._beacon) {
+      const { ring, col } = this._beacon.userData || {};
+      const s = 1 + Math.sin(this._t * 2.4) * 0.08;
+      if (ring) { ring.scale.set(s, s, s); ring.material.opacity = 0.35 + 0.25 * (0.5 + 0.5 * Math.sin(this._t * 3.2)); }
+      if (col) col.material.opacity = 0.08 + 0.05 * (0.5 + 0.5 * Math.sin(this._t * 2.2));
+    }
+  }
+
+  _walkable(x, z) {
+    const w = this.world;
+    const half = (w.mapSpec.size || 480) / 2 - 2;
+    if (x < -half || x > half || z < -half || z > half) return false;
+    for (const o of w.obstacles) {
+      const hw = (o.body && o.body.halfW) || 0, hd = (o.body && o.body.halfD) || 0;
+      if (hw <= 0 || hd <= 0) continue;
+      const ox = o.body.position ? o.body.position.x : o.mesh.position.x;
+      const oz = o.body.position ? o.body.position.z : o.mesh.position.z;
+      if (Math.abs(x - ox) < hw + 0.4 && Math.abs(z - oz) < hd + 0.4) return false;
+    }
+    return true;
+  }
+
+  _updateNearest(px, pz) {
+    let best = null, bestD = Infinity;
+    for (const s of this.stations) {
+      const d = Math.hypot(px - s.x, pz - s.z);
+      if (d < (s.r || 4) && d < bestD) { best = s; bestD = d; }
+    }
+    // 队友：抚摸提示（好感为负时仍靠近，但不允许）
+    let pet = null;
+    for (const n of this.npcs) {
+      if (!n.pet) continue;
+      const d = Math.hypot(px - n.x, pz - n.z);
+      if (d < 3.2 && d < bestD) {
+        const aff = this.app && this.app.asakaSave ? (this.app.asakaSave.data.affection[n.charId] || 0) : 0;
+        pet = { id: 'pet_' + n.charId, x: n.x, z: n.z, r: 3.2, label: aff < 0 ? n.name + '（不愿靠近）' : '抚摸 ' + n.name, icon: '✋', action: aff < 0 ? null : 'home.pet', charId: n.charId };
+        best = pet; bestD = d;
+      }
+    }
+    this.nearestStation = best;
+    const ch = document.getElementById('crosshair');
+    if (ch) ch.classList.toggle('pet', !!(best && best.action === 'home.pet'));
+    this._showPrompt(best);
+  }
+
+  _showPrompt(s) {
+    if (!this.elPrompt) return;
+    const sig = s ? (s.id + '|' + s.label) : '';
+    if (sig === this._promptSig) return;
+    this._promptSig = sig;
+    if (!s) { this.elPrompt.classList.remove('on'); return; }
+    this.elPrompt.querySelector('.fp-ico').textContent = s.icon || '◈';
+    this.elPrompt.querySelector('.fp-label').textContent = s.label || '互动';
+    this.elPrompt.classList.add('on');
+  }
+
+  // ===================== 交互 =====================
+  // 由 GameWorld._interactNearest 调用；返回 true 表示已消费这次交互。
+  interactStation(st) {
+    const s = st || this.nearestStation;
+    if (!s) return false;
+    if (!s.action) {
+      if (this.world && this.world._hint) this.world._hint(s.label || '现在还不能这样做', 'y');
+      return true;
+    }
+    try {
+      if (this.app && typeof this.app.fieldAction === 'function') this.app.fieldAction(s.action, s);
+    } catch (e) { console.warn('[Field] action failed', s.action, e); }
+    return true;
+  }
+
+  // 剧情 NPC 自动触发：由 Field 检测位置，GameApp 决定是否播放。
+  onProximityBeat(key) {
+    const app = this.app;
+    if (!app || typeof app.onFieldBeat !== 'function') return;
+    try { app.onFieldBeat(key); } catch (e) { console.warn('[Field] beat failed', e); }
+  }
+
+  // 通用对话/选项框；options: [{label, hint, close, run}]
+  showChoice(opts = {}) {
+    if (!this.elChoice) return;
+    this._pausedForChoice = false;
+    if (this.world && this.world.running && !this.world.paused && !this.world._storyPlaying) {
+      try { this.world.pause(); this._pausedForChoice = true; } catch (_) {}
+    }
+    const card = this.elChoice.querySelector('.fc-card');
+    card.querySelector('h3').textContent = opts.title || '';
+    card.querySelector('p').textContent = opts.text || '';
+    card.querySelector('p').style.display = opts.text ? 'block' : 'none';
+    const box = card.querySelector('.fc-opts');
+    box.innerHTML = '';
+    const list = (opts.options || []).slice();
+    if (!opts.hideClose) list.push({ label: opts.closeLabel || '离开', close: true });
+    for (const o of list) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'fc-opt' + (o.close ? ' close' : '');
+      btn.innerHTML = esc(o.label || '') + (o.hint ? '<small>' + esc(o.hint) + '</small>' : '');
+      btn.disabled = !!o.disabled;
+      btn.addEventListener('click', () => {
+        if (o.close) { this.closeChoice(); return; }
+        if (o.disabled) return;
+        this.closeChoice();
+        try { if (typeof o.run === 'function') o.run(); } catch (e) { console.warn('[Field] choice failed', e); }
+      });
+      box.appendChild(btn);
+    }
+    const foot = card.querySelector('.fc-foot');
+    foot.innerHTML = '';
+    this.elChoice.classList.add('on');
+    if (document.pointerLockElement) { try { document.exitPointerLock(); } catch (_) {} }
+  }
+
+  closeChoice() {
+    if (this.elChoice) this.elChoice.classList.remove('on');
+    const w = this.world;
+    if (this._pausedForChoice && w) {
+      this._pausedForChoice = false;
+      try { w.resume(); } catch (_) {}
+    }
+    if (w && w.player && w.player.alive && w.running && !w.paused && !(this.app.story && this.app.story.isPlaying && this.app.story.isPlaying())) {
+      try { if (!this.app.platform || this.app.platform !== 'mobile') w.engine.input.requestPointerLock && w.engine.input.requestPointerLock(); } catch (_) {}
+    }
+  }
+
+  // 给 GameApp 用：根据当前目标刷新距离文字
+  refreshObjectiveDistance() {
+    if (!this._objective || !this.elObjective) return;
+    const p = this.world && this.world.player;
+    if (!p || !p.body) return;
+    const d = Math.round(Math.hypot(p.body.position.x - this._objective.x, p.body.position.z - this._objective.z));
+    const el = this.elObjective.querySelector('.fo-d');
+    if (el) el.textContent = (this._objective.label ? '' : '') + '距离约 ' + d + ' m';
+  }
+}
+
+/* ============================================================
+   2. 对外工具
+   ============================================================ */
+export function isFieldMap(mapId) {
+  return mapId === 'asaka_city' || !!INTERIORS[mapId];
+}
+
+export function fieldSpawn(mapId) {
+  if (INTERIORS[mapId]) return Object.assign({}, INTERIORS[mapId].spawn);
+  return Object.assign({}, ASAKA_SITES.spawn);
+}

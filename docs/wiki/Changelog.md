@@ -5,6 +5,176 @@
 
 ---
 
+## 2026-11-29 · 第十七轮：个人线、音游改为个人献礼、好感分层语音
+
+**原因**
+- 之前的音游挂在第一晚/最后一夜，好感门槛只有 4~7，等于“听个音乐就能玩”，不符合“个人献礼、高好感、双方同意”的定位。
+- 没有个人线；凯特/玲娜的爱情只在共通线里零散出现，无法承载“暧昧→恋爱→献礼”的完整弧光。
+- 缺少与抚摸不同的“好感分层语音”；角色开口只存在于剧情和抚摸两处。
+
+**新行为**
+- 音游从共通线**彻底移除**：第一晚只到“并肩坐着”，沙城之前只到“亲额头/环抱”，不再触发音游。
+- 新增个人线 `asaka.kate_route` / `asaka.lingna_route`：好感 ≥12 时从据点战术板进入；线内是多段选择（陪伴→握手→亲吻/拥抱→告白→请求→同意），最后以音游“个人献礼”收束。献礼门槛 `affectionMin ≥ 20`，且必须“先请求、再同意（timeLimit，超时停下）”。
+- 个人线结局写 `*_route_done` flag 与 `compatibility`；计划树新增 `kate_line` / `lingna_line` 节点。
+- 早期好感通胀下调：接头三个提问的最大加分从 +2 降到 +1，让开局好感基底更低、上升更慢。
+- 据点新增 `AFF_GREET` 好感分层语音：打开角色面板/靠近时按好感档位说一句话（区别于 `_petText` 抚摸反应），由 `HomeScreen._speak()` 走浏览器朗读兜底。
+
+**影响文件**
+`src/story/asaka.prologue.js`、`src/story/asaka-plan.js`、`src/home.js`、`src/game.js`、`docs/wiki/Story-And-Missions.md`、`docs/wiki/Changelog.md`。
+
+**验证**
+- 全项目章节现在 14 章、323 节点，`next/timeoutNext/nextNode` 无断链；音游只剩个人线里的两处 `rhythm`（凯特/玲娜各一处），且都带 `affectionMin ≥ 20`。
+- 第一晚/沙城之前的 `rhythm` 字段已全部删除；改为纯台词/亲吻/拥抱。
+- 好感分层语音在角色面板 `bond` 与 `base` 两栏显示并朗读；抚摸按钮仍用 `_petText`，两者不串。
+
+**兼容性**
+- 已有存档无需迁移；个人线不影响主线攻占，可在进沙城前反复从战术板进入。已看过的个人线不会重播。
+
+---
+
+## 2026-11-29 · 第十六轮：剧情扩容到沙城之前、音游双门槛、用户可见文案去机制化
+
+**原因**
+- 序章之后没有可继续的剧情：第一次出击、银行、布雯、黑奈契与沙城之前都只有计划树节点，没有章节、任务或触发点。
+- 音游挂在一句“接上电源/听电台”上，好感不到也会开，和“有兴致才发生”的设定不符；界面还直接写“NSFW 替代演出”，属于不该给玩家看的开发说明。
+- 据点终端、标题大厅、背包与任务栏里大量文案在解释功能原理（“主模式与 Straight 分开”“这个存档锁定设置”“仓库容量预留”等），破坏角色口吻与世界沉浸。
+
+**新行为**
+- 序章四章扩写并加入好感差分：接头多一个试探问题，买房多一个“契上写谁的名字”的收束，第一晚的音游只在“好感≥4 且主动留下”时出现。
+- 新增八章：`asaka.first_deployment`、`asaka.after_first`、`asaka.factory_brief`、`asaka.factory_after`、`asaka.bank`、`asaka.buwen`、`asaka.krona`、`asaka.before_sandcity`。任务链为 `first_deployment → factory_job → bank_job → buwen_job → krona_job → before_sandcity`。
+- 新触发：据点大门（简报/工厂简报/按计划出击）、首次出战成功回据点（回来的人）、NF-17C raid 成功回据点（画册）、城东银行站点、城东废车场站点、城南检查线告示、据点终端（沙城之前）。
+- 工厂 raid：`startAsakaRaid('factory')` 进入正式地图 `factory`，Boss 为 `boss_nipsel_leader`；`raidLimit/enemyCount` 只对主模式这一局生效，不改 Straight 地图定义；只撤离、没打掉 Boss 会被判为行动失败，任务保留可重打。
+- 新增坐标 `bankDoor/buwenYard/kronaRoad`、街道地标“大陆银行/废车场”与交互站点；任务点走 `sites.js`，不手写坐标。
+- 音游界面去掉“尺度说明/NSFW 替代演出”字样，改为呼吸/节拍氛围文案；结算标题改为“余韵/停在这里”，按钮改为“记住这一拍”。
+- 据点终端改为房契/规矩/手头的事；标题大厅、新档设置、关于页、背包与任务栏文案改成世界口吻；`story.js` 的“无法存档”改为“此刻不能离开”。
+
+**影响文件**
+`src/story/asaka.prologue.js`、`src/story/asaka-plan.js`、`src/story/rhythm.js`、`src/content.js`、`src/locale/zh-CN.js`、`src/asaka/sites.js`、`src/asaka/field.js`、`src/game.js`、`src/home.js`、`src/title.js`、`src/story.js`、`src/plantree.js`、`src/bagUI.js`、`src/missions.js`、`maps/asaka_city.json`、`docs/wiki/Story-And-Missions.md`、`docs/wiki/Home.md`、`docs/wiki/Changelog.md`。
+
+**验证**
+- 新档：独白→接头→买房→第一晚→大门简报→出战→回据点“回来的人”→大门工厂简报→NF-17C raid→回据点“画册”→银行→废车场→检查线→终端“沙城之前”，每章都有有效 `next`，没有断链。
+- 好感不足时第一晚的“留下来”选项锁定；好感≥4 时选择后才进入音游，直接听电台/接电源不会触发。
+- 银行/废车场/检查线站点在对应 flag 前只给一句世界内提示，不误触发章节。
+- 工厂 raid 只刷 `raidLimit` 个布置点；Boss 未死时撤离会显示“目标未确认死亡”，不推进剧情。
+- 所有 `nextNode` 均落在 `AsakaSave.KEY_NODES`；`before_sandcity` 结束写入关键节点。
+
+**兼容性**
+- 旧存档不需要迁移；已看过的章节不会重播。新章节只写 flags 与 missions，不改 `flow.stage`；`continueAsaka` 会按 flags 补挂缺失任务。
+- 本轮包含 NF-17C 工厂可玩 raid；`before_sandcity` 是当前终点，沙城夜营与结局留到下一轮。
+
+---
+
+## 2026-11-29 · 第十七轮·补记：区域控制、战利品入仓与归属、永久阵亡、Q 版角色面板、Prazing 实战
+
+**原因**
+- 大世界按组块拼装时，随机容器/Assee 可能落在住所或安全区旁边；早期不该出现这种“突然降临”的情节。
+- 敌人没有领地概念：玩家在安全区开一枪，敌方可能跨半张图追过来。
+- 缴获物只留在背包，没有回据点自动入仓；仓库物品没有“谁的东西”标记。
+- 队友战死只是从本局消失，下一次仍会从名册里复活。
+- 角色面板是一整墙数据，没有 Q 版立绘与分栏；好感只有等级词、默契只有定性词。
+- Prazing 技巧大部分没有实际战斗效果。
+
+**新行为**
+- `src/asaka/sites.js` 新增 `deployRegions`：住所/南门/神庙/东高架为控制区或安全区，城北工业区与旧检查站为 Nipsel 敌对领区。
+- `GameWorld.isInSafeZone/isHostileZone/regionAt`；敌方 AI 在 `_aiMoveTo` 不能踏进安全区，`_findTarget` 增加 38m 追击绳（patrolRadius+38），不会跨图追杀；安全区不挡子弹，只挡追击。
+- 容器与 Assee 在主模式只生成在 `hostile` 区域，且离玩家插入点 85m 以上；没有合适点位就不生成，不回落到安全区。早期序章没有战区容器。
+- 缴获物标记 `looted`，回住所自动进 `stash`（安全箱除外）；物品 `belongsTo` 记录归属（队长/凯特/玲娜/…），BagUI 显示归属徽标与详情。
+- 队友/玩家的“东西”分开：AI 出战前从仓库取枪时把枪登记在自己名下，不再销毁；玩家拿走队友名下的枪会走同一件物品，避免复制；队友阵亡后其名下物品转回队长。
+- 队友战死永久退队：`_removeDeadAlliesFromRoster` 从 `partyRoster/partyGear/party` 移除并写 `ally_dead_<id>` flag；退出战局也执行，不能靠退出重进复活。
+- 出发前急救改为仿真化：只处理濒死/致死状态，拉回 20% 部位/25% 血容量并保留疼痛；回住所只做同样标准的稳定，想恢复要去床边休息。
+- 音游界面恢复并强化尺度说明：「本段为音游代替演出，代替原 NSFW 内容；不含露骨描写或画面」；结算框同步标注。
+- 角色面板改为二游式：左侧 Q 版立绘（`assets/chibi/*.svg`，缺失时首字占位），右侧基础/身体/技能/Prazing/默契分栏；默契显示具体数值 + 定性词，好感显示定性描述。
+- Prazing 实战：`content.prazing[*].combat` 单一数据源；猫步移速、听羽感知、尾守爆炸/近战减伤、空间呼吸负面状态概率抵抗、血回声每 5s 标记 42m 内受伤敌人。
+
+**影响文件**
+`src/game.js`、`src/home.js`、`src/bagUI.js`、`src/content.js`、`src/story/rhythm.js`、`src/asaka/sites.js`、`src/asaka/deploy.js`、`assets/chibi/kate.svg`、`assets/chibi/lingna.svg`、`assets/chibi/buwen.svg`、`docs/wiki/Changelog.md`、`docs/wiki/Home.md`、`docs/wiki/Story-And-Missions.md`、`docs/wiki/Code-Reference.md`。
+
+**验证**
+- 部署后打开大地图：能看到蓝色控制区、金色中立区、红色敌方领区；容器/Assee 只在红色区域。
+- 在安全区边缘对敌方开枪：敌人会还击，但不会越过安全区边界；离开安全区进入敌方领区才会被追击。
+- 打完一局回住所：背包里的缴获物自动进大箱子，仓库格子右上角显示“队长/凯特/…”徽标。
+- 队友阵亡后回住所/队伍面板：名字消失，下一局不再出现；角色面板显示 Q 版立绘与分栏，默契是数字。
+- 神庙给玲娜供奉到 Prazing 后出战：观察移速/感知/尾守减伤/血回声标记是否有实际表现。
+
+**兼容性**
+- 旧物品没有 `belongsTo/looted`，不会自动入仓，也不会显示归属；新缴获从下一局开始生效。
+- 旧 `party` 快照按翻译名存的键会在回住所时迁移为 `ally:<id>`。
+- 旧存档阵亡名单没有记录；本版本起阵亡永久生效。
+
+---
+## 2026-11-29 · 第十五轮：存档频率、仓库闪退、出战队友开场倒地、好感/默契与 NSFW 标注
+
+**原因**
+- 自动存档仍然太密：新档写两次、每个章节开始和结束各写一次，序章里图标反复亮。
+- 在住所里点仓库/打开背包会退回主菜单；`HomeScreen.close()` 里残留了“世界未运行就回大厅”的判断，据点暂停时会被误判。
+- 出战开场队友直接倒地/濒死：上一局的部位、失血与负面状态被 `applyParty` 原样灌回本局。
+- 角色面板只显示默契的定性词，看不到具体数值；好感也只有等级词。
+- 音游没有说明它是 NSFW 的替代演出。
+
+**新行为**
+- 自动存档只保留：新档 `prologue_start`、接头完成 `squad_formed`、买房完成 / 第一晚结束 `base_purchased`；章节开始不再写盘，独白结束不再重复写。
+- 剧情演出期间 `AsakaSave.suspend=true`：节点 effects 只改内存，章节结束或退出时才落地；`saveLatest` 用 `force:true` 保证中途退出也不丢档。
+- `saveLatest` 支持 `notify:false`：切后台/锁屏静默写；关闭页面、主菜单退出、行动结束才亮退出存档图标。
+- 关闭据点面板不再调用 `_quitToMenu()`；仓库打开增加运行世界检查与异常兜底。
+- 出战开场 `_stabilizeDeploymentParty()`：清负面状态、部位/血容量拉回可行动下限；在 `world.start()` 后与 `applyParty` 后各执行一次，杜绝读档带回来的濒死状态。
+- 回到住所时 `_recoverPartyAtHome()`：把队伍存档里的濒死/持续负面状态恢复为据点可生活水平，角色面板不再一直显示危重；玩家自己的伤仍需主动休息。
+- 队友实体补上 `charId`，队伍持续状态/角色面板/装备建议使用同一套 `ally:<id>` 键，不再退回翻译名。
+- Esc 优先级：背包、据点面板、任务页、设置各自关闭，不再直接弹暂停菜单/主菜单观感；出战规划板自己的 Esc 不会被重复处理。
+- 角色面板新增：好感定性描述（AFF_DESC），默契显示“具体数值 + 定性词”。
+- 音游界面标注「尺度说明：本段为音游代替演出，代替原 NSFW 内容；不含露骨描写」，结算副标题同步标注；个人线高好感节点接入该音游；第一晚只到并肩坐着，不强制进入音游。
+
+**影响文件**
+`src/game.js`、`src/home.js`、`src/asakaSave.js`、`src/story/rhythm.js`、`src/story/asaka.prologue.js`、`docs/wiki/Changelog.md`、`docs/wiki/Story-And-Missions.md`。
+
+**验证**
+- 序章全程只在接头完成、买房完成、第一晚结束时亮“已自动保存”；切后台不再闪图标，退出到主菜单亮“退出前状态”。
+- 住所里点大箱子能稳定打开仓库，关闭后仍在住所；不会回主菜单。
+- 读一个队友濒死的旧档再出战：开场提示“出发前急救”，队友能正常移动/射击，不会一进场就倒地。
+- 角色面板能看到默契数字与好感描述；音游界面能看到 NSFW 替代说明。
+- 打开仓库后按 Esc 只会关背包；关闭据点面板不会回到主菜单；回到住所后队伍面板不再显示“危重/濒死”。
+
+**兼容性**
+- 已有存档无需迁移；只是减少自动存档写入点。
+- 旧 `latest` 快照仍可读；`notify` 只是写入参数，不进入存档结构。
+
+---
+## 2026-11-28 · 第十四轮：主世界 3D 化（街区/住所/土地管理部/神庙）、真实序章流程、出战大地图、设置锁定
+
+**原因**
+- 第十三轮的“据点”是一整屏 DOM HUD：住所、神庙、土地管理部都只是面板，不是玩家能走进去的地方。
+- 新档序章在 160m 的 void 空图里自动弹字，没有城市、平民、路线和 3D 建筑；买完房点“继续游戏”会直接进 asaka_city 的 320m 方块图并刷敌人，被当成一场莫名其妙的战局。
+- 出战只有楔形/分翼/一线三个按钮，不能按地形自由摆点位；神庙收信用点而不是 Assee。
+- 游戏性设置在新档后仍可在大厅修改；4 个预设没有“自定义”入口；存档图标每次写字段都亮。
+
+**新行为**
+- `maps/asaka_city.json` 重建为 480×480 城北街区：7 条道路、190 个碰撞体（114 栋建筑）、134 个街景道具、22 个平民锚点、10 个北区敌人点位、2 个撤离点；带 `city.roads/landmarks/props/civilians/districts` 数据。
+- 新现场层 `src/asaka/field.js`：城市路面/路缘/广场/路灯/摊位/树/长椅/招牌/3D 建筑招牌；平民只会逃跑；凯特、玲娜、办事员、祭司为实体 NPC 与浮动名牌；室内（住所/土地管理部/神庙）有墙体、天花板、暖光、家具、交互站点。碰撞与网格同源于 `getFieldLayout()`，家具/墙用 `noMesh/noPoi` 交给现场层画。
+- 新流程 `GameApp.enterAsakaLocation`：街区/室内一律 `peaceful`（无敌人、无撤离点、不刷 Straight 任务）；`startAsakaDeployment(plan)` 才进入有敌人的城北战区。
+- 序章拆为 `asaka.monologue / asaka.meet / asaka.purchase / asaka.firstnight` 四章；买房谈价（付清/首付欠款/私下塞钱）与三人房契；章节播完由 `onStoryEnd` 唯一推进 `flow.stage`，`continueAsaka` 按阶段回到街区/住所，绝不直接开战。
+- 3D 交互：Tab / 「互动」按钮统一走 `GameWorld._scanNearby → FieldSystem.interactStation`；住所大门打开“去街区 / 出战准备 / 留下”选择；大门/大箱子/终端/战术板/床/供坛/队友抚摸都是实体站点。
+- 出战大地图 `src/asaka/deploy.js`：Canvas 战术图、插入区、目标点、敌情、自由拖拽队员、角色（突击/狙击/支援/侦察/盾卫）与战术（跟随/牵制/绕后/守点/自由猎杀）、阵型一键模板 + 仍可自由拖动、建筑内落点校验；确认后写 `_deploymentPlan`，队友按绝对坐标进场。
+- 队友配装：出战前 `_autoEquipAlliesFromStash()` 只从仓库挑更好的枪（优先自己的/无主武器），失去仓库物品；角色/战术写入本局 AI 距离、侵略性、感知与守护点。
+- 神庙改收 **Assee**（普通 20 / 全图广播 60），`AsakaSave.data.assee` 入档；祷词/概率/默契仍走 content 的 `prazing/temple` 表。
+- 新档设置：4 模板 + 「自定义模板」按钮（打开同一套设置面板自行勾选）；`lockedGameplay` 快照写入存档，之后在大厅/战局/设置页任何入口都被 `_enforceGameplayLock` 回滚，体验性设置不受影响。
+- 存档图标只在 `saveKeyframe`（自动存档）与 `saveLatest`（退出前状态）触发；普通字段写入静默。
+- 旧 DOM 据点面板保留为“面板”（队伍/仓库/终端/休息/供奉），由 3D 站点打开，不再承担据点主界面；出战 DOM 面板删除。
+
+**影响文件**
+`src/game.js`、`src/home.js`、`src/title.js`、`src/content.js`、`src/missions.js`、`src/asakaSave.js`、`src/story/asaka.prologue.js`、`src/asaka/field.js`（新）、`src/asaka/deploy.js`（新）、`src/asaka/sites.js`（新）、`maps/asaka_city.json`、`docs/wiki/Changelog.md`、`docs/wiki/Home.md`、`docs/wiki/Story-And-Missions.md`、`docs/wiki/Code-Reference.md`。
+
+**验证**
+- 新档：设置页出现 4 模板 + 自定义；开始后从城南旧公路出生，播完独白任务栏变为“接头”，跟金色光柱走到市场口自动触发与凯特/玲娜的长对话。
+- 入队后两人作为跟随 NPC 走在身边；到土地管理部（东城区掉漆三层楼）门口按互动进入登记大厅，柜台谈价买房；出大厅后跟指引走到城北住所，进门播第一晚。
+- 在住所里：大箱子打开仓库网格、终端显示 CP/Assee、战术板打开角色面板、靠床休息、走到大门选择“去街区/出战准备”。
+- 出战准备打开大地图，可拖动凯特/玲娜并选角色/战术，确认后从选定插入区进入城北战区；敌人只在北区，插入区 170m 外。
+- 设置页游戏性项灰掉并显示“已在本存档开局时锁定”；改预设会提示并回滚。退出/自动存档才亮右上角图标。
+
+**兼容性**
+- 旧存档：`AsakaSave._read` 补 `flow/assee/lockedGameplay/partyGear`；首次读档按“已独白/已入队/已有住所”推断阶段，并在第一次读档时定格当前游戏性设置。
+- 旧 `asaka.opening/prologue` 章节 id 仍指向独白；旧 `asaka_void` 地图保留但新流程不再使用。
+- 旧地图 JSON 没有 `city` 段时，Field 只画地面/交互点，不会报错；出战时 `asaka_city` 仍使用同一份地图 JSON。
+
+---
 ## 2026-11-28 · 第十三轮：无人机/移动/Moments 手感；剧情机制层、结算音游、任务与新序章
 
 **原因**
