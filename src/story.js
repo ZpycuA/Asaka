@@ -412,7 +412,8 @@ export class StoryPlayer {
     if (document.pointerLockElement) { try { document.exitPointerLock(); } catch (_) {} }
     if (this.elTitle) this.elTitle.textContent = this._pick(chapter.title);
     const _noSave = this.root.querySelector('.story-no-save');
-    if (_noSave) _noSave.textContent = '此刻不能离开 · ← → 转头';
+    if (_noSave) _noSave.textContent = (this.app && this.app._storyPreview && this.app._storyPreview.active)
+      ? '剧情回廊 · 预览不写入存档' : '此刻不能离开 · ← → 转头';
     if (this.elKnot) this.elKnot.classList.remove('auto');
     this._showNode(this.nodeId);
     this._startCastTimer();

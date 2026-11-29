@@ -23,7 +23,7 @@
 | `src/story/rhythm.js` | 结算音游 | 四轨音游、氛围/默契、角色节奏偏好、结算框 | 不直接写存档 |
 | `src/home.js` | 据点 UI | 大厅/仓库入口/队伍角色面板/抚摸台词 `petLine`/装备建议/神庙/出战站位 | 只写 AsakaSave，不直接改世界战斗数据；抚摸本身由现场 `field.js` 播 |
 | `src/missions.js` | 任务 | 当前主线、阶段、任务页、小地图点位；任务点支持 `site` 坐标引用 | 只通过 AsakaSave 写任务状态 |
-| `src/asaka/field.js` | 现场 | 一张 `asaka_city` 里直接搭出街区、内嵌房间（`CITY_ROOMS`）、实体门洞/家具碰撞、平民与房间 NPC；`getFieldLayout()` 仍服务旧室内布局 | 不再 startMatch 小地图；不播剧情、不写任务进度；房间进门只切 `currentRoom` |
+| `src/asaka/field.js` | 现场 | 一张 `asaka_city` 里直接搭出街区、内嵌房间（`CITY_ROOMS`）、实体门洞/家具碰撞、平民与房间 NPC；`getFieldLayout()` 仍服务旧室内布局；`openMap/guideTo` 提供街区地图与引路 | 不再 startMatch 小地图；不播剧情、不写任务进度；房间进门只切 `currentRoom` |
 | `src/asaka/deploy.js` | 出战规划 | 全屏大地图、插入区、自由拖拽队员、角色/战术、阵型模板与落点校验；`plan → GameApp.startAsakaDeployment` | 不读写存档、不直接开战 |
 | `src/asaka/sites.js` | 坐标表 | 城北所有剧情门/出生点/插入区/目标/区域控制的唯一坐标真相源 | 不写逻辑，不依赖 Three.js |
 | `assets/chibi/*.svg` | 角色占位 | 凯特/玲娜/不闻的 Q 版占位立绘；缺失时角色面板用首字占位 | 不是最终美术，替换时保持同名路径 |
@@ -706,6 +706,11 @@ _aiMoveTo(enemy, tx, tz, speed, dt)
 - 背叛：`_triggerBetrayal()` 写入 `data.betrayal`；结算/退出/读档时 `_applyBetrayalOutcome()` 让幸存者永久离队，不随读档复活。
 - 队友现场行为：`AISystem._updateFieldCompanion()` 负责和平现场的列队跟随/让路/门口不堵人/抚摸反应；`FieldSystem.petCompanion()` 只播头顶气泡和轻跳，不再打开队伍面板。
 - 据点入口：主大厅不再有「据点」菜单项；`CITY_ROOMS` 把住所/土地管理部/银行/神庙直接搭进 `asaka_city`，门口是实体门洞；`FieldSystem.roomAt()`/`onFieldRoomEnter()` 负责进门触发，`syncCityDoor()` 管住所门锁。
+- **门洞净空（2026-11-29 第二十三轮）**：`FieldSystem._clearRoomFootprint()` / `_clearDoorApproach()` / `_clearWorldObstacles()` 在 `_buildCityRoom()` 前拆掉地图 JSON 压住房体/门前 8m 的旧碰撞盒（`yMax<=1.2` 的台阶保留）；`_buildDoorFrame()` 画门柱/门楣/门牌/暖灯。街区站点 `city_office/city_home/city_bank/city_temple` 是真正的“进入”入口，`GameApp.fieldAction()` 会把玩家放进屋内并触发对应章节。
+- **现场分段构建**：`FieldSystem._attachCity()` 按地面/道路/招牌/道具/平民/站点/NPC/房间/人群分段 try/catch，单个装饰失败不再中断演员与房间；`_fallbackCity()` 在 `layout.city` 缺失时提供内置街区。`GameApp.startMatch('field')` 失败后会二次 attach，并打印 `[Field] 现场已建立` 计数。
+- **演员兜底**：`FieldSystem.ensureStoryActor(charId,name,x,z)` 的取人顺序是“真实队友 → `this.npcs` 中同 charId → 现场生成”；`_ensureStoryNpcs()` 在 attach 末尾补接头/布雯/黑奈契。`GameApp._stageStoryCast()` 对买房/银行/雪乃/接头/布雯/黑奈契/个人线调用它，禁止直接假设 `field.npcs` 里一定有演员。
+- **任务导航**：`GameApp.refreshFieldObjective()` 优先读 `MissionSystem.current()` + `_waypointFor(def)`，没有 waypoint 才走旧 flag 分支；`FieldSystem.setObjective()` 同时维护 3D 光柱/小地图金点/方向箭头/距离，`openMap()`/`guideTo()` 提供整张街区地图与“落到门外”的引路。禁止在任务表与光柱各写一套坐标。
+- **剧情回廊**：`GameApp.previewStory(chapterId)` 临时把 `AsakaSave.key` 切到 `LaiAsaka_AsakaSave_preview`，用 `_previewSaveData()` 补齐该章队伍/好感/flags，`_previewScene()` 决定落点；章节结算关闭后 `_endStoryPreview()` 恢复原 key/data/库存并删除 preview 槽。禁止在预览流程里调用 `restoreLatest()` 或写主档。
 - 剧情摆位：`GameApp._stageStoryCast()` 把说话 NPC 放正面、队友放正面左右；`StoryPlayer` 支持鼠标/手指拖动转头（轻点推进）、方向键/◀ ▶，不推进台词。
 - 语音：`StoryPlayer._spokenText()` 只保留括号外台词；抚摸 `FieldSystem._speakCompanionLine()` 直接 TTS，不冒气泡，且只在 `currentRoom==='asaka_home'` 可用。
 - AI 可读性：`HUDSystem._renderAIStatus()` 只在 Straight 的敌人头顶显示状态；`AISystem._updateCivilian()` 让平民/办事员不参战但可被杀；`_combat()` 对“友军挡枪线/长时间不开火”有侧移、切近战、强制点射的破僵直逻辑。

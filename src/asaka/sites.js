@@ -15,20 +15,21 @@ export const ASAKA_SITES = {
   // 与凯特、玲娜接头：旧公路检查线旁的市集口
   meet: { x: -46, z: 126, r: 13, label: '旧公路检查线 · 市集口' },
 
-  // Asaka 土地管理部：东城区一栋掉漆的三层楼，门朝南
-  officeDoor: { x: 54, z: 41, r: 5.5, label: 'Asaka 土地管理部' },
+  // Asaka 土地管理部：东城区一栋掉漆的三层楼，门朝南。
+  // ★ 坐标贴着 CITY_ROOMS 的实际门洞（z=35），不是在建筑外七米的“任务点”。
+  officeDoor: { x: 54, z: 36.5, r: 6, label: 'Asaka 土地管理部' },
   officeSpawn: { x: 0, z: 7.5, angle: 0, label: '土地管理部 · 门厅' },
 
-  // 城北那间偏僻的旧仓库住所，门朝南
-  homeDoor: { x: -72, z: -87, r: 5, label: '住所大门' },
+  // 城北那间偏僻的旧仓库住所，门朝南（实际门洞 z=-93）
+  homeDoor: { x: -72, z: -92, r: 6, label: '住所大门' },
   homeSpawn: { x: 0, z: 14.5, angle: 0, label: '住所 · 大厅' },
 
-  // 神庙：西城区一座矮而宽的旧庙，门朝东
-  templeDoor: { x: -132, z: -20, r: 5, label: 'Asaka 神庙' },
+  // 神庙：西城区一座矮而宽的旧庙，门朝东（实际门洞 x=-137）
+  templeDoor: { x: -135.5, z: -20, r: 6, label: 'Asaka 神庙' },
   templeSpawn: { x: 0, z: 13, angle: 0, label: '神庙 · 前厅' },
 
-  // 大陆银行城北支行：东城区一栋太新的玻璃楼，门朝南
-  bankDoor: { x: 172, z: 33, r: 5, label: '大陆银行 · 城北支行' },
+  // 大陆银行城北支行：东城区一栋太新的玻璃楼，门朝南（实际门洞 z=30.3）
+  bankDoor: { x: 172, z: 31.5, r: 6, label: '大陆银行 · 城北支行' },
   bankSpawn: { x: 0, z: 13, angle: 0, label: '大陆银行 · 大厅' },
 
   // 城东废车场：两条高架之间的旧修车棚，门朝南

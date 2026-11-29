@@ -12,6 +12,7 @@
 
 import { PlanTree } from './plantree.js';
 import { getPlanNode } from './story/asaka-plan.js';
+import { STORY_CHAPTERS } from './story/asaka.prologue.js';
 
 export class TitleScreen {
   constructor(app){
@@ -48,6 +49,7 @@ export class TitleScreen {
       <nav class="title-nav">
         ${item('title-new', '开始游戏', 'NEW GAME', '从城南旧公路，走进这座城')}
         ${item('title-continue', '继续游戏', 'CONTINUE', '回到上次停下的地方')}
+        ${item('title-story', '剧情回廊', 'STORY ARCHIVE', '重看任何一章，不改动当前存档')}
         ${item('title-plan', '计划树', 'PLAN TREE', '看看你走到了哪一根枝上')}
         ${item('title-straight', 'Straight 模式', 'STRAIGHT', '不写故事，只写弹道')}
         ${item('title-about', '关于', 'ABOUT', '')}
@@ -64,6 +66,7 @@ export class TitleScreen {
     this._bound = true;
     this.root.querySelector('#title-new')?.addEventListener('click', () => this._startNew());
     this.root.querySelector('#title-continue')?.addEventListener('click', () => this._continue());
+    this.root.querySelector('#title-story')?.addEventListener('click', () => this._openStoryGallery());
     this.root.querySelector('#title-plan')?.addEventListener('click', () => this.planTree.show());
     this.root.querySelector('#title-straight')?.addEventListener('click', () => this.app.enterStraightLobby());
     this.root.querySelector('#title-about')?.addEventListener('click', () => this.app.openAbout());
@@ -217,6 +220,90 @@ export class TitleScreen {
   _continue(){
     if (!this.app.asakaSave || !this.app.asakaSave.hasSave()) return;
     this.app.continueAsaka();
+  }
+
+  // ★ 剧情回廊：用于“后面剧情还没玩到/想重看”的玩家。
+  //   预览会临时搭一个只读现场，并把存档键切到 preview 槽，结束后恢复；
+  //   主存档、队伍、任务、信用点都不会被改动。真正的进度仍然只能靠正常游玩推进。
+  _openStoryGallery(){
+    const ORDER = [
+      ['asaka.monologue', '序章 · 独白'],
+      ['asaka.meet', '序章 · 接头'],
+      ['asaka.purchase', '序章 · 买房'],
+      ['asaka.firstnight', '序章 · 第一晚'],
+      ['asaka.first_deployment', '第一章 · 第一次出击'],
+      ['asaka.after_first', '第一章 · 回来的人'],
+      ['asaka.factory_brief', '第一章 · 工厂简报'],
+      ['asaka.factory_after', '第一章 · 画册'],
+      ['asaka.bank', '第二章 · 银行'],
+      ['asaka.buwen', '第二章 · 废车场'],
+      ['asaka.krona', '第二章 · 陲延镇'],
+      ['asaka.before_sandcity', '第三章 · 沙城之前'],
+      ['asaka.kate_route', '个人线 · 凯特'],
+      ['asaka.lingna_route', '个人线 · 玲娜'],
+      ['asaka.buwen_route', '个人线 · 布雯'],
+      ['asaka.yukino_route', '个人线 · 雪乃'],
+      ['asaka.krona_route', '个人线 · 黑奈契'],
+    ];
+    const save = this.app.asakaSave;
+    const seen = (save && save.data && save.data.storySeen) || {};
+    const esc = (s) => this._esc(s);
+    let el = document.getElementById('story-gallery');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'story-gallery';
+      el.style.cssText = 'position:fixed;inset:0;z-index:190;display:none;align-items:center;justify-content:center;background:rgba(3,5,9,.9);backdrop-filter:blur(8px);color:#e8eef6;font-family:inherit';
+      document.body.appendChild(el);
+      el.addEventListener('pointerdown', (ev) => { if (ev.target === el) this.closeStoryGallery(); });
+    }
+    const cards = ORDER.map(([id, label]) => {
+      const ch = STORY_CHAPTERS[id];
+      const has = !!ch;
+      const ok = !!seen[id];
+      return `<button type="button" class="sg-card" data-cid="${esc(id)}" ${has ? '' : 'disabled'} style="text-align:left;padding:11px 13px;border-radius:9px;border:1px solid ${ok ? 'rgba(130,220,170,.32)' : 'rgba(150,190,230,.18)'};background:${ok ? 'rgba(40,90,65,.18)' : 'rgba(255,255,255,.025)'};color:#dfe8f2;font-family:inherit;cursor:${has ? 'pointer' : 'not-allowed'};opacity:${has ? '1' : '.45'}">
+        <div style="display:flex;justify-content:space-between;gap:8px;align-items:baseline">
+          <span style="font-size:13px;letter-spacing:1px;color:#ffe0a0">${esc(label)}</span>
+          <span style="font-size:9px;color:${ok ? '#7fd6a2' : '#7f95a8'};white-space:nowrap">${ok ? '已看过' : '未看过'}</span>
+        </div>
+        <div style="font-size:10px;line-height:1.55;color:#93a4b5;margin-top:3px">${esc((ch && ch.title) || id)}</div>
+      </button>`;
+    }).join('');
+    el.innerHTML = `
+      <div style="width:min(980px,95vw);max-height:90vh;overflow-y:auto;padding:22px 24px;border:1px solid rgba(216,170,80,.38);border-radius:14px;background:linear-gradient(180deg,rgba(24,20,14,.98),rgba(7,9,12,.98));box-shadow:0 30px 100px rgba(0,0,0,.8)">
+        <div style="display:flex;justify-content:space-between;align-items:flex-end;gap:12px;flex-wrap:wrap">
+          <div>
+            <div style="font-size:9px;letter-spacing:5px;color:#a78a56;font-family:ui-monospace,monospace">STORY ARCHIVE · ASAKA</div>
+            <h2 style="margin:4px 0 4px;font-size:22px;letter-spacing:5px;color:#ffe0a0">剧情回廊</h2>
+            <p style="margin:0;font-size:11px;line-height:1.7;color:#b9c7d6">重看任何一章。预览会临时搭一个现场，<b style="color:#ffe0a0">不会改动当前存档</b>；想真正推进进度，仍然要从「继续游戏」里走。</p>
+          </div>
+          <button type="button" id="story-gallery-close" style="padding:9px 18px;border-radius:7px;border:1px solid rgba(160,180,200,.3);background:rgba(30,40,50,.5);color:#cfdae6;font-family:inherit;cursor:pointer">关闭</button>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:16px">${cards}</div>
+        <div style="margin-top:14px;font-size:10px;line-height:1.7;color:#8fa3b6;border-top:1px solid rgba(150,190,230,.12);padding-top:10px">
+          回廊只开放剧情演出，不结算任务奖励，也不会把角色永久加入队伍。个人线会按“好感足够”的状态摆位，方便直接看后续。
+        </div>
+      </div>`;
+    el.querySelector('#story-gallery-close')?.addEventListener('click', () => this.closeStoryGallery());
+    el.querySelectorAll('.sg-card').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const cid = btn.dataset.cid;
+        if (!cid || !STORY_CHAPTERS[cid]) return;
+        this.closeStoryGallery();
+        if (this.app && typeof this.app.previewStory === 'function') {
+          const ok = this.app.previewStory(cid);
+          if (ok === false) alert('这一章暂时无法预览。请先进入一次主模式，或查看控制台。');
+        } else {
+          alert('剧情预览入口未接上。');
+        }
+      });
+    });
+    el.classList.add('on');
+    el.style.display = 'flex';
+  }
+
+  closeStoryGallery(){
+    const el = document.getElementById('story-gallery');
+    if (el) { el.classList.remove('on'); el.style.display = 'none'; }
   }
 
   // 关于页：引擎、游戏、世界观入口、制作者与授权。
