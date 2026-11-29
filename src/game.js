@@ -16066,7 +16066,6 @@ _trySearchContainer(){
     this._spawnSpark(enemy.body.position.x, eyeY, enemy.body.position.z);
 
     // ★ 反光不只是一个装饰：看到反光的人会判断“有狙击手在瞄”，并立刻躲避/拉开。
-    const p = this.player;
     if (enemy.isAlly) {
       // 我方狙击手的反光暴露给敌方：附近有视线的敌人先找掩体，而不是继续站着对枪。
       for (const e of this.enemies) {
