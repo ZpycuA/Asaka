@@ -25,6 +25,8 @@ export const AISystem = {
       this._setProne(enemy, false);
       enemy.stunnedUntil = Math.max(enemy.stunnedUntil || 0, world.time + 0.35);
     }
+    // ★ 平民：不参战、不索敌；被打中才逃。办事员/柜员也是这一类，可被杀死。
+    if (enemy.isCivilian) { this._updateCivilian(world, enemy, dt); return; }
     // ★ 看到了狙击镜反光：先躲，再谈还击。这条对敌我双方生效。
     if (enemy._glintDodgeUntil && world.time < enemy._glintDodgeUntil) {
       this._glintDodge(world, enemy, dt);
@@ -2378,6 +2380,30 @@ export const AISystem = {
         a.awareness = Math.max(a.awareness || 0, 0.68);
       }
     }
+  },
+
+  /* ===================== 平民 / 办事员 =====================
+     没有武器、不参战；被打中会逃。可以被玩家或流弹杀死，尸体仍留在原地。
+     ======================================================== */
+  _updateCivilian(world, enemy, dt) {
+    const p = world.player;
+    if (!p || !p.body || !enemy.body) return;
+    const ex = enemy.body.position.x, ez = enemy.body.position.z;
+    const dx = p.body.position.x - ex, dz = p.body.position.z - ez;
+    const d = Math.hypot(dx, dz) || 1;
+    const hurt = enemy._lastDamageAt && world.time - enemy._lastDamageAt < 9;
+    if (hurt) {
+      enemy.state = 'flee';
+      const sp = (enemy.spec.speed || 2.4) * 2.2;
+      world._aiMoveTo(enemy, ex - dx / d * 6, ez - dz / d * 6, sp, dt);
+      enemy.angle = Math.atan2(-dz, -dx);
+      this._avoidObstacles(world, enemy, dt);
+      return;
+    }
+    enemy.state = 'idle';
+    enemy.body.velocity.x *= 0.86;
+    enemy.body.velocity.z *= 0.86;
+    if (d < 7) enemy.angle = Math.atan2(dz, dx);
   },
 
   /* ===================== 和平现场 · 同伴跟随状态机 =====================

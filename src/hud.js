@@ -1328,6 +1328,13 @@ _updateCouplingFX(p) {
     const w = this.world;
     const p = w && w.player;
     if (!p || !p.body) return;
+    // ★ 主模式（Asaka）不加头顶状态牌：队友是长期角色，不是调试单位。
+    //   只有 Straight 战局才显示，帮助玩家看懂 AI 为什么不动。
+    if (w.modeId === 'asaka') {
+      const old = document.getElementById('ai-status-layer');
+      if (old) old.style.display = 'none';
+      return;
+    }
     let layer = document.getElementById('ai-status-layer');
     if (!layer) {
       layer = document.createElement('div');
@@ -1335,6 +1342,7 @@ _updateCouplingFX(p) {
       layer.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:23;overflow:hidden';
       (document.getElementById('hud') || document.getElementById('game-screen') || document.body).appendChild(layer);
     }
+    layer.style.display = 'block';
     if (!this._aiStatusEls) this._aiStatusEls = new Map();
     if (!this._aiStatusSeq) this._aiStatusSeq = 0;
     const now = w.time || 0;
@@ -1343,6 +1351,8 @@ _updateCouplingFX(p) {
     const list = (w.enemies || []).slice();
     for (const e of list) {
       if (!e || !e.alive || !e.body || e === p) continue;
+      // 队友不挂状态牌：她们的状态在队伍面板里；战场标签只解释敌人。
+      if (e.isAlly) continue;
       const d = Math.hypot(e.body.position.x - p.body.position.x, e.body.position.z - p.body.position.z);
       if (d > 24) continue;
       let text = '';

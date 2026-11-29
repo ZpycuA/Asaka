@@ -150,6 +150,94 @@ const BANK = {
 
 export const INTERIORS = { asaka_home: HOME, asaka_office: OFFICE, asaka_temple: TEMPLE, asaka_bank: BANK };
 
+
+/* ============================================================
+   0.5 大地图内嵌房间
+   ------------------------------------------------------------
+   主世界只有一张 asaka_city 地图。住所/土地管理部/银行/神庙不再是
+   独立小地图，而是城北街区里的实体建筑：拆掉原来的整块“建筑碰撞盒”，
+   用外墙 + 门洞 + 家具碰撞在同一个世界里搭出可走进去的房间。
+   本表坐标全部是“房间中心为原点”的局部坐标，挂载时加上地标世界坐标。
+   ============================================================ */
+export const CITY_ROOMS = {
+  asaka_home: {
+    id: 'asaka_home', landmark: 'home', x: -72, z: -104, w: 24, d: 22, h: 5.2,
+    floor: '#3b332b', door: { side: 'south', width: 4 }, lockedUntilHome: true,
+    pieces: [
+      wall(-7, 11, 10, 0.4), wall(7, 11, 10, 0.4),
+      wall(0, -11, 24, 0.4), wall(-12, 0, 0.4, 22), wall(12, 0, 0.4, 22),
+      prop('chest', -8, 7, 2.2, 1.6, 1.25, { solid: true, label: '大箱子' }),
+      prop('bed', -8, -7, 2.2, 4.0, 0.65, { solid: true, label: '床' }),
+      prop('desk', 7, -6, 3.0, 1.1, 0.8, { solid: true, label: '终端桌' }),
+      prop('pc', 7, -6, 0.8, 0.5, 0.55, { label: '终端' }),
+      prop('board', 9.5, 5, 0.25, 2.2, 2.2, { solid: true, label: '战术板' }),
+      prop('sofa', 3, 6, 5.2, 1.8, 0.85, { solid: true, label: '沙发' }),
+      prop('table', 3, 3, 3.4, 1.4, 0.75, { solid: true, label: '桌' }),
+      prop('shelf', -10.4, -2, 0.7, 4.2, 2.2, { solid: true, label: '货架' }),
+      prop('kitchen', -10.4, 4, 0.8, 3.8, 0.9, { solid: true, label: '灶台' }),
+      prop('rug', 0, 0, 12, 9, 0.02),
+      prop('lamp', -6, 9, 0.3, 0.3, 2.0), prop('lamp', 6, 9, 0.3, 0.3, 2.0),
+    ],
+  },
+  asaka_office: {
+    id: 'asaka_office', landmark: 'office', x: 54, z: 24, w: 20, d: 22, h: 5.6,
+    floor: '#4a4339', door: { side: 'south', width: 4 }, lockedUntilHome: false,
+    pieces: [
+      wall(-6, 11, 8, 0.4), wall(6, 11, 8, 0.4),
+      wall(0, -11, 20, 0.4), wall(-10, 0, 0.4, 22), wall(10, 0, 0.4, 22),
+      prop('counter', 0, -5, 12, 1.2, 1.15, { solid: true, label: '登记窗口' }),
+      prop('desk', 0, -7.2, 6, 1.2, 0.8, { solid: true }),
+      prop('file', -8, -7.2, 2, 1.1, 1.9, { solid: true }),
+      prop('file', 8, -7.2, 2, 1.1, 1.9, { solid: true }),
+      prop('bench', -6, 5, 3.6, 1.2, 0.85, { solid: true }),
+      prop('bench', 6, 5, 3.6, 1.2, 0.85, { solid: true }),
+      prop('plant', -9, 9, 0.8, 0.8, 1.5, { solid: true }),
+      prop('plant', 9, 9, 0.8, 0.8, 1.5, { solid: true }),
+      prop('signboard', 0, -10.6, 8, 0.2, 1.5, { y: 2.5, text: 'Asaka 土地管理部 · 房屋登记', color: '#c9a45c' }),
+      prop('lamp', -6, 0, 0.3, 0.3, 2.4), prop('lamp', 6, 0, 0.3, 0.3, 2.4),
+    ],
+  },
+  asaka_bank: {
+    id: 'asaka_bank', landmark: 'bank', x: 172, z: 21.3, w: 14, d: 18, h: 5.8,
+    floor: '#4a3f2e', door: { side: 'south', width: 3.4 }, lockedUntilHome: false,
+    pieces: [
+      wall(-4.35, 9, 5.3, 0.4), wall(4.35, 9, 5.3, 0.4),
+      wall(0, -9, 14, 0.4), wall(-7, 0, 0.4, 18), wall(7, 0, 0.4, 18),
+      prop('counter', 0, -3, 10, 1.2, 1.15, { solid: true, label: '柜台' }),
+      prop('desk', 0, -5.8, 5, 1.2, 0.8, { solid: true }),
+      prop('desk', 0, -7.6, 3.2, 1.2, 0.8, { solid: true, label: '总经理桌' }),
+      prop('file', -5.5, -7, 1.6, 1.0, 1.8, { solid: true }),
+      prop('file', 5.5, -7, 1.6, 1.0, 1.8, { solid: true }),
+      prop('bench', -4.5, 5, 3.2, 1.1, 0.85, { solid: true }),
+      prop('bench', 4.5, 5, 3.2, 1.1, 0.85, { solid: true }),
+      prop('plant', -6, 7.5, 0.8, 0.8, 1.5, { solid: true }),
+      prop('plant', 6, 7.5, 0.8, 0.8, 1.5, { solid: true }),
+      prop('signboard', 0, -8.6, 7, 0.2, 1.5, { y: 2.4, text: '总经理室 · 二里缘雪乃', color: '#e0b45c' }),
+      prop('lamp', -4, 0, 0.3, 0.3, 2.4), prop('lamp', 4, 0, 0.3, 0.3, 2.4),
+    ],
+  },
+  asaka_temple: {
+    id: 'asaka_temple', landmark: 'temple', x: -150, z: -20, w: 26, d: 28, h: 5.4,
+    floor: '#33291f', door: { side: 'east', width: 4 }, lockedUntilHome: false,
+    pieces: [
+      wall(13, -8, 0.4, 12), wall(13, 8, 0.4, 12),
+      wall(0, 14, 26, 0.4), wall(0, -14, 26, 0.4),
+      wall(-13, 0, 0.4, 28),
+      prop('altar', 0, -8, 8.6, 2.0, 1.2, { solid: true, label: '供坛' }),
+      prop('statue', 0, -11, 3.8, 2.1, 3.8, { solid: true, label: '神像' }),
+      prop('candle', -3, -6.8, 0.3, 0.3, 0.9), prop('candle', 3, -6.8, 0.3, 0.3, 0.9),
+      prop('bench', -6, -2, 4.6, 1.1, 0.7, { solid: true }),
+      prop('bench', 6, -2, 4.6, 1.1, 0.7, { solid: true }),
+      prop('bench', -6, 4, 4.6, 1.1, 0.7, { solid: true }),
+      prop('bench', 6, 4, 4.6, 1.1, 0.7, { solid: true }),
+      prop('brazier', -10, -8, 1.1, 1.1, 1.3, { solid: true }),
+      prop('brazier', 10, -8, 1.1, 1.1, 1.3, { solid: true }),
+      prop('lamp', -8, 10, 0.3, 0.3, 2.0), prop('lamp', 8, 10, 0.3, 0.3, 2.0),
+    ],
+  },
+};
+
+
 // 室内布局同时给 GameWorld 的碰撞与 field 的渲染：只导出一次，避免两套坐标。
 export function getFieldLayout(mapId) {
   const spec = INTERIORS[mapId];
@@ -202,6 +290,10 @@ export class FieldSystem {
     this.elObjective = null;
     this.elChoice = null;
     this.nearestStation = null;
+    this.currentRoom = null;
+    this.roomDoors = {};
+    this.roomNpcs = {};
+    this._lastRoomId = null;
     this._beacon = null;
     this._objective = null;
     this._objectivePoi = null;
@@ -285,6 +377,7 @@ body.field-mode #minimap-container{opacity:.92}
     this.el = null; this.elPrompt = null; this.elObjective = null; this.elChoice = null;
     this.stations = []; this.npcs = []; this.civilians = [];
     this.nearestStation = null;
+    this.currentRoom = null; this.roomDoors = {}; this.roomNpcs = {}; this._lastRoomId = null;
     this._objectivePoi = null; this._beacon = null; this._objective = null;
     try {
       const r = this.world && this.world.engine && this.world.engine.renderer;
@@ -428,9 +521,6 @@ body.field-mode #minimap-container{opacity:.92}
     }
     // 建筑招牌 + 门廊
     for (const lm of (city && city.landmarks) || []) this._landmarkSign(lm);
-    // ★ 地标建筑的门：门扇贴在地标正面，和门外的交互站点对得上，
-    //   玩家看到的是“一栋能推门进去的房子”，而不是一块平面。
-    this._cityDoorMeshes(city);
     // 街景小物件
     for (const p of (city && city.props) || []) {
       const obj = this._propMesh(p.type, p);
@@ -442,6 +532,12 @@ body.field-mode #minimap-container{opacity:.92}
     // 剧情 NPC 与交互站点
     this._cityStations();
     this._cityNpcs();
+    // ★ 大地图内嵌房间：拆掉地标整块盒子，换成可走进去的外墙 + 门洞 + 家具。
+    this._attachCityRooms(city);
+    // 房间里的常驻 NPC / 平民
+    this._spawnRoomNpcs();
+    this._spawnCityCrowd(city);
+    this.syncCityDoor('asaka_home');
   }
 
   _baseVisuals(groundColor, name) {
@@ -527,6 +623,21 @@ body.field-mode #minimap-container{opacity:.92}
     st.push({ id: 'city_home', x: ASAKA_SITES.homeDoor.x, z: ASAKA_SITES.homeDoor.z, r: 5, label: '城北 · 旧仓库住所', icon: '🚪', action: 'city.home' });
     // 城南检查线：可读的告示，给玩家一个“这是主世界”的锚点
     st.push({ id: 'city_gate', x: 0, z: 214, r: 4, label: '城南检查线告示', icon: '📜', action: 'city.notice' });
+    // ★ 室内设施站点：直接挂到大地图房间的世界坐标，不再靠传送进小地图。
+    const R = CITY_ROOMS;
+    const home = R.asaka_home;
+    st.push({ id: 'home_door', x: home.x, z: home.z + home.d / 2 - 0.6, r: 3.4, label: '大门 · 已反锁', icon: '🚪', action: 'home.door' });
+    st.push({ id: 'home_stash', x: home.x - 8, z: home.z + 7, r: 2.6, label: '大箱子 · 仓库', icon: '🧰', action: 'home.stash' });
+    st.push({ id: 'home_terminal', x: home.x + 7, z: home.z - 5.6, r: 2.6, label: '终端', icon: '💻', action: 'home.terminal' });
+    st.push({ id: 'home_crew', x: home.x + 9.5, z: home.z + 5, r: 2.6, label: '战术板 · 队伍', icon: '📋', action: 'home.crew' });
+    st.push({ id: 'home_bed', x: home.x - 8, z: home.z - 6, r: 2.6, label: '床 · 休息', icon: '🛏', action: 'home.rest' });
+    const office = R.asaka_office;
+    st.push({ id: 'office_clerk', x: office.x, z: office.z - 3.6, r: 3.2, label: '办事窗口', icon: '🖋', action: 'office.clerk' });
+    const bank = R.asaka_bank;
+    st.push({ id: 'bank_teller', x: bank.x, z: bank.z - 1.2, r: 2.8, label: '柜台 · 业务', icon: '💰', action: 'bank.teller' });
+    st.push({ id: 'bank_yukino', x: bank.x, z: bank.z - 7.6, r: 2.8, label: '总经理 · 二里缘雪乃', icon: '👤', action: 'bank.yukino' });
+    const temple = R.asaka_temple;
+    st.push({ id: 'temple_altar', x: temple.x, z: temple.z - 6.4, r: 3.2, label: '供坛 · 献上 Assee', icon: '🕯', action: 'temple.altar' });
     this.stations = st;
   }
 
@@ -538,15 +649,271 @@ body.field-mode #minimap-container{opacity:.92}
     if (recruited) {
       // 已经入队：真实队友实体由 GameWorld._spawnAllies 生成，这里不再放胶囊 NPC。
       this.addCompanions();
-      return;
-    }
-    if (!homeOwned) {
+    } else if (!homeOwned) {
       // 接头阶段：两人在检查线旁的市集口待机
       this.npcs.push(this._spawnPerson(ASAKA_SITES.meet.x - 3.2, ASAKA_SITES.meet.z + 1.6, { name: '凯特', color: 0x8a3f38, prazer: true, tall: true, charId: 'kate' }));
       this.npcs.push(this._spawnPerson(ASAKA_SITES.meet.x + 2.4, ASAKA_SITES.meet.z - 1.2, { name: '玲娜', color: 0x3d6a6a, prazer: true, small: true, charId: 'lingna' }));
       this.stations.push({ id: 'city_meet', x: ASAKA_SITES.meet.x, z: ASAKA_SITES.meet.z, r: 8, label: '与凯特、玲娜交谈', icon: '💬', action: 'city.meet' });
     }
+    // ★ 后续剧情的关键 NPC 也要有实体站位，不能对着空气演。
+    const flags = (save && save.flags) || {};
+    const seen = (save && save.storySeen) || {};
+    if (flags.buwen_lead && !seen['asaka.buwen'] && !roster.includes('buwen')) {
+      this.npcs.push(this._spawnPerson(ASAKA_SITES.buwenYard.x + 2.2, ASAKA_SITES.buwenYard.z + 1.4, { name: '布雯', color: 0x9aa04a, charId: 'buwen' }));
+    }
+    if ((flags.krona_lead && !seen['asaka.krona'])
+        || (flags.krona_ally && flags.common_route_done && !seen['asaka.krona_route'])) {
+      this.npcs.push(this._spawnPerson(ASAKA_SITES.kronaRoad.x + 2.4, ASAKA_SITES.kronaRoad.z - 2.0, { name: '黑奈契', color: 0x6a4a6a, prazer: true, tall: true, charId: 'krona' }));
+    }
   }
+
+  /* ===================== 大地图内嵌房间 =====================
+     一张 asaka_city 里直接搭出可走进去的住所/土地管理部/银行/神庙。
+     不再 startMatch 到小地图，也不再传送：拆掉地标整块碰撞盒，换成
+     外墙 + 门洞 + 家具碰撞，全部加进当前世界的 physics。
+     ======================================================== */
+  _attachCityRooms(city) {
+    if (!this.world) return;
+    for (const room of Object.values(CITY_ROOMS)) this._buildCityRoom(room, city);
+  }
+
+  _removeLandmarkObstacle(lm) {
+    if (!lm || !this.world) return;
+    const w = this.world;
+    const scene = w.engine.renderer.scene;
+    for (let i = w.obstacles.length - 1; i >= 0; i--) {
+      const o = w.obstacles[i];
+      const b = o && o.body;
+      if (!b || b.shape !== 'aabb') continue;
+      if (Math.abs(b.position.x - lm.x) > 1.2 || Math.abs(b.position.z - lm.z) > 1.2) continue;
+      if (Math.abs((b.halfW || 0) - lm.w / 2) > 1.2 || Math.abs((b.halfD || 0) - lm.d / 2) > 1.2) continue;
+      try { if (o.mesh) scene.remove(o.mesh); } catch (_) {}
+      try { w.physics.remove(b); } catch (_) {}
+      w.obstacles.splice(i, 1);
+    }
+    w.pois = (w.pois || []).filter(p => !(p && p.type === 'obstacle' && Math.abs(p.x - lm.x) < 1.5 && Math.abs(p.z - lm.z) < 1.5));
+  }
+
+  _doorGeom(room) {
+    const halfD = room.d / 2, halfW = room.w / 2;
+    if (room.door.side === 'east') {
+      return { x: room.x + halfW, z: room.z, rot: Math.PI / 2, width: room.door.width };
+    }
+    return { x: room.x, z: room.z + halfD, rot: 0, width: room.door.width };
+  }
+
+  _buildCityRoom(room, city) {
+    const w = this.world;
+    if (!w) return;
+    const scene = w.engine.renderer.scene;
+    const lm = (city && city.landmarks || []).find(l => l.id === room.landmark);
+    this._removeLandmarkObstacle(lm);
+    // 地板
+    const floor = new THREE.Mesh(
+      new THREE.PlaneGeometry(room.w, room.d),
+      new THREE.MeshStandardMaterial({ color: new THREE.Color(room.floor || '#3b332b'), roughness: 0.95 })
+    );
+    floor.rotation.x = -Math.PI / 2;
+    floor.position.set(room.x, 0.04, room.z);
+    scene.add(floor);
+    // 天花板与屋顶
+    const ceil = new THREE.Mesh(
+      new THREE.PlaneGeometry(room.w, room.d),
+      new THREE.MeshStandardMaterial({ color: 0x1b1713, roughness: 1, side: THREE.DoubleSide })
+    );
+    ceil.rotation.x = Math.PI / 2;
+    ceil.position.set(room.x, room.h - 0.08, room.z);
+    scene.add(ceil);
+    const roof = new THREE.Mesh(
+      new THREE.BoxGeometry(room.w + 0.4, 0.3, room.d + 0.4),
+      new THREE.MeshStandardMaterial({ color: lm && lm.color ? new THREE.Color(lm.color) : 0x5a5148, roughness: 0.95 })
+    );
+    roof.position.set(room.x, room.h + 0.15, room.z);
+    scene.add(roof);
+    // 墙 / 家具：视觉网格 + 同一份碰撞盒
+    const collision = [];
+    for (const p of room.pieces) {
+      const wp = Object.assign({}, p, { x: room.x + p.x, z: room.z + p.z });
+      if (p.kind === 'wall') {
+        wp.h = room.h;
+        wp.color = p.color || '#4b4238';
+        this._wallMesh(wp);
+        this._wallTrim(wp);
+        collision.push({ x: wp.x, z: wp.z, w: p.w, d: p.d, yMin: 0, yMax: room.h, type: 'wall', noMesh: true, noPoi: true });
+      } else {
+        const mesh = this._propMesh(p.type, wp);
+        if (mesh) scene.add(mesh);
+        if (p.solid) {
+          collision.push({
+            x: wp.x, z: wp.z, w: p.w || 1, d: p.d || 1,
+            yMin: 0, yMax: (p.y || 0) + (p.h || 1), type: 'furniture', noMesh: true, noPoi: true,
+          });
+        }
+      }
+    }
+    if (collision.length) w._buildFromLayout({ obstacles: collision });
+    // 顶灯：室内必须有暖光，否则走进去像掉进黑盒
+    const lamp = new THREE.PointLight(room.id === 'asaka_temple' ? 0xffb56a : 0xffd9a0, 26, Math.max(room.w, room.d) * 1.1, 2);
+    lamp.position.set(room.x, room.h - 0.7, room.z);
+    scene.add(lamp);
+    // 门洞位置
+    this.roomDoors[room.id] = Object.assign(this.roomDoors[room.id] || {}, this._doorGeom(room));
+    const dg = this.roomDoors[room.id];
+    const doorLight = new THREE.PointLight(0xffc87a, 6, 10, 2);
+    doorLight.position.set(dg.x, 2.8, dg.z);
+    scene.add(doorLight);
+  }
+
+  syncCityDoor(roomId) {
+    const room = CITY_ROOMS[roomId];
+    if (!room || !this.world) return;
+    const d = this.app && this.app.asakaSave ? this.app.asakaSave.data : null;
+    const owned = !!(d && d.home && d.home.purchased);
+    const locked = !!room.lockedUntilHome && !owned;
+    const info = this.roomDoors[roomId] || (this.roomDoors[roomId] = this._doorGeom(room));
+    const st = this.stations.find(s => s.id === 'home_door');
+    if (st) st.label = locked ? '大门 · 已反锁' : '大门 · 可进入';
+    if (locked && !info.body) {
+      const before = this.world.obstacles.length;
+      const block = info.rot ? { x: info.x, z: info.z, w: 0.4, d: info.width } : { x: info.x, z: info.z, w: info.width, d: 0.4 };
+      this.world._buildFromLayout({ obstacles: [Object.assign(block, { yMin: 0, yMax: 3, type: 'wall', noMesh: true, noPoi: true })] });
+      info.body = this.world.obstacles[before] ? this.world.obstacles[before].body : null;
+      info.slab = this._propMesh('door', { x: info.x, z: info.z, w: info.width, d: 0.24, h: 2.9, rot: info.rot, color: '#3a2f24' });
+      this.world.engine.renderer.scene.add(info.slab);
+    } else if (!locked && (info.body || info.slab)) {
+      if (info.slab) { try { this.world.engine.renderer.scene.remove(info.slab); } catch (_) {} }
+      if (info.body) {
+        try { this.world.physics.remove(info.body); } catch (_) {}
+        this.world.obstacles = this.world.obstacles.filter(o => o.body !== info.body);
+      }
+      info.body = null; info.slab = null;
+    }
+  }
+
+  roomAt(x, z) {
+    for (const room of Object.values(CITY_ROOMS)) {
+      if (Math.abs(x - room.x) <= room.w / 2 && Math.abs(z - room.z) <= room.d / 2) return room;
+    }
+    return null;
+  }
+
+  getRoom(id) { return CITY_ROOMS[id] || null; }
+  // 室内设施站点只在玩家真的进入该房间时可用，避免隔着墙按到仓库/终端。
+  stationAvailable(st) {
+    if (!st) return false;
+    const id = st.id || '';
+    if (id.startsWith('home_')) return this.currentRoom === 'asaka_home' || this.mapId === 'asaka_home';
+    if (id.startsWith('office_')) return this.currentRoom === 'asaka_office' || this.mapId === 'asaka_office';
+    if (id.startsWith('bank_')) return this.currentRoom === 'asaka_bank' || this.mapId === 'asaka_bank';
+    if (id.startsWith('temple_')) return this.currentRoom === 'asaka_temple' || this.mapId === 'asaka_temple';
+    return true;
+  }
+  roomCenter(id) { const r = CITY_ROOMS[id]; return r ? { x: r.x, z: r.z } : null; }
+  isAtHomeRoom() { return this.currentRoom === 'asaka_home'; }
+
+  findRoomNpc(nameOrId) {
+    const list = (this.world && this.world.enemies) || [];
+    return list.find(e => e && e.alive && (e._roomNpcName === nameOrId || e.charId === nameOrId)) || null;
+  }
+
+  ensureRoomNpc(roomId, name, opts = {}) {
+    const room = CITY_ROOMS[roomId];
+    if (!room || !this.world) return null;
+    const key = roomId + '|' + name;
+    const old = this.roomNpcs[key];
+    if (old && old.alive) return old;
+    const pos = opts.pos || { x: room.x, z: room.z - room.d / 4 };
+    const spec = {
+      name, tag: '平民', faction: 'civilian', group: 'civilian', rank: 'civilian',
+      hp: 90, speed: 1.0, radius: 0.5, color: opts.color || 0x6a6f74,
+      weapons: [], melee: '__none', civilian: true,
+      ai: { aggression: 0.1, composure: 0.5, perception: 0.4, opportunism: 0.2 },
+    };
+    this.world._spawnEnemy(spec, pos.x, pos.z, 1, { faction: 'civilian', squad: 'civilian', angle: opts.angle !== undefined ? opts.angle : 0 });
+    const e = this.world.enemies[this.world.enemies.length - 1];
+    if (!e) return null;
+    e.isCivilian = true;
+    e._roomNpcName = name;
+    e._roomId = roomId;
+    e.state = 'idle';
+    e.home = { x: pos.x, z: pos.z };
+    e.patrolRadius = 1.2;
+    this.roomNpcs[key] = e;
+    return e;
+  }
+
+  _spawnRoomNpcs() {
+    const office = CITY_ROOMS.asaka_office;
+    this.ensureRoomNpc('asaka_office', '办事员', { pos: { x: office.x, z: office.z - 6.1 }, color: 0x55514a, angle: Math.PI / 2 });
+    const bank = CITY_ROOMS.asaka_bank;
+    this.ensureRoomNpc('asaka_bank', '柜员', { pos: { x: bank.x - 2.4, z: bank.z - 4.4 }, color: 0x55514a, angle: Math.PI / 2 });
+    this.ensureRoomNpc('asaka_bank', '二里缘雪乃', { pos: { x: bank.x + 2.4, z: bank.z - 7.3 }, color: 0x4a5a6a, angle: Math.PI / 2 });
+    const temple = CITY_ROOMS.asaka_temple;
+    this.ensureRoomNpc('asaka_temple', '祭司', { pos: { x: temple.x + 2.2, z: temple.z - 6.4 }, color: 0x6b4f3a, angle: Math.PI / 2 });
+    // 买房后把门锁去掉
+    this.syncCityDoor('asaka_home');
+  }
+
+  // 城市里额外补几个能看见、能被打的平民；原来的装饰平民仍保留。
+  _spawnCityCrowd(city) {
+    const spots = [
+      { x: -28, z: 176 }, { x: -10, z: 154 }, { x: 38, z: 58 },
+      { x: 58, z: 46 }, { x: -52, z: 128 }, { x: 2, z: 104 },
+      { x: -6, z: 196 }, { x: 12, z: 188 }, { x: -20, z: 202 },
+    ];
+    for (const s of spots) {
+      try { this._spawnCivilian(s.x, s.z); } catch (_) {}
+    }
+    // ★ 其中一部分是真实平民实体：有身体、有血量，可以被流弹/玩家打死。
+    for (const s of spots.slice(0, 5)) {
+      try { this._spawnCivilianEntity('路人', s.x + 2.2, s.z + 1.4); } catch (_) {}
+    }
+  }
+
+  _spawnCivilianEntity(name, x, z) {
+    const w = this.world;
+    if (!w) return null;
+    const spec = {
+      name, tag: '平民', faction: 'civilian', group: 'civilian', rank: 'civilian',
+      hp: 90, speed: 1.2, radius: 0.5, color: 0x7a6a58,
+      weapons: [], melee: '__none', civilian: true,
+      ai: { aggression: 0.1, composure: 0.5, perception: 0.4, opportunism: 0.2 },
+    };
+    w._spawnEnemy(spec, x, z, 1, { faction: 'civilian', squad: 'civilian', angle: Math.random() * Math.PI * 2 });
+    const e = w.enemies[w.enemies.length - 1];
+    if (!e) return null;
+    e.isCivilian = true;
+    e.state = 'idle';
+    e._roomNpcName = name;
+    e.home = { x, z };
+    e.patrolRadius = 2.5;
+    return e;
+  }
+
+  placePlayerInRoom(roomId, side = 'inside') {
+    const room = CITY_ROOMS[roomId];
+    const w = this.world;
+    if (!room || !w || !w.player) return false;
+    const p = w.player;
+    const inside = side === 'inside';
+    if (room.door.side === 'east') {
+      p.body.position.x = room.x + room.w / 2 + (inside ? -2.2 : 2.6);
+      p.body.position.z = room.z;
+      p.angle = inside ? -Math.PI / 2 : Math.PI / 2;
+    } else {
+      p.body.position.x = room.x;
+      p.body.position.z = room.z + room.d / 2 + (inside ? -2.2 : 2.6);
+      p.angle = inside ? 0 : Math.PI;
+    }
+    p.body.velocity.x = 0; p.body.velocity.z = 0; p.body.wake();
+    if (w.engine.cameraCtl) {
+      w.engine.cameraCtl.yaw = p.angle;
+      w.engine.cameraCtl.follow(p.body.position.x, p.body.position.y + 0.6, p.body.position.z);
+    }
+    return true;
+  }
+
+  placePlayerOutside(roomId) { return this.placePlayerInRoom(roomId, 'outside'); }
 
   // 入队后清理市场口的待机 NPC 与接头站点；真正的队友实体由 GameApp 调 _spawnAllies 生成，
   // 模型/生命/护甲/武器与战局里完全一致，玩家误伤会走友方 AI 的背叛判定。
@@ -989,6 +1356,20 @@ body.field-mode #minimap-container{opacity:.92}
     if (!w || !p || !p.body) return;
     this._t += dt;
     const px = p.body.position.x, pz = p.body.position.z;
+    // ★ 房间感知：进门/出门只切 currentRoom，不切地图、不传送。
+    const room = this.roomAt(px, pz);
+    const roomId = room ? room.id : null;
+    if (roomId !== this._lastRoomId) {
+      const prev = this._lastRoomId;
+      this._lastRoomId = roomId;
+      this.currentRoom = roomId;
+      try {
+        if (this.app && typeof this.app.onFieldRoomEnter === 'function') this.app.onFieldRoomEnter(roomId, prev);
+      } catch (e) { console.warn('[Field] room enter failed', e); }
+    }
+    // 买房后门锁状态可能变化：低频同步，不需要每帧查存档。
+    this._doorSyncT = (this._doorSyncT || 0) - dt;
+    if (this._doorSyncT <= 0) { this._doorSyncT = 1.5; this.syncCityDoor('asaka_home'); }
     // 选项/对话打开时让世界停住：这是界面，不是“边跑边点”的 HUD。
     if (this._pausedForChoice) return;
     // 平民：靠近就跑，跑远继续游荡；没有武器、也不参与战斗。
@@ -1103,6 +1484,7 @@ body.field-mode #minimap-container{opacity:.92}
   _updateNearest(px, pz) {
     let best = null, bestD = Infinity, bestEff = Infinity;
     for (const s of this.stations) {
+      if (!this.stationAvailable(s)) continue;
       const d = Math.hypot(px - s.x, pz - s.z);
       if (d >= (s.r || 4)) continue;
       // ★ 门/出口优先：站在门口时，交互提示必须是“离开”，不能被柜台/队友抢走。
@@ -1113,8 +1495,10 @@ body.field-mode #minimap-container{opacity:.92}
     // 队友：抚摸提示（好感为负时仍靠近，但只给拒绝反应）
     let pet = null;
     const bestIsExit = !!(best && /(exit|door)$/.test(best.id || ''));
-    // ★ 真实队友实体（不是胶囊 NPC）：靠近时准星变抚摸样式，互动触发即时反应。
+    const petAllowed = this.isAtHomeRoom() || this.mapId === 'asaka_home';
+    // ★ 只允许在据点的住所里抚摸；街上/土地管理部/银行/神庙里不给提示。
     for (const a of (this.world.allies || [])) {
+      if (!petAllowed) break;
       if (!a || !a.alive || !a.charId || !a.body || !a.isAlly || a.isBetrayed) continue;
       if (a.status && typeof a.status.isDowned === 'function' && a.status.isDowned()) continue;
       const d = Math.hypot(px - a.body.position.x, pz - a.body.position.z);
@@ -1153,10 +1537,15 @@ body.field-mode #minimap-container{opacity:.92}
   petCompanion(charId) {
     const w = this.world;
     if (!w || !charId) return false;
+    // ★ 抚摸是据点住所里的私密互动，不在街上/办事大厅里开放。
+    if (!this.isAtHomeRoom() && this.mapId !== 'asaka_home') {
+      if (w._hint) w._hint('这里不方便。回住所再靠近她。', 'y');
+      return false;
+    }
     const ally = (w.allies || []).find(a => a && a.charId === charId && a.alive && a.body);
     if (!ally) return false;
     if (ally.isBetrayed || w._betrayedByPlayer) {
-      this._bark3d(ally, '别过来。');
+      this._speakCompanionLine('别过来。', charId);
       return true;
     }
     const now = performance.now();
@@ -1168,15 +1557,32 @@ body.field-mode #minimap-container{opacity:.92}
       ally.angle = Math.atan2(p.body.position.z - ally.body.position.z, p.body.position.x - ally.body.position.x);
     }
     if (aff < 0) {
-      this._bark3d(ally, '……别碰我。');
+      this._speakCompanionLine('……别碰我。', charId);
       ally._petReactT = 0;
       return true;
     }
     const parts = ['head', 'ear', 'tail', 'hand'];
     const part = parts[Math.floor(Math.random() * parts.length)];
     ally._petReactT = 1.35;
-    this._bark3d(ally, petLine(charId, part, aff));
+    this._speakCompanionLine(petLine(charId, part, aff), charId);
     return true;
+  }
+
+  // 直接播语音：不做头顶气泡、不弹文字面板。
+  _speakCompanionLine(text, charId) {
+    if (!text) return;
+    const clean = String(text).replace(/（[^）]*）/g, '').replace(/\([^)]*\)/g, '').trim();
+    if (!clean) return;
+    try {
+      if (typeof window === 'undefined' || !window.speechSynthesis || typeof SpeechSynthesisUtterance === 'undefined') return;
+      window.speechSynthesis.cancel();
+      const u = new SpeechSynthesisUtterance(clean);
+      u.lang = 'zh-CN';
+      u.rate = 0.95;
+      u.pitch = charId === 'lingna' ? 1.18 : (charId === 'kate' ? 0.92 : 1.0);
+      u.volume = 0.9;
+      window.speechSynthesis.speak(u);
+    } catch (_) {}
   }
 
   // 3D 世界里的头顶气泡：不抢 HUD、不暂停世界，说完自己消失。

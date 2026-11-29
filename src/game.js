@@ -18,7 +18,7 @@ import { AsakaSave } from './asakaSave.js';
 import { ModeSettings } from './settings.js';
 import { getPlanNode } from './story/asaka-plan.js';
 import { getStoryChapter } from './story/asaka.prologue.js';
-import { FieldSystem, getFieldLayout, isFieldMap } from './asaka/field.js';
+import { FieldSystem, getFieldLayout, isFieldMap, CITY_ROOMS } from './asaka/field.js';
 import { ASAKA_SITES } from './asaka/sites.js';
 import { COMBAT, NEGATIVE_EFFECT_IDS, FIST_DEF, PART_MAX_HP, WOUND_ENERGY_THRESHOLD, MAX_WOUNDS_PER_PART, MAX_WOUND_LEVEL, MAX_BURN_LEVEL } from './combat-constants.js';
 import { HUDSystem } from './hud.js';
@@ -1234,6 +1234,65 @@ if (this._playerSpawnPos && typeof this._playerSpawnPos.angle === 'number') {
       const snap = party['ally:' + id];
       if (snap) this._applyCharacterState(a, snap);
     }
+  }
+
+  // ===================== 3D 剧情演员 =====================
+  // 剧情期间世界暂停，但 StoryPlayer 每 60ms 调一次这里，让在场角色有
+  // “呼吸/点头/抬手说话”的动作；不再是一群静止木桩。
+  setStorySpeaker(name){
+    this._storySpeakerName = name || '';
+    this._storySpeakerUntil = performance.now() + 3200;
+    if (!this._storyStartedAt) this._storyStartedAt = performance.now();
+  }
+
+  _storyActorList(){
+    const out = [];
+    if (!this.peaceful) return out;
+    for (const a of (this.allies || [])) if (a && a.alive) out.push(a);
+    if (this.field) {
+      for (const e of Object.values(this.field.roomNpcs || {})) if (e && e.alive) out.push(e);
+      for (const n of (this.field.npcs || [])) out.push(n);
+    }
+    return out;
+  }
+
+  _animateStoryCast(dt){
+    if (!this._storyStartedAt) this._storyStartedAt = performance.now();
+    const t = (performance.now() - this._storyStartedAt) / 1000;
+    const speaking = performance.now() < (this._storySpeakerUntil || 0);
+    const who = this._storySpeakerName || '';
+    for (const actor of this._storyActorList()) {
+      const mesh = actor.mesh || actor.group;
+      if (!mesh) continue;
+      const isSpeaker = speaking && (actor._roomNpcName === who || actor.name === who
+        || actor.allyName === who || actor.charId === who);
+      const phase = (actor.charId ? actor.charId.length * 1.7 : 0) + (actor._statusUid || 0) * 0.9;
+      const head = mesh.children.find(o => o.userData && o.userData.part === 'head');
+      const larm = mesh.children.find(o => o.userData && o.userData.part === 'larm');
+      const rarm = mesh.children.find(o => o.userData && o.userData.part === 'rarm');
+      if (head) {
+        head.rotation.x = isSpeaker ? Math.sin(t * 8.5) * 0.055 : Math.sin(t * 1.35 + phase) * 0.012;
+        head.rotation.y = isSpeaker ? Math.sin(t * 5.2) * 0.05 : 0;
+      }
+      if (larm) larm.rotation.x = isSpeaker ? -0.16 + Math.sin(t * 4.2) * 0.11 : Math.sin(t * 1.1 + phase) * 0.018;
+      if (rarm) rarm.rotation.x = isSpeaker ? -0.10 + Math.sin(t * 4.2 + 0.8) * 0.09 : Math.sin(t * 1.1 + phase + 1.1) * 0.018;
+    }
+  }
+
+  _clearStoryCast(){
+    for (const actor of this._storyActorList()) {
+      const mesh = actor.mesh || actor.group;
+      if (!mesh) continue;
+      const head = mesh.children.find(o => o.userData && o.userData.part === 'head');
+      const larm = mesh.children.find(o => o.userData && o.userData.part === 'larm');
+      const rarm = mesh.children.find(o => o.userData && o.userData.part === 'rarm');
+      if (head) { head.rotation.x = 0; head.rotation.y = 0; }
+      if (larm) larm.rotation.x = 0;
+      if (rarm) rarm.rotation.x = 0;
+    }
+    this._storySpeakerName = '';
+    this._storySpeakerUntil = 0;
+    this._storyStartedAt = 0;
   }
 
   // 3D 剧情触发：玩家进入半径才播放；同一触发点只触发一次，已看过的章节不重复。
@@ -12538,12 +12597,30 @@ _updateDeathCamera(dt) {
 
   _updateCivilian(e, dt){
     const p = this.player;
+    if (!e || !e.body) return;
     if (!p || !p.alive || !p.body) return;
     const dx = e.body.position.x - p.body.position.x;
     const dz = e.body.position.z - p.body.position.z;
     const d = Math.hypot(dx, dz) || 1;
-    // 平民不战斗：远时发呆，近时逃跑；听到枪声/被撞也会跑。
-    if (d < 24 || (e.awareness || 0) > 0.35) {
+    // ★ 房间 NPC（办事员/柜员/雪乃/祭司）：上班时站自己的位置，被打才逃。
+    //   旧逻辑把“玩家在 24m 内”当成逃跑条件，导致办事员一进门就跑没影。
+    if (e._roomId) {
+      const hurt = e._lastDamageAt && this.time - e._lastDamageAt < 9;
+      if (hurt) {
+        this._aiMoveTo(e, e.body.position.x - (dx / d) * 8, e.body.position.z - (dz / d) * 8,
+          (e.spec.speed || 2.4) * 2.0, dt);
+        e.angle = Math.atan2(-dz, -dx);
+        e.state = 'flee';
+      } else {
+        e.body.velocity.x *= 0.7;
+        e.body.velocity.z *= 0.7;
+        if (d < 9) e.angle = Math.atan2(dz, dx);
+        e.state = 'idle';
+      }
+      return;
+    }
+    // 普通平民：玩家靠得很近/听到枪声才跑；远处继续走自己的路。
+    if (d < 10 || (e.awareness || 0) > 0.35) {
       const fleeX = e.body.position.x + (dx / d) * 14 + (Math.random() - 0.5) * 3;
       const fleeZ = e.body.position.z + (dz / d) * 14 + (Math.random() - 0.5) * 3;
       this._aiMoveTo(e, fleeX, fleeZ, (e.spec.speed || 5) * 1.2, dt);
@@ -12806,6 +12883,7 @@ _scanNearby() {
   //   PC 的 Tab 与移动端「互动」按钮因此不需要第二套逻辑。
   if (this.field && Array.isArray(this.field.stations)) {
     for (const st of this.field.stations) {
+      if (this.field.stationAvailable && !this.field.stationAvailable(st)) continue;
       const d = Math.hypot(p.body.position.x - st.x, p.body.position.z - st.z);
       if (d < (st.r || 4)) results.push({ kind: 'station', ref: st, dist: d, label: st.label || '互动' });
     }
@@ -20780,7 +20858,11 @@ save.save();
             const raidStory = this._pendingRaidStory || null;
             this._pendingRaidStory = null;
             const tellStory = raidStory || (willTell ? 'asaka.after_first' : null);
-            this.enterAsakaLocation('asaka_home', {
+            const _hr = CITY_ROOMS.asaka_home;
+            this.enterAsakaLocation('asaka_city', {
+              stage: 'free',
+              // 回据点 = 回到同一张城市地图里的住所门内，不重开小地图。
+              spawn: { x: _hr.x, z: _hr.z + _hr.d / 2 - 2.2, angle: 0 },
               debrief: tellStory ? null : this._postBattleDebrief(success, stats),
               story: tellStory,
             });
@@ -22035,17 +22117,6 @@ _bindCameraControls() {
       this.world._hint('门在身后锁上。灯是暖的，屋里只有你们。', 'p');
     }
     if (opts.story) setTimeout(() => this.playFieldStory(opts.story), opts.storyDelay || 900);
-    // ★ 走进土地管理部就进入买房章节；不再依赖“恰好点到柜台”才触发。
-    if (locationId === 'asaka_office' && this.asakaSave
-        && !(this.asakaSave.data.home && this.asakaSave.data.home.purchased)
-        && (this.asakaSave.data.partyRoster || []).length >= 2
-        && !this.asakaSave.hasSeenStory('asaka.purchase')) {
-      if (this._fieldStage() === 'to_meet' || this._fieldStage() === 'intro') this._setFieldStage('to_office', 'city');
-      setTimeout(() => {
-        if (!this.world || this.world.mapId !== 'asaka_office') return;
-        this.playFieldStory('asaka.purchase');
-      }, 800);
-    }
     // 进入现场就静默落一份 latest + anchor，避免“走到半路崩溃回原点”。
     try {
       this._captureAnchor();
@@ -22053,30 +22124,6 @@ _bindCameraControls() {
       this._syncAsakaParty();
       this.asakaSave.saveLatest({ label: '抵达现场', notify: false });
     } catch (_) {}
-    // 第一次进门：第一晚剧情（只播一次）。
-    if (locationId === 'asaka_home' && this.asakaSave && this.asakaSave.data.home && this.asakaSave.data.home.purchased
-        && !this.asakaSave.hasSeenStory('asaka.firstnight')) {
-      setTimeout(() => {
-        if (!this.world || this.world.mapId !== 'asaka_home') return;
-        this.playFieldStory('asaka.firstnight');
-      }, 700);
-    } else if (locationId === 'asaka_home' && this.asakaSave) {
-      // 打完第一次出战、从任何入口回到据点，都补一次“回来的人”。只播一次。
-      const ms = this.asakaSave.data.missions || {};
-      const doneFirst = !!(ms.done && ms.done.first_deployment);
-      const flags = this.asakaSave.data.flags || {};
-      if (doneFirst && !this.asakaSave.hasSeenStory('asaka.after_first')) {
-        setTimeout(() => {
-          if (!this.world || this.world.mapId !== 'asaka_home') return;
-          this.playFieldStory('asaka.after_first');
-        }, 1000);
-      } else if (flags.factory_done && !this.asakaSave.hasSeenStory('asaka.factory_after')) {
-        setTimeout(() => {
-          if (!this.world || this.world.mapId !== 'asaka_home') return;
-          this.playFieldStory('asaka.factory_after');
-        }, 1000);
-      }
-    }
     return true;
   }
 
@@ -22257,6 +22304,51 @@ _bindCameraControls() {
     return true;
   }
 
+  // ★ 走进大地图里的实体房间：住所/土地管理部/银行/神庙都在这一个世界里，
+  //   进门只切 currentRoom，不再 startMatch 小地图。
+  onFieldRoomEnter(roomId, prevRoom){
+    if (!roomId || !this.asakaSave) return;
+    const d = this.asakaSave.data;
+    if (roomId === 'asaka_home') {
+      try { this._recoverPartyAtHome(); } catch (e) { console.warn('[Asaka] 据点恢复失败', e); }
+      try { this._depositLootToStash(); } catch (e) { console.warn('[Asaka] 缴获入仓失败', e); }
+      try { this._recoverPlayerAtBase(); } catch (e) { console.warn('[Asaka] 玩家恢复失败', e); }
+      if (d.home && d.home.purchased && !this.asakaSave.hasSeenStory('asaka.firstnight')) {
+        setTimeout(() => {
+          if (this.field && this.field.currentRoom === 'asaka_home') this.playFieldStory('asaka.firstnight');
+        }, 450);
+      } else if (d.missions && d.missions.done && d.missions.done.first_deployment
+          && !this.asakaSave.hasSeenStory('asaka.after_first')) {
+        setTimeout(() => {
+          if (this.field && this.field.currentRoom === 'asaka_home') this.playFieldStory('asaka.after_first');
+        }, 500);
+      } else if (d.flags && d.flags.factory_done && !this.asakaSave.hasSeenStory('asaka.factory_after')) {
+        setTimeout(() => {
+          if (this.field && this.field.currentRoom === 'asaka_home') this.playFieldStory('asaka.factory_after');
+        }, 500);
+      }
+      return;
+    }
+    if (roomId === 'asaka_office') {
+      const bought = !!(d.home && d.home.purchased);
+      const roster = d.partyRoster || [];
+      if (!bought && roster.length >= 2 && !this.asakaSave.hasSeenStory('asaka.purchase')) {
+        setTimeout(() => {
+          if (this.field && this.field.currentRoom === 'asaka_office') this.playFieldStory('asaka.purchase');
+        }, 450);
+      }
+      return;
+    }
+    if (roomId === 'asaka_bank') {
+      const fl = d.flags || {};
+      if (fl.bank_lead && !fl.bank_met && !this.asakaSave.hasSeenStory('asaka.bank')) {
+        setTimeout(() => {
+          if (this.field && this.field.currentRoom === 'asaka_bank') this.playFieldStory('asaka.bank');
+        }, 450);
+      }
+    }
+  }
+
   // 当前任务目标 → 3D 光柱 + 小地图金点 + 顶部距离。目标由流程阶段决定，只有一个来源。
   refreshFieldObjective(){
     const f = this.field;
@@ -22342,15 +22434,11 @@ _bindCameraControls() {
       if (this.asakaSave.hasSeenStory('asaka.purchase')) return;
       const roster = d.partyRoster || [];
       if (roster.length < 2) return;
-      let stage = this._fieldStage();
-      if (stage === 'intro' || stage === 'to_meet') {
+      if (this._fieldStage() === 'intro' || this._fieldStage() === 'to_meet') {
         this._setFieldStage('to_office', 'city');
-        stage = 'to_office';
       }
-      if (stage === 'to_office') {
-        // 不在 Field.update 的同一帧销毁世界，延后一帧再传送。
-        setTimeout(() => this.enterAsakaLocation('asaka_office', { stage }), 0);
-      }
+      // 不再传送进小地图：土地管理部就在同一张城市地图里，玩家自己走进去。
+      if (this.world && this.world._hint) this.world._hint('登记大厅的门开着，直接走进去。', 'y');
     }
   }
 
@@ -22362,27 +22450,26 @@ _bindCameraControls() {
     const gold = (t) => { if (this.world && this.world._hint) this.world._hint(t, 'y'); };
     switch (action) {
       case 'city.office': {
-        let stage = this._fieldStage();
+        const stage = this._fieldStage();
         const roster = (this.asakaSave && this.asakaSave.data.partyRoster) || [];
-        // 队伍已经齐了但 flow 没推进（旧存档/演出中断）时，进土地管理部自动补到 to_office。
         if ((stage === 'intro' || stage === 'to_meet') && roster.length >= 2) {
           this._setFieldStage('to_office', 'city');
-          stage = 'to_office';
         }
         if (stage === 'intro' || stage === 'to_meet') {
           gold('登记大厅还开着，但你还没把凯特和玲娜找齐。先去市场口完成接头。');
           return;
         }
-        this.enterAsakaLocation('asaka_office', { stage });
+        gold('登记大厅的门开着，直接走进去。');
         return;
       }
       case 'city.temple':
-        this.enterAsakaLocation('asaka_temple');
+        gold('庙门开着，直接走进去。');
         return;
       case 'city.home': {
         const bought = !!(this.asakaSave && this.asakaSave.data.home && this.asakaSave.data.home.purchased);
         if (!bought) { gold('门是锁着的。先去土地管理部把房契办下来。'); return; }
-        this.enterAsakaLocation('asaka_home');
+        this.field?.syncCityDoor('asaka_home');
+        gold('门开着，直接走进去。');
         return;
       }
       case 'city.meet': {
@@ -22397,13 +22484,7 @@ _bindCameraControls() {
           gold('银行的门开着。但你手上还没有什么值得存进去的东西。');
           return;
         }
-        // 第一次去银行：先播共通章「存款的客人」；之后才进门。
-        const seenBank = this.asakaSave && this.asakaSave.hasSeenStory('asaka.bank');
-        if (!seenBank && !flags.bank_met) {
-          this.playFieldStory('asaka.bank');
-          return;
-        }
-        this.enterAsakaLocation('asaka_bank', { stage: this._fieldStage() });
+        gold('银行门开着，直接走进去。');
         return;
       }
       case 'city.buwen': {
@@ -22450,24 +22531,34 @@ _bindCameraControls() {
       }
       case 'office.clerk': {
         const bought = !!(this.asakaSave && this.asakaSave.data.home && this.asakaSave.data.home.purchased);
+        const clerkAlive = !!(this.field && this.field.findRoomNpc && this.field.findRoomNpc('办事员'));
         if (bought) {
-          if (f) f.showChoice({ title: '办事窗口', text: '办事员抬头看了你一眼，又低头去粘那张价目表。\n“房契已经写好了。别弄丢。补办要钱，也很麻烦。”', options: [], closeLabel: '离开' });
+          if (f) f.showChoice({
+            title: '办事窗口',
+            text: clerkAlive
+              ? '办事员抬头看了你一眼，又低头去粘那张价目表。\n“房契已经写好了。别弄丢。补办要钱，也很麻烦。”'
+              : '窗口后面没有人。价目表被一块石头压着，墨迹已经干了。',
+            options: [], closeLabel: '离开',
+          });
           return;
         }
         this.playFieldStory('asaka.purchase');
         return;
       }
       case 'office.exit':
-        this.enterAsakaLocation('asaka_city', { stage: this._fieldStage(), spawn: { x: ASAKA_SITES.officeDoor.x, z: ASAKA_SITES.officeDoor.z + 4, angle: Math.PI } });
+        this.field?.placePlayerOutside('asaka_office');
+        gold('你走出了登记大厅。');
         return;
       case 'temple.exit':
-        this.enterAsakaLocation('asaka_city', { stage: this._fieldStage(), spawn: { x: ASAKA_SITES.templeDoor.x + 4, z: ASAKA_SITES.templeDoor.z, angle: Math.PI / 2 } });
+        this.field?.placePlayerOutside('asaka_temple');
+        gold('你走出了神庙。');
         return;
       case 'temple.altar':
         this.openHomePanel('shrine');
         return;
       case 'bank.exit':
-        this.enterAsakaLocation('asaka_city', { stage: this._fieldStage(), spawn: { x: ASAKA_SITES.bankDoor.x, z: ASAKA_SITES.bankDoor.z + 4, angle: Math.PI } });
+        this.field?.placePlayerOutside('asaka_bank');
+        gold('你走出了银行。');
         return;
       case 'bank.teller': {
         if (!f) return;
@@ -22525,7 +22616,7 @@ _bindCameraControls() {
           {
             label: '出门 · 去街区走走',
             hint: '街上只有平民。不会有人先开枪。',
-            run: () => this.enterAsakaLocation('asaka_city', { stage: this._fieldStage(), spawn: { x: ASAKA_SITES.homeDoor.x, z: ASAKA_SITES.homeDoor.z + 4, angle: 0 } }),
+            run: () => { this.field?.placePlayerOutside('asaka_home'); },
           },
           {
             label: '出战准备',
@@ -22541,7 +22632,7 @@ _bindCameraControls() {
           });
         }
         f.showChoice({
-          title: '大门 · 已反锁',
+          title: '大门',
           text: '门从里面反锁着。\n要开锁吗？——只是到街区里走走，或者召集队伍出战，都可以；门后的灯会一直留着。',
           options: doorOptions,
         });
@@ -22891,7 +22982,12 @@ _bindCameraControls() {
     this._setActiveInventory('asaka');
     this._syncAsakaInventory();
     this._syncAsakaParty();
-    return this.enterAsakaLocation('asaka_home', { debrief: opts.debrief });
+    const hr = CITY_ROOMS.asaka_home;
+    return this.enterAsakaLocation('asaka_city', {
+      stage: 'free',
+      spawn: { x: hr.x, z: hr.z + hr.d / 2 - 2.2, angle: 0 },
+      debrief: opts.debrief,
+    });
   }
 
   // 面板（仓库/终端/队伍/休息/供奉）：由 3D 交互站点打开，不再承担“据点主界面”。
@@ -23358,14 +23454,21 @@ _bindCameraControls() {
     let loc = 'asaka_city';
     let spawn = null;
     const anchor = d.flow && d.flow.anchor;
-    const _anchorMaps = ['asaka_city', 'asaka_home', 'asaka_office', 'asaka_temple', 'asaka_bank'];
+    const _cityRooms = CITY_ROOMS;
     if (stage === 'free' || stage === 'deploy') {
-      loc = homeOwned ? 'asaka_home' : 'asaka_city';
-      spawn = null;
-    } else if (anchor && _anchorMaps.includes(anchor.mapId)) {
-      // 回到离开时的现场/位置，而不是每次从城南原点开始。
-      loc = anchor.mapId;
-      spawn = (loc === 'asaka_home') ? null : { x: anchor.x, z: anchor.z, angle: anchor.angle || 0 };
+      // 据点已经内嵌在城市地图里：读档直接进住所房间，不重开小地图。
+      if (homeOwned) {
+        const hr = _cityRooms.asaka_home;
+        spawn = { x: hr.x, z: hr.z + hr.d / 2 - 2.2, angle: 0 };
+      }
+    } else if (anchor && anchor.mapId && _cityRooms[anchor.mapId]) {
+      // 旧存档锚点是室内小地图：映射成城市里对应房间的门内坐标。
+      const hr = _cityRooms[anchor.mapId];
+      spawn = { x: hr.x, z: hr.z + hr.d / 2 - 2.2, angle: 0 };
+    } else if (anchor && anchor.mapId === 'asaka_city') {
+      spawn = { x: anchor.x, z: anchor.z, angle: anchor.angle || 0 };
+    } else {
+      spawn = this._citySpawnForStage(stage);
     }
     await this.enterAsakaLocation(loc, { stage, spawn });
     // 读档后校正“当前主线”，避免任务栏还指着上一个检查站。
@@ -23446,14 +23549,20 @@ _bindCameraControls() {
     const p = w && w.player;
     if (!w || !p || !p.body || !w.peaceful) return;
     const id = chapter && chapter.id;
+    const field = w.field;
+    const roomId = id === 'asaka.purchase' ? 'asaka_office'
+      : (id === 'asaka.firstnight' ? 'asaka_home'
+        : (id === 'asaka.yukino_route' ? 'asaka_bank' : null));
+    const room = roomId && field && field.getRoom ? field.getRoom(roomId) : null;
     let yaw = Number.isFinite(p.angle) ? p.angle : 0;
-    // 关键章节固定站位：避免玩家站在柜台侧面/门外时“对着一团空气”。
-    if (id === 'asaka.purchase' && w.mapId === 'asaka_office') {
-      p.body.position.x = 0; p.body.position.z = 7.0; yaw = 0;
-    } else if (id === 'asaka.firstnight' && w.mapId === 'asaka_home') {
-      p.body.position.x = 0; p.body.position.z = 9.2; yaw = 0;
-    } else if (id === 'asaka.yukino_route' && w.mapId === 'asaka_bank') {
-      p.body.position.x = 0; p.body.position.z = -6.6; yaw = 0;
+    if (room) {
+      // 关键章节固定在房间南侧、面朝屋内；不再用旧室内小地图的 0,7.0 坐标。
+      p.body.position.x = room.x;
+      p.body.position.z = room.z + room.d / 2 - 3.2;
+      yaw = 0;
+    } else if (id === 'asaka.bank' && field && field.currentRoom === 'asaka_bank') {
+      const br = field.getRoom('asaka_bank');
+      p.body.position.x = br.x; p.body.position.z = br.z + 2.5; yaw = 0;
     }
     p.body.velocity.x = 0; p.body.velocity.z = 0; p.body.wake();
     p.angle = yaw;
@@ -23461,47 +23570,52 @@ _bindCameraControls() {
     if (ctl) {
       ctl.yaw = yaw;
       ctl.pitch = -0.03;
-      // 世界马上要暂停，必须在这里把相机目标也挪到新站位，否则镜头会留在旧位置。
       const footY = p.body.position.y - (p.body.halfH || 0.9);
       ctl.follow(p.body.position.x, footY + (p.camHeight || 1.55), p.body.position.z);
     }
     const fx = Math.sin(yaw), fz = -Math.cos(yaw);
     const rx = Math.cos(yaw), rz = Math.sin(yaw);
-    const field = w.field;
-    const place = (n, x, z) => {
+    const placeStatic = (n, x, z) => {
       if (!n || !n.group) return;
       n.x = x; n.z = z;
       n.group.position.set(x, 0, z);
       n.group.rotation.y = Math.atan2(p.body.position.z - z, p.body.position.x - x);
     };
-    // 指定 NPC：买房=办事员，雪乃线=雪乃；接头=凯特/玲娜（还没入队时的静态 NPC）。
-    let npc = null;
-    if (field && Array.isArray(field.npcs)) {
-      if (id === 'asaka.purchase') npc = field.npcs.find(n => n.name === '办事员');
-      else if (id === 'asaka.yukino_route') npc = field.npcs.find(n => n.name === '二里缘雪乃');
-      // 兜底：室内 NPC 缺失时现场生成一个，绝不让买房剧情对着空气演。
-      if (!npc && id === 'asaka.purchase') {
-        npc = field._spawnPerson(p.body.position.x, p.body.position.z - 2.4,
-          { name: '办事员', color: 0x55514a, charId: null });
-        if (npc) field.npcs.push(npc);
-      } else if (!npc && id === 'asaka.yukino_route') {
-        npc = field._spawnPerson(p.body.position.x, p.body.position.z - 2.4,
-          { name: '二里缘雪乃', color: 0x4a5a6a, prazer: true, charId: 'yukino' });
-        if (npc) field.npcs.push(npc);
-      }
-      if (npc) {
-        let nx = p.body.position.x + fx * 2.4;
-        let nz = p.body.position.z + fz * 2.4;
-        if (w._pointBlocked(nx, 1.2, nz, 0.35)) { nx = p.body.position.x + fx * 1.8; nz = p.body.position.z + fz * 1.8; }
-        place(npc, nx, nz);
-      }
-      if (id === 'asaka.meet') {
-        const kate = field.npcs.find(n => n.charId === 'kate');
-        const lingna = field.npcs.find(n => n.charId === 'lingna');
-        const base = p.body.position;
-        if (kate) place(kate, base.x + fx * 2.1 - rx * 1.35, base.z + fz * 2.1 - rz * 1.35);
-        if (lingna) place(lingna, base.x + fx * 2.1 + rx * 1.35, base.z + fz * 2.1 + rz * 1.35);
-      }
+    const placeEntity = (e, x, z) => {
+      if (!e || !e.body) return;
+      e.body.position.x = x; e.body.position.z = z;
+      e.body.velocity.x = 0; e.body.velocity.z = 0;
+      e.body.wake();
+      e.home = { x, z };
+      e.angle = Math.atan2(p.body.position.z - z, p.body.position.x - x);
+      e.state = 'idle';
+    };
+    // 指定 NPC：买房=办事员，雪乃线=雪乃；它们是可被杀死/可站位的真实实体。
+    let ent = null;
+    if (field && id === 'asaka.purchase') {
+      ent = field.ensureRoomNpc && field.ensureRoomNpc('asaka_office', '办事员', { pos: { x: p.body.position.x, z: p.body.position.z - 2.4 }, color: 0x55514a, angle: Math.PI / 2 });
+    } else if (field && id === 'asaka.yukino_route') {
+      ent = field.ensureRoomNpc && field.ensureRoomNpc('asaka_bank', '二里缘雪乃', { pos: { x: p.body.position.x, z: p.body.position.z - 2.4 }, color: 0x4a5a6a, angle: Math.PI / 2 });
+    } else if (field && id === 'asaka.bank') {
+      ent = field.ensureRoomNpc && field.ensureRoomNpc('asaka_bank', '二里缘雪乃', { pos: { x: p.body.position.x, z: p.body.position.z - 2.4 }, color: 0x4a5a6a, angle: Math.PI / 2 });
+    }
+    if (ent) {
+      let nx = p.body.position.x + fx * 2.4;
+      let nz = p.body.position.z + fz * 2.4;
+      if (w._pointBlocked(nx, 1.2, nz, 0.35)) { nx = p.body.position.x + fx * 1.8; nz = p.body.position.z + fz * 1.8; }
+      placeEntity(ent, nx, nz);
+    }
+    if (field && Array.isArray(field.npcs) && id === 'asaka.meet') {
+      const kate = field.npcs.find(n => n.charId === 'kate');
+      const lingna = field.npcs.find(n => n.charId === 'lingna');
+      const base = p.body.position;
+      if (kate) placeStatic(kate, base.x + fx * 2.1 - rx * 1.35, base.z + fz * 2.1 - rz * 1.35);
+      if (lingna) placeStatic(lingna, base.x + fx * 2.1 + rx * 1.35, base.z + fz * 2.1 + rz * 1.35);
+    }
+    if (field && Array.isArray(field.npcs) && (id === 'asaka.buwen' || id === 'asaka.krona')) {
+      const who = id === 'asaka.buwen' ? 'buwen' : 'krona';
+      const npc = field.npcs.find(n => n.charId === who);
+      if (npc) placeStatic(npc, p.body.position.x + fx * 2.3, p.body.position.z + fz * 2.3);
     }
   }
 
@@ -23631,6 +23745,9 @@ _bindCameraControls() {
     if (_stageMap[chapterId]) {
       const _loc = this.world && this.world.mapId === 'asaka_home' ? 'home' : 'city';
       this._setFieldStage(_stageMap[chapterId], _loc);
+    }
+    if (chapterId === 'asaka.purchase') {
+      try { this.field?.syncCityDoor?.('asaka_home'); } catch (_) {}
     }
     // ★ 章节结束后校正当前主线：新任务刚 start，旧任务可能还占着 current。
     try { if (this.world && this.world.missions) this.world.missions.reconcileCurrent(); } catch (_) {}

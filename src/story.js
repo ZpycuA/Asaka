@@ -196,11 +196,38 @@ export class StoryPlayer {
     this._bound = true;
     this.root.addEventListener('pointerdown', (ev) => {
       if (ev.target.closest('button')) return;
+      if (ev.target.closest('#story-summary,#story-gate,#story-choices')) return;
       if (this._rhythm && (this._rhythm.open || this._rhythm._result)) return;
       if (this._summaryOpen || (this._gatePending && this.elGate && this.elGate.classList.contains('on'))) return;
+      // ★ 按下先记录：拖动=转头，轻点=推进。两者不冲突。
+      this._lookDrag = {
+        id: ev.pointerId, x: ev.clientX, y: ev.clientY,
+        lastX: ev.clientX, lastY: ev.clientY,
+        moved: 0, at: performance.now(),
+      };
+      try { this.root.setPointerCapture(ev.pointerId); } catch (_) {}
       ev.preventDefault();
-      this._advance();
     });
+    this.root.addEventListener('pointermove', (ev) => {
+      const d = this._lookDrag;
+      if (!d || d.id !== ev.pointerId) return;
+      const dx = ev.clientX - d.lastX;
+      const dy = ev.clientY - d.lastY;
+      d.lastX = ev.clientX; d.lastY = ev.clientY;
+      d.moved += Math.abs(dx) + Math.abs(dy);
+      if (d.moved > 3) this._lookCamera(dx * 1.8, dy * 1.8);
+      ev.preventDefault();
+    });
+    const endLook = (ev) => {
+      const d = this._lookDrag;
+      if (!d || d.id !== ev.pointerId) return;
+      this._lookDrag = null;
+      const tap = d.moved < 8 && performance.now() - d.at < 650;
+      ev.preventDefault();
+      if (tap) this._advance();
+    };
+    this.root.addEventListener('pointerup', endLook);
+    this.root.addEventListener('pointercancel', (ev) => { this._lookDrag = null; });
     window.addEventListener('keydown', (ev) => {
       if (!this.playing) return;
       if (this._rhythm && (this._rhythm.open || this._rhythm._result)) return;
@@ -388,7 +415,27 @@ export class StoryPlayer {
     if (_noSave) _noSave.textContent = '此刻不能离开 · ← → 转头';
     if (this.elKnot) this.elKnot.classList.remove('auto');
     this._showNode(this.nodeId);
+    this._startCastTimer();
     return true;
+  }
+
+  _startCastTimer(){
+    if (this._castTimer) clearInterval(this._castTimer);
+    this._castTimer = setInterval(() => {
+      if (!this.playing || this._summaryOpen) return;
+      const w = this.app && this.app.world;
+      if (w && typeof w._animateStoryCast === 'function') {
+        try { w._animateStoryCast(0.06); } catch (_) {}
+      }
+    }, 60);
+  }
+
+  _stopCastTimer(){
+    if (this._castTimer) { clearInterval(this._castTimer); this._castTimer = null; }
+    const w = this.app && this.app.world;
+    if (w && typeof w._clearStoryCast === 'function') {
+      try { w._clearStoryCast(); } catch (_) {}
+    }
   }
 
   _showNode(nodeId){
@@ -416,6 +463,7 @@ export class StoryPlayer {
     this.elSpeaker.textContent = speaker;
     this.elSpeaker.classList.toggle('narration', !speaker);
     this.root.dataset.speaker = speaker ? 'character' : 'narration';
+    try { this.app.world?.setStorySpeaker?.(speaker || ''); } catch (_) {}
     // ★ 语音三接口：node.voice.audio（本地文件）→ node.voice.tts（远端）→ 浏览器朗读。
     //   同一节点只自动播一次，不提供“重新听”。
     this._speak(node);
@@ -438,7 +486,9 @@ export class StoryPlayer {
     if (this.chapter && this.chapter.voice === false) return;
     const v = node.voice && typeof node.voice === 'object' ? node.voice : {};
     if (v.enabled === false) return;
-    const text = this._pick(v.text || node.text || '');
+    const raw = this._pick(v.text || node.text || '');
+    // ★ 只朗读“括号外的真正台词”：括号里是动作/神情描写，不应念出来。
+    const text = this._spokenText(raw);
     if (!text) return;
     const speaker = this._pick(node.speaker || '');
     // 旁白不自动朗读；只有角色台词或显式 voice.text/audio 才出声。
@@ -465,6 +515,16 @@ export class StoryPlayer {
       } catch (_) {}
     }
     this._browserSpeak(text, v);
+  }
+
+  // 去掉 （动作/神情） 与 (动作/神情)，只留真正说出口的句子。
+  _spokenText(text){
+    return String(text || '')
+      .replace(/（[^）]*）/g, '')
+      .replace(/\([^)]*\)/g, '')
+      .replace(/【[^】]*】/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
   }
 
   _browserSpeak(text, v = {}){
@@ -780,6 +840,7 @@ export class StoryPlayer {
     }
     this.playing = false;
     this.typing = false;
+    this._stopCastTimer();
     if (this._typeTimer) { clearInterval(this._typeTimer); this._typeTimer = null; }
     this.elChoices.classList.remove('on');
     this.elNext.classList.remove('on');
@@ -847,6 +908,7 @@ export class StoryPlayer {
   }
 
   _teardown(){
+    this._stopCastTimer();
     const chapterId = this.chapter ? this.chapter.id : null;
     document.getElementById('story-ui')?.classList.remove('on');
     document.getElementById('game-screen')?.classList.remove('story-mode');
@@ -871,6 +933,7 @@ export class StoryPlayer {
   // 中途退出战局/回大厅：不写任何存档，只清理演出状态。
   abort(){
     if (!this.playing && !this._summaryOpen && !this._gatePending) return;
+    this._stopCastTimer();
     this.playing = false;
     this._summaryOpen = false;
     this.typing = false;
