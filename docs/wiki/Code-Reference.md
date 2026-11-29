@@ -705,5 +705,8 @@ _aiMoveTo(enemy, tx, tz, speed, dt)
 - 战斗记录：`_onMatchEnd` 把主模式日志压成纯数据写入 `data.lastReport`；死亡结算页可看回放/记录，回据点后可在终端回看。
 - 背叛：`_triggerBetrayal()` 写入 `data.betrayal`；结算/退出/读档时 `_applyBetrayalOutcome()` 让幸存者永久离队，不随读档复活。
 - 队友现场行为：`AISystem._updateFieldCompanion()` 负责和平现场的列队跟随/让路/门口不堵人/抚摸反应；`FieldSystem.petCompanion()` 只播头顶气泡和轻跳，不再打开队伍面板。
+- 据点入口：主大厅不再有「据点」菜单项；`ASAKA_SITES.homeDoor` 在地图上是带实体门扇的建筑，`city.home` 在没买房时提示锁门，买房后进入 `asaka_home`。
+- 剧情摆位：`GameApp._stageStoryCast()` 把说话 NPC 放正面 2.4m、队友放正面左右；`StoryPlayer` 支持方向键/◀ ▶ 转头，不推进台词。
+- AI 可读性：`HUDSystem._renderAIStatus()` 在 24m 内显示 AI 状态（换弹/没弹/救治/眩晕/倒地/搜索…）；`AISystem._combat()` 对“友军挡枪线”和“长时间不开火”有侧移/切近战/强制点射的破僵直逻辑。
 - 设置快照：`ModeSettings.capture/apply`；旧 `save.data.flags.profileConfig` 只在首次升级时迁移到 Straight 快照，之后不再读写。
 - 剧情数据扩展：在 `src/story/` 新建章节文件，保持 `{ id,title,start,autoSaveNode,nodes }` 结构，并在 `story.js` 的 `getStoryChapter` 注册；计划树节点在 `asaka-plan.js` 增加，并把重要节点 id 加进 `asakaSave.js` 的 `KEY_NODES`。

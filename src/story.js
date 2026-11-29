@@ -56,6 +56,10 @@ export class StoryPlayer {
 #story-timer i{display:block;height:100%;width:100%;background:linear-gradient(90deg,#e7b85f,#ff5f8f);transition:width .1s linear}
 #story-timer-label{display:none;font-size:9px;letter-spacing:2px;color:#d8b06a;margin-top:3px}
 #story-timer-label.on{display:block}
+#story-look{position:absolute;top:calc(7vh + 44px);right:26px;z-index:6;display:none;gap:6px;pointer-events:auto}
+#story-ui.on #story-look{display:flex}
+#story-look button{width:38px;height:32px;border-radius:6px;border:1px solid rgba(216,170,80,.35);background:rgba(10,12,16,.72);color:#ffe0a0;font-family:inherit;font-size:13px;cursor:pointer}
+#story-look button:active{background:rgba(120,80,30,.5)}
 .story-choice.locked{opacity:.38;cursor:not-allowed;filter:grayscale(.5)}
 .story-choice .sc-why{font-size:9px;color:#a9895e;margin-left:auto}
 #story-summary{position:absolute;inset:0;z-index:160;display:none;align-items:center;justify-content:center;background:rgba(3,5,8,.72);backdrop-filter:blur(6px)}
@@ -152,6 +156,11 @@ export class StoryPlayer {
       });
     }
     this.elSummary = document.getElementById('story-summary');
+    if (this.elSummary) {
+      this.elSummary.addEventListener('pointerdown', (ev) => {
+        if (ev.target === this.elSummary) { ev.preventDefault(); this._closeSummary(); }
+      });
+    }
     if (!document.getElementById('story-gate')) {
       const gate = document.createElement('div');
       gate.id = 'story-gate';
@@ -166,6 +175,20 @@ export class StoryPlayer {
     }
     this.elGate = document.getElementById('story-gate');
     this.elGateReason = document.getElementById('gate-reason');
+    // ★ 3D 剧情转头按钮（移动端/鼠标也能用）：方向键与本按钮共用 _lookCamera。
+    if (!document.getElementById('story-look')) {
+      const look = document.createElement('div');
+      look.id = 'story-look';
+      look.innerHTML = '<button type="button" data-look="-1" title="向左转头">◀</button><button type="button" data-look="1" title="向右转头">▶</button>';
+      this.root.appendChild(look);
+      look.querySelectorAll('button').forEach(btn => {
+        btn.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+        btn.addEventListener('click', (ev) => {
+          ev.preventDefault(); ev.stopPropagation();
+          this._lookCamera(Number(btn.dataset.look) * 70, 0);
+        });
+      });
+    }
   }
 
   _bindDom(){
@@ -182,6 +205,14 @@ export class StoryPlayer {
       if (!this.playing) return;
       if (this._rhythm && (this._rhythm.open || this._rhythm._result)) return;
       if (this._summaryOpen || (this.elGate && this.elGate.classList.contains('on'))) return;
+      // ★ 3D 剧情允许转头看人：方向键只转镜头，不推进台词。
+      if (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight' || ev.key === 'ArrowUp' || ev.key === 'ArrowDown') {
+        const dx = ev.key === 'ArrowLeft' ? -70 : (ev.key === 'ArrowRight' ? 70 : 0);
+        const dy = ev.key === 'ArrowUp' ? -45 : (ev.key === 'ArrowDown' ? 45 : 0);
+        this._lookCamera(dx, dy);
+        ev.preventDefault();
+        return;
+      }
       if (ev.key === ' ' || ev.key === 'Enter') {
         ev.preventDefault();
         this._advance();
@@ -196,6 +227,12 @@ export class StoryPlayer {
   }
 
   isPlaying(){ return this.playing; }
+
+  _lookCamera(dx, dy){
+    const w = this.app && this.app.world;
+    const ctl = w && w.engine && w.engine.cameraCtl;
+    if (ctl) ctl.rotate(Number(dx) || 0, Number(dy) || 0);
+  }
 
   _pick(value){
     if (value == null) return '';
@@ -347,6 +384,8 @@ export class StoryPlayer {
     if (mobile) mobile.style.display = 'none';
     if (document.pointerLockElement) { try { document.exitPointerLock(); } catch (_) {} }
     if (this.elTitle) this.elTitle.textContent = this._pick(chapter.title);
+    const _noSave = this.root.querySelector('.story-no-save');
+    if (_noSave) _noSave.textContent = '此刻不能离开 · ← → 转头';
     if (this.elKnot) this.elKnot.classList.remove('auto');
     this._showNode(this.nodeId);
     return true;

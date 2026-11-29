@@ -1611,10 +1611,43 @@ export const AISystem = {
     if (enemy.burstCount === undefined) enemy.burstCount = 0;
     if (enemy.burstCooldown === undefined) enemy.burstCooldown = 0;
 
+    // ★ 面对面僵持：双方枪线里都有自己人时，旧版只会把 fireCd 推后，结果两边站着对看。
+    //   被友军挡住超过 1.2 秒就侧移拉枪线；贴脸则直接切近战。绝不站着“比谁先眨眼”。
+    let lineBlocked = false;
+    try {
+      lineBlocked = !!(world._hasFriendlyInLine && world._hasFriendlyInLine(enemy, target));
+    } catch (_) {}
+    if (lineBlocked) {
+      enemy._lineBlockedT = (enemy._lineBlockedT || 0) + dt;
+      if (enemy._lineBlockedT > 1.2) {
+        enemy._lineBlockedT = 0;
+        const _tdx = target.body.position.x - enemy.body.position.x;
+        const _tdz = target.body.position.z - enemy.body.position.z;
+        const _td = Math.hypot(_tdx, _tdz) || 1;
+        if (_td <= 3.4 && enemy.weapons && enemy.weapons.melee) {
+          enemy.currentSlot = 'melee';
+          enemy.weapon = enemy.weapons.melee;
+          enemy.state = 'melee';
+          enemy.stateT = 0;
+          enemy._weaponLock = world.time + 0.35;
+        } else {
+          const side = enemy._lineSide || (Math.random() < 0.5 ? 1 : -1);
+          enemy._lineSide = side;
+          world._aiMoveTo(enemy,
+            enemy.body.position.x - (_tdz / _td) * side * 4.2,
+            enemy.body.position.z + (_tdx / _td) * side * 4.2,
+            (enemy.spec.speed || 4.8) * 1.25, dt);
+        }
+      }
+    } else {
+      enemy._lineBlockedT = 0;
+    }
+
     if (enemy.burstCooldown > 0) {
       enemy.burstCooldown -= dt;
-    } else if (enemy.fireCd <= 0 && enemy.weapon && !enemy.weapon.disabled && enemy.weapon.loaded.qty > 0 && !(enemy.stunnedUntil && world.time < enemy.stunnedUntil)) {
+    } else if (enemy.fireCd <= 0 && !lineBlocked && enemy.weapon && !enemy.weapon.disabled && enemy.weapon.loaded.qty > 0 && !(enemy.stunnedUntil && world.time < enemy.stunnedUntil)) {
       world.enemyFire(enemy, target);
+      enemy._lastFireAt = world.time;
       enemy._burstSpread = Math.min(2.2, (enemy._burstSpread || 1) + 0.22);
       enemy.burstCount++;
 
@@ -1678,6 +1711,23 @@ export const AISystem = {
     } else if (w) {
       enemy._reloadTimer = aiReload;
       enemy._isReloading = false;
+    }
+
+    // ★ 长时间一枪不放（换弹卡住/双方都在等对方先露头/弹匣记账异常）：
+    //   空弹就拔近战压上去，有弹就强制打一个点射，打破“面对面站桩”。
+    const _idleFor = world.time - (enemy._lastFireAt || 0);
+    if (_idleFor > 5 && dist < 32 && !enemy._isReloading
+        && !(enemy.stunnedUntil && world.time < enemy.stunnedUntil)) {
+      if ((!w || w.loaded.qty <= 0) && enemy.weapons && enemy.weapons.melee) {
+        enemy.currentSlot = 'melee';
+        enemy.weapon = enemy.weapons.melee;
+        enemy.state = 'melee';
+        enemy.stateT = 0;
+        enemy._weaponLock = world.time + 0.3;
+      } else if (w && w.loaded.qty > 0 && !lineBlocked) {
+        world.enemyFire(enemy, target);
+        enemy._lastFireAt = world.time;
+      }
     }
   },
 

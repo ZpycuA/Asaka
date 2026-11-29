@@ -12,7 +12,6 @@
 
 import { PlanTree } from './plantree.js';
 import { getPlanNode } from './story/asaka-plan.js';
-import { ASAKA_SITES } from './asaka/sites.js';
 
 export class TitleScreen {
   constructor(app){
@@ -49,7 +48,6 @@ export class TitleScreen {
       <nav class="title-nav">
         ${item('title-new', '开始游戏', 'NEW GAME', '从城南旧公路，走进这座城')}
         ${item('title-continue', '继续游戏', 'CONTINUE', '回到上次停下的地方')}
-        ${item('title-home', '据点', 'HOME BASE', '那间还亮着灯的旧仓库')}
         ${item('title-plan', '计划树', 'PLAN TREE', '看看你走到了哪一根枝上')}
         ${item('title-straight', 'Straight 模式', 'STRAIGHT', '不写故事，只写弹道')}
         ${item('title-about', '关于', 'ABOUT', '')}
@@ -66,7 +64,6 @@ export class TitleScreen {
     this._bound = true;
     this.root.querySelector('#title-new')?.addEventListener('click', () => this._startNew());
     this.root.querySelector('#title-continue')?.addEventListener('click', () => this._continue());
-    this.root.querySelector('#title-home')?.addEventListener('click', () => this._openHome());
     this.root.querySelector('#title-plan')?.addEventListener('click', () => this.planTree.show());
     this.root.querySelector('#title-straight')?.addEventListener('click', () => this.app.enterStraightLobby());
     this.root.querySelector('#title-about')?.addEventListener('click', () => this.app.openAbout());
@@ -93,14 +90,6 @@ export class TitleScreen {
       note.textContent = has
         ? (latest ? '上一次离开时 · ' + this._time(latest.at) : '回到你上次停下的地方')
         : '还没有人在这座城里住下';
-    }
-    const homeBtn = this.root.querySelector('#title-home');
-    if (homeBtn) {
-      const owned = !!(save && save.data && save.data.home && save.data.home.purchased);
-      homeBtn.disabled = !owned;
-      homeBtn.classList.toggle('locked', !owned);
-      const noteEl = homeBtn.querySelector('.ti-note');
-      if (noteEl) noteEl.textContent = owned ? '那间还亮着灯的旧仓库' : '买下城北的房子之后';
     }
     const hint = this.root.querySelector('#title-save-hint');
     if (hint) {
@@ -228,16 +217,6 @@ export class TitleScreen {
   _continue(){
     if (!this.app.asakaSave || !this.app.asakaSave.hasSave()) return;
     this.app.continueAsaka();
-  }
-
-  _openHome(){
-    const save = this.app.asakaSave;
-    if (!save || !save.data.home || !save.data.home.purchased) return;
-    // 据点不是菜单：回到城北街上，自己走到门口；门在进去后反锁。
-    this.app.enterAsakaLocation('asaka_city', {
-      stage: 'free',
-      spawn: { x: ASAKA_SITES.homeDoor.x, z: ASAKA_SITES.homeDoor.z + 6, angle: 0 },
-    });
   }
 
   // 关于页：引擎、游戏、世界观入口、制作者与授权。

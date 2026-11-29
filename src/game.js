@@ -16066,7 +16066,6 @@ _trySearchContainer(){
     this._spawnSpark(enemy.body.position.x, eyeY, enemy.body.position.z);
 
     // ★ 反光不只是一个装饰：看到反光的人会判断“有狙击手在瞄”，并立刻躲避/拉开。
-    const p = this.player;
     if (enemy.isAlly) {
       // 我方狙击手的反光暴露给敌方：附近有视线的敌人先找掩体，而不是继续站着对枪。
       for (const e of this.enemies) {
@@ -18445,6 +18444,7 @@ document.getElementById('device-panel')?.remove();
 document.getElementById('boss-bar')?.remove();
 document.getElementById('boss-speech')?.remove();
 document.getElementById('scope-overlay')?.remove();
+document.getElementById('ai-status-layer')?.remove();
 if (this.asce) this._removeAsceFx(this.asce);
 // 即使本局没有 Assee，也要清掉残留的波动环/HUD/语音字幕
 if (this._pspaceWaves && this._pspaceWaves.length) {
@@ -23234,14 +23234,24 @@ _bindCameraControls() {
           touch();
         }
         if (!seen('asaka.purchase')) { save.data.storySeen['asaka.purchase'] = true; touch(); }
-        if (d.missions.active.opening_home) { delete d.missions.active.opening_home; touch(); }
-        if (!d.missions.done.opening_home) { d.missions.done.opening_home = { at: Date.now(), stage: 0 }; touch(); }
         if (!firstNightDone) {
+          // ★ 买完房只是“拿到钥匙”，任务还没结束：把 opening_home 停在第 4 阶段
+          //   “走到住所门口，进门”，第一晚演完才 complete 并开第一次出战。
+          if (d.missions.done.opening_home) { delete d.missions.done.opening_home; touch(); }
+          const inst = d.missions.active.opening_home || (d.missions.active.opening_home = { stage: 3, startedAt: Date.now() });
+          if ((inst.stage || 0) < 3) { inst.stage = 3; touch(); }
+          if (d.missions.current !== 'opening_home') {
+            d.missions.current = 'opening_home';
+            touch();
+          }
+          if (d.missions.active.first_deployment) { delete d.missions.active.first_deployment; touch(); }
           if (d.flow.stage !== 'to_home' && d.flow.stage !== 'free' && d.flow.stage !== 'deploy') {
             d.flow.stage = 'to_home'; touch();
           }
-        } else if (d.flow.stage !== 'free' && d.flow.stage !== 'deploy') {
-          d.flow.stage = 'free'; touch();
+        } else {
+          if (d.missions.active.opening_home) { delete d.missions.active.opening_home; touch(); }
+          if (!d.missions.done.opening_home) { d.missions.done.opening_home = { at: Date.now(), stage: 3 }; touch(); }
+          if (d.flow.stage !== 'free' && d.flow.stage !== 'deploy') { d.flow.stage = 'free'; touch(); }
         }
       }
     }
@@ -23424,12 +23434,79 @@ _bindCameraControls() {
     this._syncAsakaParty();
     const loc = this.world && this.world.mapId ? this.world.mapId : null;
     this.asakaSave.beginStory(chapter.id, { location: loc, stage: this._fieldStage() });
-    // 演出内所有 NPC/队友都应该在镜头里：把队伍聚到玩家身后，而不是留在门口。
+    // ★ 3D 剧情先“摆镜头”：把本章说话的人和队友放到玩家正面，而不是背后/墙后。
+    try { this._stageStoryCast(chapter); } catch (e) { console.warn('[Story] 摆位失败', e); }
     try { this._gatherPartyForStory(); } catch (e) { console.warn('[Story] 聚拢队友失败', e); }
   }
 
-  // ★ 剧情开始：把真实队友实体挪到玩家身侧/身后，面朝玩家。
-  //   他们不会在剧情里乱走（世界已暂停），但至少“一起进了这间屋子”。
+  // ★ 剧情摆位：玩家不动，但先把本章相关的 NPC 摆到正面 2.4m，
+  //   队友摆在左右前侧；镜头/身体朝向一起转过去。这样第一人称也能看到表情/动作。
+  _stageStoryCast(chapter){
+    const w = this.world;
+    const p = w && w.player;
+    if (!w || !p || !p.body || !w.peaceful) return;
+    const id = chapter && chapter.id;
+    let yaw = Number.isFinite(p.angle) ? p.angle : 0;
+    // 关键章节固定站位：避免玩家站在柜台侧面/门外时“对着一团空气”。
+    if (id === 'asaka.purchase' && w.mapId === 'asaka_office') {
+      p.body.position.x = 0; p.body.position.z = 7.0; yaw = 0;
+    } else if (id === 'asaka.firstnight' && w.mapId === 'asaka_home') {
+      p.body.position.x = 0; p.body.position.z = 9.2; yaw = 0;
+    } else if (id === 'asaka.yukino_route' && w.mapId === 'asaka_bank') {
+      p.body.position.x = 0; p.body.position.z = -6.6; yaw = 0;
+    }
+    p.body.velocity.x = 0; p.body.velocity.z = 0; p.body.wake();
+    p.angle = yaw;
+    const ctl = w.engine && w.engine.cameraCtl;
+    if (ctl) {
+      ctl.yaw = yaw;
+      ctl.pitch = -0.03;
+      // 世界马上要暂停，必须在这里把相机目标也挪到新站位，否则镜头会留在旧位置。
+      const footY = p.body.position.y - (p.body.halfH || 0.9);
+      ctl.follow(p.body.position.x, footY + (p.camHeight || 1.55), p.body.position.z);
+    }
+    const fx = Math.sin(yaw), fz = -Math.cos(yaw);
+    const rx = Math.cos(yaw), rz = Math.sin(yaw);
+    const field = w.field;
+    const place = (n, x, z) => {
+      if (!n || !n.group) return;
+      n.x = x; n.z = z;
+      n.group.position.set(x, 0, z);
+      n.group.rotation.y = Math.atan2(p.body.position.z - z, p.body.position.x - x);
+    };
+    // 指定 NPC：买房=办事员，雪乃线=雪乃；接头=凯特/玲娜（还没入队时的静态 NPC）。
+    let npc = null;
+    if (field && Array.isArray(field.npcs)) {
+      if (id === 'asaka.purchase') npc = field.npcs.find(n => n.name === '办事员');
+      else if (id === 'asaka.yukino_route') npc = field.npcs.find(n => n.name === '二里缘雪乃');
+      // 兜底：室内 NPC 缺失时现场生成一个，绝不让买房剧情对着空气演。
+      if (!npc && id === 'asaka.purchase') {
+        npc = field._spawnPerson(p.body.position.x, p.body.position.z - 2.4,
+          { name: '办事员', color: 0x55514a, charId: null });
+        if (npc) field.npcs.push(npc);
+      } else if (!npc && id === 'asaka.yukino_route') {
+        npc = field._spawnPerson(p.body.position.x, p.body.position.z - 2.4,
+          { name: '二里缘雪乃', color: 0x4a5a6a, prazer: true, charId: 'yukino' });
+        if (npc) field.npcs.push(npc);
+      }
+      if (npc) {
+        let nx = p.body.position.x + fx * 2.4;
+        let nz = p.body.position.z + fz * 2.4;
+        if (w._pointBlocked(nx, 1.2, nz, 0.35)) { nx = p.body.position.x + fx * 1.8; nz = p.body.position.z + fz * 1.8; }
+        place(npc, nx, nz);
+      }
+      if (id === 'asaka.meet') {
+        const kate = field.npcs.find(n => n.charId === 'kate');
+        const lingna = field.npcs.find(n => n.charId === 'lingna');
+        const base = p.body.position;
+        if (kate) place(kate, base.x + fx * 2.1 - rx * 1.35, base.z + fz * 2.1 - rz * 1.35);
+        if (lingna) place(lingna, base.x + fx * 2.1 + rx * 1.35, base.z + fz * 2.1 + rz * 1.35);
+      }
+    }
+  }
+
+  // ★ 剧情开始：把真实队友实体挪到玩家正面左右，面朝玩家。
+  //   他们不会在剧情里乱走（世界已暂停），但至少“一起进了这间屋子”，看得见表情。
   _gatherPartyForStory(){
     const w = this.world;
     const p = w && w.player;
@@ -23441,11 +23518,17 @@ _bindCameraControls() {
       if (!a || !a.alive || !a.body || a.isBetrayed) continue;
       if (a.status && typeof a.status.isDowned === 'function' && a.status.isDowned()) continue;
       const side = i % 2 ? 1 : -1;
-      const back = 1.6 + Math.floor(i / 2) * 0.9;
-      let x = p.body.position.x - fx * back + rx * side * 1.25;
-      let z = p.body.position.z - fz * back + rz * side * 1.25;
-      // 落点被家具/墙挡住时，退回玩家脚边，宁可重叠也不能把人塞进墙里。
-      if (w._pointBlocked(x, 1.2, z, 0.35)) { x = p.body.position.x - fx * 0.9; z = p.body.position.z - fz * 0.9; }
+      const row = Math.floor(i / 2);
+      const fwd = 1.8 + row * 0.55;
+      const lat = 1.8 + row * 0.25;
+      let x = p.body.position.x + fx * fwd + rx * side * lat;
+      let z = p.body.position.z + fz * fwd + rz * side * lat;
+      // 落点被家具/墙挡住：退到更近的侧位；仍被挡就不硬塞。
+      if (w._pointBlocked(x, 1.2, z, 0.35)) {
+        x = p.body.position.x + fx * 1.15 + rx * side * 1.2;
+        z = p.body.position.z + fz * 1.15 + rz * side * 1.2;
+        if (w._pointBlocked(x, 1.2, z, 0.35)) continue;
+      }
       a.body.position.x = x;
       a.body.position.z = z;
       a.body.velocity.x = 0;

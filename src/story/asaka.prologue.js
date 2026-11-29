@@ -537,7 +537,7 @@ export const STORY_CHAPTERS = {
         text: '钥匙串上只有两把钥匙，一把开院门，一把开大厅。\n你们走出登记大厅的时候，天已经暗了。市场街的灯一盏一盏亮起来，风里有一点煤烟味。\n玲娜把钥匙挂在手指上转了一圈：走吧，队长。去看看我们的墙。',
         end: true,
         nextNode: 'base_purchased',
-        effects: { mission: { complete: 'opening_home' } },
+        effects: { mission: { advance: 'opening_home', stage: 3 } },
         summaryText: '房契上写了三个人的名字。城北那间没人要的旧仓库，从今天起是你们的据点。\n天已经暗了，巷子尽头的那扇门还锁着。',
       },
     },
@@ -699,7 +699,7 @@ export const STORY_CHAPTERS = {
         effects: {
           flags: { base_ready: true, opening_done: true },
           planNode: 'base_purchased',
-          mission: { start: 'first_deployment' },
+          mission: { complete: 'opening_home', start: 'first_deployment' },
         },
         next: 'f09',
       },

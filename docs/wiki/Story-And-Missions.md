@@ -30,6 +30,12 @@
 - 禁止“从节点中间恢复”：章节内分支/临时状态多，从中间恢复会产生双重语义；重播是唯一安全解。
 - 旧档不一致：`GameApp._repairSaveIntegrity()` 在读档时修正“未看 `asaka.meet` 却已入队 / 两节任务同时进行 / 未买房却 free / 已买房却 to_office”。
 
+### 0.2 剧情摆位与任务衔接（2026-11-29）
+
+- `GameApp._stageStoryCast(chapter)`：章节开始时把本章 NPC 摆到玩家正面（买房=办事员、雪乃线=雪乃、接头=凯特/玲娜），队友由 `_gatherPartyForStory()` 摆到正面左右并面向玩家。
+- 3D 剧情允许转头：`StoryPlayer` 监听方向键/右上角 ◀ ▶，只转 `cameraCtl`，不推进台词。
+- 买完房不直接完成任务：`asaka.purchase` 末节点只把 `opening_home` 推进到第 4 阶段；`asaka.firstnight` 的 f08 才 `complete: opening_home` 并 `start: first_deployment`。这样买完房后任务栏仍指向住所。
+
 ---
 
 ## 1. 章节节点字段

@@ -428,6 +428,9 @@ body.field-mode #minimap-container{opacity:.92}
     }
     // 建筑招牌 + 门廊
     for (const lm of (city && city.landmarks) || []) this._landmarkSign(lm);
+    // ★ 地标建筑的门：门扇贴在地标正面，和门外的交互站点对得上，
+    //   玩家看到的是“一栋能推门进去的房子”，而不是一块平面。
+    this._cityDoorMeshes(city);
     // 街景小物件
     for (const p of (city && city.props) || []) {
       const obj = this._propMesh(p.type, p);
@@ -454,6 +457,31 @@ body.field-mode #minimap-container{opacity:.92}
         if (o.material) { o.material.roughness = 0.95; o.material.metalness = 0.02; }
       }
     });
+  }
+
+  _cityDoorMeshes(city) {
+    const scene = this.world.engine.renderer.scene;
+    const lms = (city && city.landmarks) || [];
+    const byId = (id) => lms.find(l => l.id === id);
+    const add = (lm, x, z, rot) => {
+      if (!lm) return;
+      const door = this._propMesh('door', {
+        x, z, w: 3.4, d: 0.22, h: 2.8, rot, color: '#3a2f24',
+      });
+      if (door) scene.add(door);
+      // 门口一盏暖灯：夜里能看见“这里能进”。
+      const lamp = new THREE.PointLight(0xffc87a, 5, 8, 2);
+      lamp.position.set(x, 2.8, z);
+      scene.add(lamp);
+    };
+    const home = byId('home');
+    if (home) add(home, home.x, home.z + home.d / 2 + 0.12, 0);
+    const office = byId('office');
+    if (office) add(office, office.x, office.z + office.d / 2 + 0.12, 0);
+    const bank = byId('bank');
+    if (bank) add(bank, bank.x, bank.z + bank.d / 2 + 0.12, 0);
+    const temple = byId('temple');
+    if (temple) add(temple, temple.x + temple.w / 2 + 0.12, temple.z, Math.PI / 2);
   }
 
   _landmarkSign(lm) {
@@ -490,16 +518,13 @@ body.field-mode #minimap-container{opacity:.92}
   }
 
   _cityStations() {
-    const save = this.app && this.app.asakaSave ? this.app.asakaSave.data : null;
-    const owned = !!(save && save.home && save.home.purchased);
     const st = [];
     st.push({ id: 'city_office', x: ASAKA_SITES.officeDoor.x, z: ASAKA_SITES.officeDoor.z, r: 5, label: 'Asaka 土地管理部', icon: '🏛', action: 'city.office' });
     st.push({ id: 'city_temple', x: ASAKA_SITES.templeDoor.x, z: ASAKA_SITES.templeDoor.z, r: 5, label: 'Asaka 神庙', icon: '⛩', action: 'city.temple' });
     st.push({ id: 'city_bank', x: ASAKA_SITES.bankDoor.x, z: ASAKA_SITES.bankDoor.z, r: 4.6, label: '大陆银行 · 城北支行', icon: '🏦', action: 'city.bank' });
     st.push({ id: 'city_buwen', x: ASAKA_SITES.buwenYard.x, z: ASAKA_SITES.buwenYard.z, r: 5, label: '城东废车场', icon: '🔧', action: 'city.buwen' });
-    if (owned) {
-      st.push({ id: 'city_home', x: ASAKA_SITES.homeDoor.x, z: ASAKA_SITES.homeDoor.z, r: 4.6, label: '住所大门', icon: '🚪', action: 'city.home' });
-    }
+    // ★ 住所是地图里的一栋建筑，不是大厅菜单项：没买房时门锁着，买了就能进。
+    st.push({ id: 'city_home', x: ASAKA_SITES.homeDoor.x, z: ASAKA_SITES.homeDoor.z, r: 5, label: '城北 · 旧仓库住所', icon: '🚪', action: 'city.home' });
     // 城南检查线：可读的告示，给玩家一个“这是主世界”的锚点
     st.push({ id: 'city_gate', x: 0, z: 214, r: 4, label: '城南检查线告示', icon: '📜', action: 'city.notice' });
     this.stations = st;
@@ -665,19 +690,18 @@ body.field-mode #minimap-container{opacity:.92}
   _interiorStations(spec) {
     const st = [];
     if (spec.id === 'asaka_home') {
-      st.push({ id: 'home_door', x: 0, z: 14.6, r: 3.4, label: '大门 · 已反锁', icon: '🚪', action: 'home.door' });
-      st.push({ id: 'home_stash', x: -14, z: 7.6, r: 2.6, label: '大箱子 · 仓库', icon: '🧰', action: 'home.stash' });
+      st.push({ id: 'home_door', x: 0, z: 14.6, r: 3.4, label: '大门 · 已反锁', icon: '🚪', action: 'home.door' });      st.push({ id: 'home_stash', x: -14, z: 7.6, r: 2.6, label: '大箱子 · 仓库', icon: '🧰', action: 'home.stash' });
       st.push({ id: 'home_terminal', x: 11, z: -6.6, r: 2.6, label: '终端', icon: '💻', action: 'home.terminal' });
       st.push({ id: 'home_crew', x: 15.6, z: 8, r: 2.6, label: '战术板 · 队伍', icon: '📋', action: 'home.crew' });
       st.push({ id: 'home_bed', x: -14, z: -7.2, r: 2.6, label: '床 · 休息', icon: '🛏', action: 'home.rest' });
     } else if (spec.id === 'asaka_office') {
-      st.push({ id: 'office_exit', x: 0, z: 10.2, r: 2.6, label: '离开土地管理部', icon: '🚪', action: 'office.exit' });
+      st.push({ id: 'office_exit', x: 0, z: 9.8, r: 3.4, label: '离开土地管理部', icon: '🚪', action: 'office.exit' });
       st.push({ id: 'office_clerk', x: 0, z: 5.8, r: 3.2, label: '办事窗口', icon: '🖋', action: 'office.clerk' });
     } else if (spec.id === 'asaka_temple') {
-      st.push({ id: 'temple_exit', x: 0, z: 12.4, r: 3.2, label: '离开神庙', icon: '🚪', action: 'temple.exit' });
+      st.push({ id: 'temple_exit', x: 0, z: 12.4, r: 3.4, label: '离开神庙', icon: '🚪', action: 'temple.exit' });
       st.push({ id: 'temple_altar', x: 0, z: -6.4, r: 3.4, label: '供坛 · 献上 Assee', icon: '🕯', action: 'temple.altar' });
     } else if (spec.id === 'asaka_bank') {
-      st.push({ id: 'bank_exit', x: 0, z: 14.2, r: 3.2, label: '离开银行', icon: '🚪', action: 'bank.exit' });
+      st.push({ id: 'bank_exit', x: 0, z: 14.2, r: 3.4, label: '离开银行', icon: '🚪', action: 'bank.exit' });
       st.push({ id: 'bank_teller', x: 0, z: 4.2, r: 3.2, label: '柜台 · 业务', icon: '💰', action: 'bank.teller' });
       st.push({ id: 'bank_yukino', x: 0, z: -11, r: 3.4, label: '总经理 · 二里缘雪乃', icon: '👤', action: 'bank.yukino' });
     }
@@ -1083,7 +1107,7 @@ body.field-mode #minimap-container{opacity:.92}
       if (d >= (s.r || 4)) continue;
       // ★ 门/出口优先：站在门口时，交互提示必须是“离开”，不能被柜台/队友抢走。
       const isExit = /(exit|door)$/.test(s.id || '');
-      const eff = d - (isExit ? 1.4 : 0);
+      const eff = d - (isExit ? 2.0 : 0);
       if (eff < bestEff) { best = s; bestD = d; bestEff = eff; }
     }
     // 队友：抚摸提示（好感为负时仍靠近，但只给拒绝反应）

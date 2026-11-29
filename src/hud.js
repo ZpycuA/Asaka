@@ -90,6 +90,7 @@ export class HUDSystem {
   this._renderHazardOverlay(p);
   this._renderTacticalState(p);
   this._renderDamageIndicator();
+  this._renderAIStatus();
   this._renderSoundRadar();
     
   // 数值更新
@@ -1316,6 +1317,74 @@ _updateCouplingFX(p) {
       btn.style.cursor = modes.length > 1 ? 'pointer' : 'default';
       btn.style.opacity = modes.length > 1 ? '1' : '.78';
       btn.style.pointerEvents = modes.length > 1 ? 'auto' : 'none';
+    }
+  }
+
+  /* ===================== 战场状态标签 =====================
+     让玩家一眼看懂“他为什么站着不动”：换弹、没弹、救治、包扎、
+     眩晕、倒地、投掷、整备、敌对。只显示 24m 内，避免满屏字。
+     ======================================================== */
+  _renderAIStatus(){
+    const w = this.world;
+    const p = w && w.player;
+    if (!p || !p.body) return;
+    let layer = document.getElementById('ai-status-layer');
+    if (!layer) {
+      layer = document.createElement('div');
+      layer.id = 'ai-status-layer';
+      layer.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:23;overflow:hidden';
+      (document.getElementById('hud') || document.getElementById('game-screen') || document.body).appendChild(layer);
+    }
+    if (!this._aiStatusEls) this._aiStatusEls = new Map();
+    if (!this._aiStatusSeq) this._aiStatusSeq = 0;
+    const now = w.time || 0;
+    const seen = new Set();
+    const cam = w.engine && w.engine.renderer ? w.engine.renderer.camera : null;
+    const list = (w.enemies || []).slice();
+    for (const e of list) {
+      if (!e || !e.alive || !e.body || e === p) continue;
+      const d = Math.hypot(e.body.position.x - p.body.position.x, e.body.position.z - p.body.position.z);
+      if (d > 24) continue;
+      let text = '';
+      const st = e.status;
+      if (st && typeof st.isDowned === 'function' && st.isDowned()) text = '倒地';
+      else if (e.stunnedUntil && now < e.stunnedUntil) text = '眩晕';
+      else if (e.state === 'aid' || e._allyAidFor || e._aidTarget) text = '救治';
+      else if (e.state === 'selfaid') text = '包扎';
+      else if (e._isReloading) text = '换弹';
+      else if (e.state === 'nade') text = '投掷';
+      else if (e.state === 'investigate') text = '搜索';
+      else if (e.state === 'flee') text = '转移';
+      else if (e.state === 'retreat') text = '后撤';
+      else if (e.weapon && e.weapon.loaded && e.weapon.loaded.qty <= 0) {
+        const left = (e.weapon.reserve || 0) + (e.weapon._aiReserve || 0);
+        if (left <= 0) text = '没弹';
+      }
+      if (!text && e.state === 'prep') text = '整备';
+      if (!text && e.isBetrayed) text = '敌对';
+      if (!text) continue;
+      if (!e._statusUid) e._statusUid = ++this._aiStatusSeq;
+      seen.add(e._statusUid);
+      let el = this._aiStatusEls.get(e._statusUid);
+      if (!el) {
+        el = document.createElement('div');
+        el.style.cssText = 'position:absolute;left:0;top:0;transform:translate(-50%,-100%);padding:2px 6px;border-radius:4px;background:rgba(6,9,13,.82);border:1px solid rgba(255,255,255,.18);font-size:9px;letter-spacing:1px;white-space:nowrap;color:#ffd98a;font-family:-apple-system,"PingFang SC",sans-serif;text-shadow:0 1px 3px #000;will-change:transform';
+        layer.appendChild(el);
+        this._aiStatusEls.set(e._statusUid, el);
+      }
+      if (el.textContent !== text) el.textContent = text;
+      el.style.color = e.isBetrayed ? '#ff8b7b' : (e.isAlly ? '#9fe8b0' : '#ffd98a');
+      if (cam) {
+        const v = new THREE.Vector3(e.body.position.x, e.body.position.y + (e.body.halfH || 1.2) + 0.55, e.body.position.z).project(cam);
+        if (v.z > 1 || v.z < -1) { el.style.display = 'none'; continue; }
+        const sx = (v.x * 0.5 + 0.5) * window.innerWidth;
+        const sy = (-v.y * 0.5 + 0.5) * window.innerHeight;
+        el.style.display = 'block';
+        el.style.transform = 'translate(-50%,-100%) translate(' + sx.toFixed(0) + 'px,' + sy.toFixed(0) + 'px)';
+      }
+    }
+    for (const [uid, el] of this._aiStatusEls) {
+      if (!seen.has(uid)) el.style.display = 'none';
     }
   }
 }
