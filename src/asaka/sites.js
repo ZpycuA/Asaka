@@ -64,6 +64,14 @@ export const ASAKA_SITES = {
     { id: 'depot', label: '北区仓库', x: 96, z: -96, kind: 'objective' },
     { id: 'checkpoint', label: '旧检查站', x: -84, z: -142, kind: 'objective' },
   ],
+
+  // ★ 据点占领：三个可争夺控制点。清空半径内守军后站住 hold 秒，
+  //   控制点归玩家，所属区域变安全区，存档 outposts[id]='player'。
+  outposts: [
+    { id: 'relay', label: '中继塔', region: 'north_nipsel', x: 8, z: -150, radius: 11, hold: 6.0, reward: 900 },
+    { id: 'depot', label: '北区仓库', region: 'north_nipsel', x: 96, z: -96, radius: 12, hold: 6.5, reward: 1200 },
+    { id: 'checkpoint', label: '旧检查站', region: 'checkpoint_nipsel', x: -84, z: -142, radius: 11, hold: 7.0, reward: 1500 },
+  ],
 };
 
 // 按 key 取地点；取不到时返回 null，调用方不要用默认坐标硬补。

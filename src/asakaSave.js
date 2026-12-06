@@ -54,6 +54,9 @@ function emptyData(){
     // ★ 主模式自己的信用点与住所状态，和 Straight 的 credits 分开。
     credits: 0,
     home: { purchased: false, node: null },
+    // ★ 世界时钟：day 从 1 开始，minutes 是当天 0..1439。
+    //   据点休息/剧情过夜写这里；进入任何现场/战局都从同一份钟点继续。
+    clock: { day: 1, minutes: 8 * 60 + 20 },
     // ★ 任务/计划进程：当前主线、阶段、完成记录。由任务系统与剧情效果共同写。
     missions: { current: null, active: {}, done: {} },
     // 主模式建立新档时是否已锁定玩法模板
@@ -74,12 +77,19 @@ function emptyData(){
     party: {},
     // 退出前最新状态（唯一）
     latest: null,
+    // ★ 出击前的存档点：死亡后“读取上一个存档点”回滚到这里。
+    //   与 latest 分开，避免战场中途的 saveLatest 把出击前状态覆盖掉。
+    checkpoint: null,
     // 所有重要节点快照（可回档）
     keyframes: {},
+    // ★ 旧硬核档的一次性反馈迁移标记（见 game.js _migrateHardcoreFeedback）
+    feedbackMigration: 0,
     // ★ 剧情事务：进入章节时记下“章节开始前的完整快照”。
     //   演出途中退出/崩溃后，读档先回滚到这份快照，再从章节开头重播，
     //   避免“队友已入队、剧情却没看完、两个任务同时进行中”的半截状态。
     pendingStory: null,
+    // ★ 据点占领：outposts[id] = 'player'；只有成功清空守军并站住才写入。
+    outposts: {},
     // ★ 上一场战斗/死亡记录：主模式死亡后也能在据点终端回看。
     lastReport: null,
   };
@@ -114,14 +124,28 @@ export class AsakaSave {
       if (!Array.isArray(data.abilities)) data.abilities = [];
       if (typeof data.credits !== 'number') data.credits = 0;
       if (!data.home || typeof data.home !== 'object') data.home = { purchased: false, node: null };
+      // ★ 世界时钟迁移：旧档没有 clock，就从早晨 08:20 开始，不影响任何旧进度。
+      if (!data.clock || typeof data.clock !== 'object'
+          || !Number.isFinite(Number(data.clock.minutes))) {
+        data.clock = { day: 1, minutes: 8 * 60 + 20 };
+      } else {
+        const day = Math.floor(Number(data.clock.day));
+        const minutes = Math.floor(Number(data.clock.minutes));
+        data.clock = {
+          day: Number.isFinite(day) && day > 0 ? day : 1,
+          minutes: ((Number.isFinite(minutes) ? minutes : 0) % 1440 + 1440) % 1440,
+        };
+      }
       if (!data.missions || typeof data.missions !== 'object') data.missions = { current: null, active: {}, done: {} };
       if (!data.flow || typeof data.flow !== 'object') data.flow = { stage: 'intro', location: 'city' };
       if (typeof data.assee !== 'number') data.assee = data.home && data.home.purchased ? 120 : 120;
       if (data.lockedGameplay === undefined) data.lockedGameplay = null;
       if (!data.keyframes || typeof data.keyframes !== 'object') data.keyframes = {};
       if (!data.latest || typeof data.latest !== 'object') data.latest = null;
+      if (!data.checkpoint || typeof data.checkpoint !== 'object') data.checkpoint = null;
       if (data.pendingStory && typeof data.pendingStory !== 'object') data.pendingStory = null;
       if (data.lastReport && typeof data.lastReport !== 'object') data.lastReport = null;
+      if (!data.outposts || typeof data.outposts !== 'object') data.outposts = {};
       // v1 只有一个 autosave：迁移成“该节点的 keyframe + 最新状态”。
       if (parsed.autosave && parsed.autosave.nodeId) {
         const a = parsed.autosave;
@@ -211,6 +235,9 @@ export class AsakaSave {
       abilities: JSON.parse(JSON.stringify(this.data.abilities || [])),
       credits: this.data.credits || 0,
       home: JSON.parse(JSON.stringify(this.data.home || {})),
+      outposts: JSON.parse(JSON.stringify(this.data.outposts || {})),
+      // ★ 世界时钟跟着快照回滚：死亡读档后不能把“今天打到半夜”的时间带回去。
+      clock: this.data.clock ? JSON.parse(JSON.stringify(this.data.clock)) : { day: 1, minutes: 8 * 60 + 20 },
       missions: JSON.parse(JSON.stringify(this.data.missions || {})),
       // ★ 背叛记录跟着快照回滚：否则回档到背叛前，flags 回去了、betrayal 仍 applied，
       //   下次读档又会把队友踢走。
@@ -273,6 +300,42 @@ export class AsakaSave {
     return this.data.latest || null;
   }
 
+  // ★ 主模式出击前写一个独立存档点。死亡后只能回到这里，而不是把战场上的
+  //   装备/队友状态原样带回据点。
+  saveCheckpoint(label = '出击前') {
+    if (!this.data.started) return false;
+    const snapshot = this._snapshot(this.data.node, { label });
+    // ★ 存档点必须包含当时的随身库存：战死回到标题后“继续游戏”应该恢复
+    // 出击前的完整状态，而不是把这一局的损失带进上一个存档点。
+    this.data.checkpoint = {
+      at: nowIso(),
+      label,
+      snapshot,
+    };
+    return this.save({ notify: false, force: true });
+  }
+
+  getCheckpoint() {
+    return this.data.checkpoint || null;
+  }
+
+  // keepInventory：死亡结算时装备已经按“战死掉落”清空，恢复存档点时要保留
+  // 清空后的库存（安全箱/仓库），否则会把出战装备又变回来。
+  restoreCheckpoint(opts = {}) {
+    const cp = this.data.checkpoint;
+    if (!cp || !cp.snapshot) return false;
+    const keptInv = opts.keepInventory
+      ? (this.data.inventory ? JSON.parse(JSON.stringify(this.data.inventory)) : null)
+      : undefined;
+    const keptReport = this.data.lastReport || null;
+    this.restoreSnapshot(cp.snapshot);
+    if (opts.keepInventory) this.data.inventory = keptInv;
+    // 死亡记录不属于进度，不能被存档点回滚掉。
+    if (keptReport) this.data.lastReport = keptReport;
+    this.save({ force: true, notify: false });
+    return true;
+  }
+
   // 兼容旧调用名：返回最新状态，没有则返回当前节点的关键帧。
   getAutosave(){
     if (this.data.latest) return this.data.latest;
@@ -333,6 +396,15 @@ export class AsakaSave {
     if (Array.isArray(snap.abilities)) this.data.abilities = snap.abilities.slice();
     if (typeof snap.credits === 'number') this.data.credits = snap.credits;
     if (snap.home) this.data.home = JSON.parse(JSON.stringify(snap.home));
+    if (snap.outposts) this.data.outposts = JSON.parse(JSON.stringify(snap.outposts));
+    if (snap.clock && Number.isFinite(Number(snap.clock.minutes))) {
+      const day = Math.floor(Number(snap.clock.day));
+      const minutes = Math.floor(Number(snap.clock.minutes));
+      this.data.clock = {
+        day: Number.isFinite(day) && day > 0 ? day : 1,
+        minutes: ((Number.isFinite(minutes) ? minutes : 0) % 1440 + 1440) % 1440,
+      };
+    }
     if (snap.missions) this.data.missions = JSON.parse(JSON.stringify(snap.missions));
     if (snap.betrayal !== undefined) this.data.betrayal = snap.betrayal ? JSON.parse(JSON.stringify(snap.betrayal)) : null;
     // ★ 旧关键帧没有 flow：置空，让 GameApp.continueAsaka 从 flags/队伍/住所重新推断，

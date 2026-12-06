@@ -18,14 +18,14 @@ export class MarketSystem {
 
   generatePrices() {
     const content = this.engine.content;
-    const tables = ['weapons', 'ammo', 'melee', 'nade', 'attach', 'helmetShell', 'helmetVisor', 'helmetEar', 'vestFiber', 'vestPlate', 'backpack', 'chestRig', 'valuables', 'medical'];
+    const tables = ['weapons', 'ammo', 'melee', 'nade', 'attach', 'helmetShell', 'helmetVisor', 'helmetEar', 'helmetMount', 'vestFiber', 'vestPlate', 'backpack', 'chestRig', 'valuables', 'medical'];
     // 稀有度既代表工艺成本，也代表流通量：越稀有越贵，但仍有稳定的小幅浮动。
     const rarityMul = { L0: 0.88, L1: 0.94, L2: 1.0, L3: 1.08, L4: 1.22, L5: 1.4, INC: 2.2 };
     for (const t of tables) {
       for (const item of content.all(t)) {
         if (!item.value) continue;
         // Moments 专属武器与 Assee 核心不进入市场，只能从战场获取
-        if (item.momentOnly || item.asc) continue;
+        if (item.momentOnly || item.asc || item.storyOnly) continue;
         const rm = rarityMul[item.rarity] || 1;
         const noise = this._stableNoise(`${t}:${item.id}`);
         this.prices[`${t}:${item.id}`] = Math.round(item.value * rm * (1 + noise));

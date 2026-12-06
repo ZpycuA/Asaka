@@ -27,6 +27,9 @@ const CSS = `
 .bagui-grid-wrap{position:relative;background:rgba(10,18,30,.8);border:1px solid rgba(80,125,175,.2);border-radius:4px;margin:0 auto}
 .bagui-cell{position:absolute;border:1px solid rgba(255,255,255,.03);box-sizing:border-box;pointer-events:none}
 
+@keyframes baguiSpin{to{transform:rotate(360deg)}}
+.bagui-spin{display:inline-block;animation:baguiSpin .8s linear infinite;font-size:14px;line-height:1;color:#9fe0ff}
+.bagui-item.searching{background:rgba(30,60,90,.5)!important}
 .bagui-item{position:absolute;background:rgba(60,100,150,.4);border:1px solid rgba(110,180,255,.5);border-radius:4px;box-sizing:border-box;cursor:pointer;overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none}
 .bagui-item[data-rarity="L0"]{border-color:rgba(255,255,255,.35);background:rgba(255,255,255,.08)}
 .bagui-item[data-rarity="L1"]{border-color:#5fd47a;background:linear-gradient(180deg,rgba(95,212,122,.22),rgba(30,60,45,.85))}
@@ -213,15 +216,36 @@ export class BagUI {
     if (document.pointerLockElement) document.exitPointerLock();
     this.open = true;
     this.viewInv = this.inv;
+    this._stashMode = false;
     this._lootTarget = null;
+    this._stopAutoSearch();
     this._clearGhosts();
     document.getElementById('bagui-overlay').classList.add('on');
     this.openedBagUid = null;
     this.refresh();
   }
   
+  // ★ 据点仓库：右侧显示 stash 网格，左侧仍是随身装备/容器，拖拽/双击互转。
+  openStash() {
+    const worldNow = this.engine.app && this.engine.app.world;
+    if (!worldNow || !worldNow.running) { this._toast('仓库只在据点里可用。'); return; }
+    if (document.pointerLockElement) document.exitPointerLock();
+    this.open = true;
+    this.viewInv = this.inv;
+    this._lootTarget = null;
+    this.openedBagUid = null;
+    this._stashMode = true;
+    this._stopAutoSearch();
+    this._sellMode = false;
+    this._clearGhosts();
+    document.getElementById('bagui-overlay').classList.add('on');
+    this.refresh();
+  }
+
   close() {
     this.open = false;
+    this._stashMode = false;
+    this._stopAutoSearch();
     this._sellMode = false;
     this._sellSel.clear();
     document.getElementById('bagui-overlay').classList.remove('on');
@@ -239,6 +263,8 @@ export class BagUI {
       this._charPreviewRenderer.dispose();
       this._charPreviewRenderer = null;
     }
+    this._charPreviewCharId = null;
+    this._charPreviewScene = null;
     if (this.engine.app && this.engine.app.world) {
       this.engine.app.world._closeSearch();
     }
@@ -255,6 +281,8 @@ export class BagUI {
     const world = this.engine.app && this.engine.app.world;
     if (world && world._playSFX) world._playSFX('loot', { volume: 0.45 });
     this.refresh();
+    // ★ 打开容器/尸体就自动按顺序搜索，不再要求逐件点击。
+    this._startAutoSearch();
   }
 
   _deselectDetail() {
@@ -303,6 +331,8 @@ export class BagUI {
     let label = '';
     if (this._lootTarget) {
       label = `正在搜刮：${this._lootTarget.label}`;
+    } else if (this._stashMode) {
+      label = `仓库 ${this.inv.getContainerValue('stash')} cp · 双击在背包/仓库间转移`;
     } else {
       const p = this.engine.app && this.engine.app.world && this.engine.app.world.player;
       const w = this.inv.getCarryWeight();
@@ -316,10 +346,6 @@ export class BagUI {
     }
     
     let html = `<span class="bagui-total">${label}</span>`;
-    if (this._lootTarget && this._lootTarget.isCorpse) {
-      const unsearched = Array.from(this.viewInv.items.values()).filter(it => it && it.searched === false).length;
-      if (unsearched > 0) html += `<button id="bagui-search-corpse">搜索尸体（${unsearched} 件）</button>`;
-    }
     if (this._lootTarget && this._lootTarget.isGround) {
       html += '<button id="bagui-take-ground">拾取全部</button>';
     }
@@ -348,8 +374,6 @@ export class BagUI {
     if (sellApplyBtn) sellApplyBtn.onclick = () => this._applySellSelected();
     const takeBtn = document.getElementById('bagui-take-ground');
     if (takeBtn) takeBtn.onclick = () => this._takeAllGroundLoot();
-    const searchCorpseBtn = document.getElementById('bagui-search-corpse');
-    if (searchCorpseBtn) searchCorpseBtn.onclick = () => this._searchCorpseAll();
   }
 
   // 当前选中且仍在仓库里的物品（刷新后自动剔除已移走的）
@@ -480,7 +504,7 @@ export class BagUI {
         else failed++;
       }
     }
-    const equipSlots = ['main', 'side', 'helmetShell', 'helmetVisor', 'helmetEar', 'vestFiber', 'vestPlate', 'backpack', 'chestRig'];
+    const equipSlots = ['main', 'side', 'helmetShell', 'helmetVisor', 'helmetEar', 'helmetMount', 'vestFiber', 'vestPlate', 'backpack', 'chestRig'];
     for (const slot of equipSlots) {
       const uid = this.inv.equipped[slot];
       if (!uid) continue;
@@ -506,7 +530,7 @@ export class BagUI {
     const equipList = [
   ['main', '武器一'], ['side', '武器二'], ['melee', '近战'],
   ['helmetShell', '头盔'], ['helmetVisor', '面罩'], ['helmetEar', '耳机'],
-  ['vestFiber', '护甲'], // 插板不再单独占装备槽，而是拖进护甲内
+  ['vestFiber', '护甲'], // 插板/头盔配件都不单独占装备槽，而是拖进对应护具详情
   ['backpack', '背包'], ['chestRig', '胸挂'],
 ];
     for (const [slot, label] of equipList) {
@@ -541,6 +565,12 @@ export class BagUI {
     const el = document.getElementById('bagui-right');
     if (!el) return;
     this._disposePrazePreview();
+    if (this._stashMode && !this._lootTarget) {
+      el.style.display = '';
+      el.innerHTML = this._gridContainerHtml('stash', '仓库 · 据点', this.inv);
+      this._bindItemEvents(el);
+      return;
+    }
 
     if (this._lootTarget) {
       if (this._lootTarget.isCorpse) {
@@ -577,7 +607,7 @@ export class BagUI {
         const equipList = [
   ['main', '武器一'], ['side', '武器二'], ['melee', '近战'],
   ['helmetShell', '头盔'], ['helmetVisor', '面罩'], ['helmetEar', '耳机'],
-  ['vestFiber', '护甲'], // 插板不再单独占装备槽，而是拖进护甲内
+  ['vestFiber', '护甲'], // 插板/头盔配件都不单独占装备槽，而是拖进对应护具详情
   ['backpack', '背包'], ['chestRig', '胸挂'],
 ];
         for (const [slot, label] of equipList) {
@@ -718,6 +748,15 @@ export class BagUI {
     this._disposePrazePreview();
     const canvas = document.getElementById('bagui-praze-canvas');
     if (!canvas) return;
+    // 手机端同样不再新建 WebGL 上下文：Praze 核心预览用静态光晕代替。
+    const app = this.engine.app;
+    const isTouch = (typeof window !== 'undefined')
+      && (('ontouchstart' in window) || ((navigator && navigator.maxTouchPoints) || 0) > 0);
+    const isMobile = !!(app && (app.platform === 'mobile' || isTouch));
+    if (isMobile) {
+      canvas.style.background = 'radial-gradient(circle at 50% 42%, rgba(150,60,210,.45), rgba(8,4,14,.95) 70%)';
+      return;
+    }
     const rect = canvas.getBoundingClientRect();
     const w = Math.max(96, Math.round(rect.width || 148));
     const h = Math.max(96, Math.round(rect.height || 148));
@@ -905,7 +944,8 @@ export class BagUI {
     if (!item) return `<div class="bagui-slot empty" data-src-type="equip" data-src-slot="${slot}"></div>`;
     // ★ 尸体装备也要搜索：未搜索时只显示“?”，点击开始 0.8s 搜索。
     if (item.searched === false && inv !== this.inv) {
-      return `<div class="bagui-slot empty" data-corpse-search-uid="${uid}" data-src-type="equip" data-src-slot="${slot}" style="width:60px;height:60px;background:rgba(10,18,30,.8);border:1px dashed rgba(120,170,220,.4);border-radius:4px;display:flex;align-items:center;justify-content:center;cursor:pointer;color:#8fb0c8;font-size:13px;font-weight:700">?</div>`;
+      const searching = this._searchingUid === uid;
+      return `<div class="bagui-slot empty${searching ? ' searching' : ''}" data-corpse-search-uid="${uid}" data-src-type="equip" data-src-slot="${slot}" style="width:60px;height:60px;background:rgba(10,18,30,.8);border:1px dashed rgba(120,170,220,.4);border-radius:4px;display:flex;align-items:center;justify-content:center;cursor:pointer;color:#8fb0c8;font-size:13px;font-weight:700">${searching ? '<span class="bagui-spin">⟳</span>' : '?'}</div>`;
     }
     const def = inv.getDef(item);
     const name = (item.damaged ? '[损坏] ' : '') + this.engine.i18n.t(def ? (def.name || def.n || '?') : '?');
@@ -919,6 +959,21 @@ export class BagUI {
       if (pItem && pItem.durMax > 0) platePct = Math.max(0, Math.min(100, Math.round(pItem.dur / pItem.durMax * 100)));
     }
     const plateTxt = platePct >= 0 ? `<span class="bagui-item-durpct upper" style="color:${platePct > 60 ? '#9fd8ff' : platePct > 30 ? '#ffe066' : '#ff8b7b'}">🛡${platePct}%</span>` : '';
+    // ★ 医疗剩余量：血包 ml / 绷带封堵等级 / 维修耐久，不再只显示“一整个”。
+    let medTxt = '';
+    if (item.table === 'medical') {
+      const mdef = inv.getDef(item);
+      const mu = mdef && mdef.use;
+      const mkind = mu ? mu.kind : '';
+      const measurable = ['blood', 'bandage', 'surgery', 'repair'].includes(mkind);
+      if (measurable) {
+        const cap = mkind === 'blood' ? (mu.blood || 900)
+          : (mkind === 'repair' ? (mu.amount || 30) : (mu.bleedSeal || 1));
+        const val = Number.isFinite(item.medRemaining) ? item.medRemaining : cap;
+        const unit = mkind === 'blood' ? 'ml' : '';
+        medTxt = `<span class="bagui-item-durpct upper" style="color:#9fe0ff;left:3px;right:auto">${Math.round(val)}${unit}</span>`;
+      }
+    }
     const plateUid = (item.subSlots && item.subSlots.plate) || null;
     const plateTag = plateUid ? '<span class="bagui-item-sublv" title="已装插板">🛡</span>' : '';
     return `<div class="bagui-item has-item${durPct >= 0 ? ' has-dur' : ''}" data-uid="${uid}" data-rarity="${rarity}" data-src-type="equip" data-src-slot="${slot}" style="width:60px;height:60px;position:relative">
@@ -933,9 +988,10 @@ export class BagUI {
     if (!item) return '';
     
     if (item.searched === false) {
-      return `<div class="bagui-item has-item unsearched" data-uid="${uid}" data-container="${containerName}"
+      const searching = this._searchingUid === uid;
+      return `<div class="bagui-item has-item unsearched${searching ? ' searching' : ''}" data-uid="${uid}" data-container="${containerName}"
         style="left:${pos.x * cell}px;top:${pos.y * cell}px;width:${pos.w * cell}px;height:${pos.h * cell}px">
-        <div class="bagui-item-icon" style="color:#5c82a8">?</div>
+        <div class="bagui-item-icon" style="color:${searching ? '#9fe0ff' : '#5c82a8'}">${searching ? '<span class="bagui-spin">⟳</span>' : '?'}</div>
       </div>`;
     }
 
@@ -965,6 +1021,21 @@ export class BagUI {
       if (pItem && pItem.durMax > 0) platePct = Math.max(0, Math.min(100, Math.round(pItem.dur / pItem.durMax * 100)));
     }
     const plateTxt = platePct >= 0 ? `<span class="bagui-item-durpct upper" style="color:${platePct > 60 ? '#9fd8ff' : platePct > 30 ? '#ffe066' : '#ff8b7b'}">🛡${platePct}%</span>` : '';
+    // ★ 医疗剩余量：血包 ml / 绷带封堵等级 / 维修耐久，不再只显示“一整个”。
+    let medTxt = '';
+    if (item.table === 'medical') {
+      const mdef = inv.getDef(item);
+      const mu = mdef && mdef.use;
+      const mkind = mu ? mu.kind : '';
+      const measurable = ['blood', 'bandage', 'surgery', 'repair'].includes(mkind);
+      if (measurable) {
+        const cap = mkind === 'blood' ? (mu.blood || 900)
+          : (mkind === 'repair' ? (mu.amount || 30) : (mu.bleedSeal || 1));
+        const val = Number.isFinite(item.medRemaining) ? item.medRemaining : cap;
+        const unit = mkind === 'blood' ? 'ml' : '';
+        medTxt = `<span class="bagui-item-durpct upper" style="color:#9fe0ff;left:3px;right:auto">${Math.round(val)}${unit}</span>`;
+      }
+    }
     // 仓库多选卖出：只在 Straight 大厅的仓库格上显示勾选层。
     const sellable = this._sellMode && this.mode !== 'asaka' && inv === this.inv
       && this.inv.parentOf.get(uid) === 'c:stash';
@@ -975,7 +1046,7 @@ export class BagUI {
       style="left:${pos.x * cell}px;top:${pos.y * cell}px;width:${pos.w * cell}px;height:${pos.h * cell}px${item.damaged ? ';border-color:rgba(255,90,90,.65)' : ''}">
       <div class="bagui-item-icon">${this._icon(item, inv)}</div>
       <div class="bagui-item-name">${this._esc(name)}</div>
-      ${ownerTag}${qty}${magText}${lockText}${plateTxt}${durTxt}${durBar}
+      ${ownerTag}${qty}${magText}${lockText}${plateTxt}${medTxt}${durTxt}${durBar}
       ${sellable ? `<span class="bagui-sell-check">${picked ? '✓' : ''}</span>` : ''}
     </div>`;
   }
@@ -992,7 +1063,7 @@ export class BagUI {
     }
     return {
       weapons: '🔫', ammo: '🔸', cons: '💊', nade: '💣', attach: '⚙', valuable: '💎', valuables: '💎', medical: '🩹',
-      battery: '🔋', helmetShell: '⛑', helmetVisor: '🕶', helmetEar: '🎧',
+      battery: '🔋', helmetShell: '⛑', helmetVisor: '🕶', helmetEar: '🎧', helmetMount: '🌡',
       vestFiber: '🦺', vestPlate: '🛡', backpack: '🎒', chestRig: '🧥'
     }[item.table] || '?';
   }
@@ -1011,7 +1082,7 @@ export class BagUI {
     root.querySelectorAll('[data-corpse-search-uid]').forEach(el => {
       el.onclick = (e) => {
         e.stopPropagation();
-        this._startSearchLoot(el.dataset.corpseSearchUid);
+        this._prioritizeSearch(el.dataset.corpseSearchUid);
       };
     });
     root.querySelectorAll('.bagui-item.has-item').forEach(el => {
@@ -1042,7 +1113,7 @@ export class BagUI {
         const item = this.viewInv.items.get(uid) || this.inv.items.get(uid);
         if (item && item.searched === false) {
           e.stopPropagation();
-          this._startSearchLoot(uid);
+          this._prioritizeSearch(uid);
           return;
         }
         
@@ -1133,23 +1204,99 @@ export class BagUI {
     this._toast('开始搜索尸体：' + list.length + ' 件（被打断会保留已搜到的部分）');
   }
 
-  _startSearchLoot(uid) {
-    if (this._searchingItems && this._searchingItems[uid]) return;
-    if (!this._searchingItems) this._searchingItems = {};
-    this._searchingItems[uid] = true;
-    
-    const el = document.querySelector(`.bagui-item[data-uid="${uid}"]`);
-    if (el) el.style.opacity = '0.6';
-    
-    setTimeout(() => {
-      const item = this.viewInv.items.get(uid) || this.inv.items.get(uid);
-      if (item) item.searched = true;
-      this._searchingItems[uid] = false;
+  // ★ 自动搜索：打开容器后按顺序逐件揭开；点击别的“?”项会抢占当前项，
+  //   完成后继续从队列最前面的未搜索项往后。
+  _startAutoSearch() {
+    this._stopAutoSearch();
+    if (!this._lootTarget || !this.viewInv) return;
+    const list = Array.from(this.viewInv.items.keys()).filter(uid => {
+      const it = this.viewInv.items.get(uid);
+      return it && it.searched === false;
+    });
+    this._searchQueue = list;
+    this._searchingUid = null;
+    if (list.length) this._searchNext();
+  }
+
+  _stopAutoSearch() {
+    if (this._searchTimer) { clearTimeout(this._searchTimer); this._searchTimer = null; }
+    this._searchQueue = [];
+    this._searchingUid = null;
+  }
+
+  _prioritizeSearch(uid) {
+    if (!this.viewInv) return;
+    const it = this.viewInv.items.get(uid);
+    if (!it || it.searched !== false) return;
+    if (this._searchTimer) { clearTimeout(this._searchTimer); this._searchTimer = null; }
+    const rest = (this._searchQueue || []).filter(x => x !== uid);
+    this._searchQueue = [uid, ...rest];
+    this._searchingUid = null;
+    this._searchNext();
+  }
+
+  _searchNext() {
+    if (this._searchTimer) { clearTimeout(this._searchTimer); this._searchTimer = null; }
+    if (!this.viewInv) { this._stopAutoSearch(); return; }
+    while (this._searchQueue && this._searchQueue.length) {
+      const uid = this._searchQueue.shift();
+      const item = this.viewInv.items.get(uid);
+      if (item && item.searched === false) {
+        this._searchingUid = uid;
+        this.refresh();
+        const dur = Math.max(260, Math.min(700, 300 + (item.w || 1) * (item.h || 1) * 45));
+        this._searchTimer = setTimeout(() => {
+          const it2 = this.viewInv && this.viewInv.items.get(uid);
+          if (it2) it2.searched = true;
+          this._searchingUid = null;
+          this._searchTimer = null;
+          this.refresh();
+          this._searchNext();
+        }, dur);
+        return;
+      }
+    }
+    this._searchingUid = null;
+    this.refresh();
+  }
+
+  _quickTransferStash(uid) {
+    const inv = this.inv;
+    const item = inv.items.get(uid);
+    if (!item) return;
+    let parent = inv.parentOf.get(uid);
+    // 已装备：先卸下再放进目标
+    let eqSlot = null;
+    for (const [slot, u] of Object.entries(inv.equipped || {})) {
+      if (u === uid) { eqSlot = slot; break; }
+    }
+    if (eqSlot) {
+      inv.unequip(eqSlot);
+      parent = inv.parentOf.get(uid);
+    }
+    if (parent === 'c:stash') {
+      for (const t of ['chest', 'bag', 'pocket']) {
+        if (inv.addToContainer(t, uid).ok) { this._toast('已从仓库取出'); this.refresh(); return; }
+      }
+      if (eqSlot) inv.equip(eqSlot, uid);
+      this._toast('随身容器没有空位');
       this.refresh();
-    }, 800);
+      return;
+    }
+    if (parent === 'c:safe') { this._toast('安全箱物品不能直接转仓'); this.refresh(); return; }
+    if (inv.addToContainer('stash', uid).ok) {
+      this._toast('已放入仓库');
+      this.refresh();
+      return;
+    }
+    if (eqSlot) inv.equip(eqSlot, uid);
+    this._toast('仓库已满');
+    this.refresh();
   }
 
   _quickEquip(uid) {
+  // ★ 仓库视图：双击 = 左/右快速转移（背包 ↔ 仓库），不是装备。
+  if (this._stashMode) { this._quickTransferStash(uid); return; }
   // 插板双击 = 直接装进当前护甲（没有护甲则提示）
   {
     const anyInv = (this.viewInv && this.viewInv.items.has(uid)) ? this.viewInv : this.inv;
@@ -1162,6 +1309,17 @@ export class BagUI {
     }
   }
   if (this._lootTarget) {
+    // ★ 搜刮界面里双击自己的物品 = 放进容器（左→右）；尸体不走这条。
+    if (!this._lootTarget.isCorpse) {
+      const ownParent = this.inv.parentOf.get(uid);
+      if (ownParent && ownParent.startsWith('c:') && ownParent !== 'c:loot') {
+        if (this.inv.addToContainer('loot', uid).ok) {
+          this._toast('已放入容器');
+          this.refresh();
+          return;
+        }
+      }
+    }
     const world0 = this.engine.app && this.engine.app.world;
     if (world0 && world0._playSFX) world0._playSFX('loot', { volume: 0.3 });
     if (this._lootTarget.isCorpse) {
@@ -1207,6 +1365,18 @@ export class BagUI {
 
   if (item.innerGrid) {
     this.openedBagUid = uid;
+    this.refresh();
+    return;
+  }
+
+  if (item.table === 'helmetMount') {
+    const shellUid = this.inv.equipped.helmetShell;
+    if (!shellUid) { this._toast('先把头盔壳装备上，才能安装头盔配件'); return; }
+    const r = this.inv.attachToSubSlot(shellUid, 'helmetMount', uid);
+    if (!r.ok) { this._toast('无法装到头盔：' + (r.reason || '类型不符')); return; }
+    if (r.swapped) this._returnItemToCarry(r.swapped);
+    const world = this.engine.app && this.engine.app.world;
+    if (world && world.player) world.player._thermalOn = false;
     this.refresh();
     return;
   }
@@ -1351,6 +1521,30 @@ else if (item.table === 'helmetShell') targetSlot = 'helmetShell';
         }
       } else if (inv === this.inv) {
         html += `<div style="font-size:10px;color:#6f8fae;margin-top:6px">未装插板（把插板拖到这件护甲上即可装入）</div>`;
+      }
+    }
+    // ★ 头盔壳详情：热成像/夜视等头盔硬点直接作为子槽挂在壳里，
+    //   不再单独占一个“头盔硬点”装备槽。拖动设备到此格即可安装。
+    if (item.table === 'helmetShell') {
+      const hUid = item.subSlots && item.subSlots.helmetMount;
+      const hItem = hUid ? inv.items.get(hUid) : null;
+      const hDef = hItem ? inv.getDef(hItem) : null;
+      const hPct = hItem && hItem.durMax > 0 ? Math.round((hItem.dur || 0) / hItem.durMax * 100) : 0;
+      if (hItem) {
+        if (inv === this.inv && !this._lootTarget) {
+          const hw = hItem.w || 1, hh = hItem.h || 1;
+          html += `<div class="bagui-attach-title">已安装头盔配件 · ${this._esc(this.engine.i18n.t(hDef ? hDef.name : '?'))}${hItem.durMax > 0 ? ' · ' + hPct + '%' : ''}</div>`;
+          html += `<div class="bagui-grid-wrap" data-container="sub:${uid}:helmetMount" style="width:${hw * CELL}px;height:${hh * CELL}px;position:relative;background:rgba(10,18,30,.8);border:1px solid rgba(80,125,175,.2);border-radius:4px">`;
+          html += this._itemHtml(hUid, { x: 0, y: 0, w: hw, h: hh, rotated: false }, `sub:${uid}:helmetMount`, inv);
+          html += `</div><div style="font-size:9px;color:#6f8fae;margin-top:2px">把配件拖到背包/胸挂即可取下</div>`;
+        } else {
+          html += `<div style="margin-top:6px;padding:5px 6px;background:rgba(20,32,46,.7);border-left:3px solid #ffd36b;border-radius:4px">
+            <div style="color:#ffe0a0">已安装头盔配件：${hItem ? this._esc(this.engine.i18n.t(hDef ? hDef.name : '?')) : '—'}${hItem.durMax > 0 ? ' · ' + hPct + '%' : ''}</div>
+            ${inv === this.inv ? `<button class="bagui-btn bagui-mini" data-remove-helmet-mount="${uid}" style="margin-top:4px">取下配件</button>` : ''}
+          </div>`;
+        }
+      } else if (inv === this.inv) {
+        html += `<div style="font-size:10px;color:#6f8fae;margin-top:6px">未安装头盔配件（把热成像仪等拖到这件头盔上即可安装）</div>`;
       }
     }
     // ★ 外骨骼电池子槽 + 6 个挂载硬点 + 头显/自动火力开关
@@ -1773,7 +1967,7 @@ else if (item.table === 'helmetShell') targetSlot = 'helmetShell';
       html += `<button class="bagui-btn" id="bagui-sell-btn" style="background:rgba(200,80,80,.6);border-color:rgba(255,100,100,.8);margin-top:8px">卖出 (${sellValue} cp)</button>`;
     }
 
-    if (isInMatch && inv === this.inv && !isInStash && this.mode !== 'asaka') {
+    if (isInMatch && inv === this.inv && !isInStash) {
       html += `<button class="bagui-btn" id="bagui-discard-btn" style="background:rgba(100,100,100,.5);border-color:rgba(200,200,200,.5)">丢弃到地面</button>`;
     }
 
@@ -1890,6 +2084,28 @@ else if (item.table === 'helmetShell') targetSlot = 'helmetShell';
         e.stopPropagation();
         this._quickEquip(btn.dataset.quickTake);
         this._deselectDetail();
+      };
+    });
+
+    el.querySelectorAll('[data-remove-helmet-mount]').forEach(btn => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        if (inv !== this.inv) return;
+        const hostUid = btn.dataset.removeHelmetMount;
+        const mUid = inv.detachSubSlot(hostUid, 'helmetMount');
+        if (!mUid) return;
+        let placed = false;
+        for (const t of ['bag', 'chest', 'pocket', 'safe', 'stash']) {
+          if (inv.addToContainer(t, mUid).ok) { placed = true; break; }
+        }
+        if (!placed) {
+          inv.attachToSubSlot(hostUid, 'helmetMount', mUid);
+          this._toast('背包、胸挂、口袋与仓库都没有空间，无法取下面罩配件');
+          return;
+        }
+        const worldNow = this.engine.app && this.engine.app.world;
+        if (worldNow && worldNow.player) worldNow.player._thermalOn = false;
+        this.refresh();
       };
     });
 
@@ -2419,6 +2635,46 @@ else if (item.table === 'helmetShell') targetSlot = 'helmetShell';
       const parts = String(subSlotWrap.dataset.container || '').split(':');
       if (parts[1]) { this._installPlateDrop(uid, parts[1], srcInv); return; }
     }
+    // 详情里的头盔配件格：热成像仪/夜视仪拖进头盔壳
+    if (subSlotWrap && srcItem && srcItem.table === 'helmetMount' && srcInv === this.inv) {
+      const parts = String(subSlotWrap.dataset.container || '').split(':');
+      const host = parts[1] ? this.inv.items.get(parts[1]) : null;
+      if (host && host.table === 'helmetShell' && parts[2] === 'helmetMount') {
+        const r = this.inv.attachToSubSlot(parts[1], 'helmetMount', uid);
+        if (!r.ok) { this._toast('无法装到头盔：' + (r.reason || '类型不符')); return; }
+        if (r.swapped) this._returnItemToCarry(r.swapped);
+        const world = this.engine.app && this.engine.app.world;
+        if (world && world.player) world.player._thermalOn = false;
+        this.refresh();
+        return;
+      }
+    }
+    // 直接把头盔配件拖到“头盔壳”物品上
+    if (srcItem && srcItem.table === 'helmetMount' && srcInv === this.inv && targetUid) {
+      const host = this.inv.items.get(targetUid);
+      if (host && host.table === 'helmetShell') {
+        const r = this.inv.attachToSubSlot(targetUid, 'helmetMount', uid);
+        if (!r.ok) { this._toast('无法装到头盔：' + (r.reason || '类型不符')); return; }
+        if (r.swapped) this._returnItemToCarry(r.swapped);
+        const world = this.engine.app && this.engine.app.world;
+        if (world && world.player) world.player._thermalOn = false;
+        this.refresh();
+        return;
+      }
+    }
+    // 拖到头盔装备槽（槽里有壳但落在空白处）
+    if (srcItem && srcItem.table === 'helmetMount' && srcInv === this.inv && equipSlot === 'helmetShell') {
+      const shellUid = this.inv.equipped.helmetShell;
+      if (shellUid) {
+        const r = this.inv.attachToSubSlot(shellUid, 'helmetMount', uid);
+        if (!r.ok) { this._toast('无法装到头盔：' + (r.reason || '类型不符')); return; }
+        if (r.swapped) this._returnItemToCarry(r.swapped);
+        const world = this.engine.app && this.engine.app.world;
+        if (world && world.player) world.player._thermalOn = false;
+        this.refresh();
+        return;
+      }
+    }
 
     // ★ 拖动枪到外骨骼挂载硬点 = 装上外骨骼；硬点只接受枪械
     const mountEl = tgt.closest('[data-exo-mount-slot]');
@@ -2712,7 +2968,7 @@ else if (item.table === 'helmetShell') targetSlot = 'helmetShell';
 _checkSlotType(slot, table) {
   const SLOT_TABLE = {
     main: 'weapons', side: 'weapons', melee: 'melee',
-    helmetShell: 'helmetShell', helmetVisor: 'helmetVisor', helmetEar: 'helmetEar',
+    helmetShell: 'helmetShell', helmetVisor: 'helmetVisor', helmetEar: 'helmetEar', helmetMount: 'helmetMount',
     vestFiber: 'vestFiber', vestPlate: 'vestPlate',
     backpack: 'backpack', chestRig: 'chestRig',
   };
@@ -2726,7 +2982,7 @@ _checkSlotType(slot, table) {
     const candidates =
       table === 'weapons' ? ['main', 'side'] :
       table === 'melee' ? ['melee'] :
-      (table === 'helmetShell' || table === 'helmetVisor' || table === 'helmetEar' ||
+      (table === 'helmetShell' || table === 'helmetVisor' || table === 'helmetEar' || table === 'helmetMount' ||
        table === 'vestFiber' || table === 'vestPlate' || table === 'backpack' || table === 'chestRig')
         ? [table] : [];
     for (const slot of candidates) {
@@ -3171,6 +3427,14 @@ _swapGridItems(inv, uidA, cNameA, posA, uidB, cNameB, posB) {
 
   // 插板快速装入：拖到护甲上就装进 subSlots.plate；被换下的旧插板优先放回拖动源的格子，
   // 这样“卸下再换新的”不会因为容器没空位而失败。
+  _returnItemToCarry(uid) {
+    if (!uid || !this.inv.items.has(uid)) return false;
+    for (const t of ['bag', 'chest', 'pocket', 'safe']) {
+      if (this.inv.addToContainer(t, uid).ok) return true;
+    }
+    return false;
+  }
+
   _installPlateDrop(plateUid, fiberUid, srcInv) {
     if (!this.inv.items.has(fiberUid)) { this._toast('只能安装到自己携带的护甲上'); return; }
     let pid = plateUid;
@@ -3381,6 +3645,45 @@ _swapGridItems(inv, uidA, cNameA, posA, uidB, cNameB, posB) {
     const spec = this.engine.content.get('characters', charId);
     if (!spec) return;
 
+    // ★ 手机端不再为背包预览新建 WebGL 上下文。
+    //   旧版每次 refresh（拖一件物品就刷新一次）都 new WebGLRenderer + dispose，
+    //   在同一页面上反复申请/释放上下文，HarmonyOS 浏览器会把主 3D 上下文顶掉，
+    //   表现就是“开着背包，天空突然变黑”。预览不是玩法必需品，手机用 2D 卡片代替。
+    const app = this.engine.app;
+    const isTouch = (typeof window !== 'undefined')
+      && (('ontouchstart' in window) || ((navigator && navigator.maxTouchPoints) || 0) > 0);
+    const isMobile = !!(app && (app.platform === 'mobile' || isTouch));
+    if (isMobile) {
+      if (this._charPreviewRenderer) {
+        try { this._charPreviewRenderer.dispose(); } catch (_) {}
+        this._charPreviewRenderer = null;
+      }
+      this._charPreviewCharId = null;
+      const initial = String(this.engine.i18n.t(spec.name) || '队长').slice(0, 1);
+      host.innerHTML = '<div style="display:flex;flex-direction:column;align-items:center;justify-content:center;height:100%;gap:8px">'
+        + '<div style="width:92px;height:92px;border-radius:50%;border:1px solid rgba(120,190,255,.5);background:radial-gradient(circle at 50% 35%,rgba(70,130,190,.55),rgba(8,16,26,.9));display:flex;align-items:center;justify-content:center;font-size:34px;color:#dff0ff;font-weight:800">' + this._esc(initial) + '</div>'
+        + '<div style="font-size:11px;color:#a8d8ff;letter-spacing:2px">' + this._esc(this.engine.i18n.t(spec.name)) + '</div>'
+        + '<div style="font-size:9px;color:#6f8fae;letter-spacing:1px">角色 3D 预览在手机端关闭（防止 WebGL 上下文丢失）</div>'
+        + '</div>';
+      return;
+    }
+
+    // ★ 桌面端复用同一个预览 renderer/scene：只有换角色才重建。
+    //   旧版每次刷新都 dispose + new，会不断申请上下文。
+    if (this._charPreviewRenderer && this._charPreviewCharId === charId && this._charPreviewScene) {
+      const cv = this._charPreviewRenderer.domElement;
+      host.innerHTML = '';
+      host.appendChild(cv);
+      try {
+        const w = host.clientWidth || 200;
+        const h = host.clientHeight || 240;
+        this._charPreviewRenderer.setSize(w, h, false);
+        this._charPreviewRenderer.render(this._charPreviewScene, this._charPreviewCamera);
+      } catch (_) {}
+      this._appendPreviewName(host, spec);
+      return;
+    }
+
     if (this._charPreviewRenderer) {
       try { this._charPreviewRenderer.dispose(); } catch (_) {}
       this._charPreviewRenderer = null;
@@ -3393,11 +3696,13 @@ _swapGridItems(inv, uidA, cNameA, posA, uidB, cNameB, posB) {
     renderer.setSize(w, h, false);
     renderer.setClearColor(0x000000, 0);
     this._charPreviewRenderer = renderer;
+    this._charPreviewCharId = charId;
     this._charPreviewCamera = null;
     this._charPreviewW = w;
     this._charPreviewH = h;
 
     const scene = new THREE.Scene();
+    this._charPreviewScene = scene;
     const camera = new THREE.PerspectiveCamera(35, w / h, 0.1, 100);
     camera.position.set(0, 1.2, 6.5);
     camera.lookAt(0, 1.0, 0);
@@ -3422,7 +3727,11 @@ _swapGridItems(inv, uidA, cNameA, posA, uidB, cNameB, posB) {
     host.appendChild(renderer.domElement);
     renderer.domElement.style.maxWidth = '100%';
     renderer.domElement.style.maxHeight = '100%';
+    this._appendPreviewName(host, spec);
+  }
 
+  _appendPreviewName(host, spec) {
+    if (!host) return;
     const nameEl = document.createElement('div');
     nameEl.style.cssText = 'position:absolute;bottom:8px;left:8px;right:8px;text-align:center;font-size:11px;color:#a8d8ff;letter-spacing:2px;text-shadow:0 1px 3px #000';
     nameEl.textContent = this.engine.i18n.t(spec.name);

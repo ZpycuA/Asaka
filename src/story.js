@@ -189,6 +189,34 @@ export class StoryPlayer {
         });
       });
     }
+    // ★ 剧情回顾：随时查看已经说过的台词和已经做过的选择。
+    if (!document.getElementById('story-backlog-btn')) {
+      const b = document.createElement('button');
+      b.id = 'story-backlog-btn';
+      b.type = 'button';
+      b.textContent = '回顾';
+      b.style.cssText = 'position:fixed;right:12px;top:44px;z-index:8;padding:5px 10px;border-radius:5px;'
+        + 'background:rgba(8,14,22,.82);border:1px solid rgba(120,180,220,.5);color:#cfe4f8;'
+        + 'font:11px/1 -apple-system,"PingFang SC",sans-serif;letter-spacing:1px;cursor:pointer;';
+      b.addEventListener('pointerdown', ev => ev.stopPropagation());
+      b.addEventListener('click', ev => { ev.preventDefault(); ev.stopPropagation(); this._toggleBacklog(); });
+      this.root.appendChild(b);
+    }
+    this.elBacklogBtn = document.getElementById('story-backlog-btn');
+    if (!document.getElementById('story-backlog')) {
+      const p = document.createElement('div');
+      p.id = 'story-backlog';
+      p.style.cssText = 'position:fixed;left:7vw;right:7vw;top:9vh;bottom:9vh;z-index:30;display:none;'
+        + 'background:rgba(6,10,15,.96);border:1px solid rgba(120,180,220,.45);border-radius:10px;'
+        + 'box-shadow:0 18px 60px rgba(0,0,0,.7);overflow:auto;padding:16px 18px;'
+        + 'font:13px/1.7 -apple-system,"PingFang SC",sans-serif;color:#d8e2ee;pointer-events:auto;';
+      p.addEventListener('pointerdown', ev => ev.stopPropagation());
+      p.addEventListener('click', ev => {
+        if (ev.target && ev.target.id === 'story-backlog-close') { ev.preventDefault(); ev.stopPropagation(); this._toggleBacklog(false); }
+      });
+      this.root.appendChild(p);
+    }
+    this.elBacklog = document.getElementById('story-backlog');
   }
 
   _bindDom(){
@@ -196,7 +224,7 @@ export class StoryPlayer {
     this._bound = true;
     this.root.addEventListener('pointerdown', (ev) => {
       if (ev.target.closest('button')) return;
-      if (ev.target.closest('#story-summary,#story-gate,#story-choices')) return;
+      if (ev.target.closest('#story-summary,#story-gate,#story-choices,#story-backlog,#story-backlog-btn')) return;
       if (this._rhythm && (this._rhythm.open || this._rhythm._result)) return;
       if (this._summaryOpen || (this._gatePending && this.elGate && this.elGate.classList.contains('on'))) return;
       // ★ 按下先记录：拖动=转头，轻点=推进。两者不冲突。
@@ -232,6 +260,13 @@ export class StoryPlayer {
       if (!this.playing) return;
       if (this._rhythm && (this._rhythm.open || this._rhythm._result)) return;
       if (this._summaryOpen || (this.elGate && this.elGate.classList.contains('on'))) return;
+      if (ev.key === 'l' || ev.key === 'L') {
+        ev.preventDefault(); this._toggleBacklog(); return;
+      }
+      if (this._backlogOpen) {
+        if (ev.key === 'Escape') { ev.preventDefault(); this._toggleBacklog(false); }
+        return;
+      }
       // ★ 3D 剧情允许转头看人：方向键只转镜头，不推进台词。
       if (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight' || ev.key === 'ArrowUp' || ev.key === 'ArrowDown') {
         const dx = ev.key === 'ArrowLeft' ? -70 : (ev.key === 'ArrowRight' ? 70 : 0);
@@ -259,6 +294,38 @@ export class StoryPlayer {
     const w = this.app && this.app.world;
     const ctl = w && w.engine && w.engine.cameraCtl;
     if (ctl) ctl.rotate(Number(dx) || 0, Number(dy) || 0);
+  }
+
+  _toggleBacklog(force){
+    if (!this.elBacklog) return;
+    const open = force === undefined ? !this._backlogOpen : !!force;
+    this._backlogOpen = open;
+    this.elBacklog.style.display = open ? 'block' : 'none';
+    if (open) this._renderBacklog();
+    if (this.elBacklogBtn) this.elBacklogBtn.textContent = open ? '收起回顾' : '回顾';
+  }
+
+  _renderBacklog(){
+    if (!this.elBacklog) return;
+    const esc = (s) => this._escape(String(s == null ? '' : s));
+    const hist = Array.isArray(this.state.history) ? this.state.history : [];
+    const choices = Array.isArray(this.state.choices) ? this.state.choices : [];
+    let html = '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">'
+      + '<div style="color:#9fd8ff;letter-spacing:2px;font-size:12px">剧情回顾 · 已说过的与已选择的</div>'
+      + '<button id="story-backlog-close" type="button" style="padding:4px 10px;border-radius:4px;background:rgba(20,40,60,.9);border:1px solid rgba(120,180,220,.5);color:#cfe4f8;cursor:pointer">收起</button></div>';
+    if (!hist.length) html += '<div style="color:#6f8fae">还没有说过的台词。</div>';
+    for (const h of hist) {
+      html += '<div style="padding:6px 0;border-bottom:1px dashed rgba(255,255,255,.07)">';
+      if (h.speaker) html += '<span style="color:#ffd36b;font-weight:700">' + esc(h.speaker) + '</span> ';
+      html += '<span style="color:#cfd8e2;white-space:pre-wrap">' + esc(h.text) + '</span></div>';
+    }
+    if (choices.length) {
+      html += '<div style="margin-top:14px;color:#9fe8b0;letter-spacing:1px;font-size:12px">你的选择</div>';
+      for (const c of choices) {
+        html += '<div style="padding:4px 0;color:#b8e8c0">· ' + esc(c.timedOut ? '（没有回答）' : c.text) + '</div>';
+      }
+    }
+    this.elBacklog.innerHTML = html;
   }
 
   _pick(value){
@@ -383,6 +450,7 @@ export class StoryPlayer {
       missions: [],
       rhythmResults: [],
       choices: [],
+      history: [],
       // 用于结算时算“本次变化”而不是重复显示长期值
       affectionBefore: save ? Object.assign({}, save.data.affection || {}) : {},
       compatibilityBefore: save ? Object.assign({}, (save.data.attributes || {})) : {},
@@ -395,6 +463,8 @@ export class StoryPlayer {
     this.pausedByStory = false;
     this._pendingRhythm = null;
     this._summaryOpen = false;
+    this._backlogOpen = false;
+    if (this.elBacklog) this.elBacklog.style.display = 'none';
     this._stopTimer();
     try {
       if (this.app && typeof this.app.onStoryStart === 'function') this.app.onStoryStart(chapter);
@@ -426,9 +496,9 @@ export class StoryPlayer {
       if (!this.playing || this._summaryOpen) return;
       const w = this.app && this.app.world;
       if (w && typeof w._animateStoryCast === 'function') {
-        try { w._animateStoryCast(0.06); } catch (_) {}
+        try { w._animateStoryCast(0.033); } catch (_) {}
       }
-    }, 60);
+    }, 33);
   }
 
   _stopCastTimer(){
@@ -461,6 +531,9 @@ export class StoryPlayer {
     }
 
     const speaker = this._pick(node.speaker);
+    if (!this.state.history.some(h => h.nodeId === nodeId)) {
+      this.state.history.push({ nodeId, speaker, text: this._pick(node.text) });
+    }
     this.elSpeaker.textContent = speaker;
     this.elSpeaker.classList.toggle('narration', !speaker);
     this.root.dataset.speaker = speaker ? 'character' : 'narration';
@@ -748,7 +821,7 @@ export class StoryPlayer {
   }
 
   _choose(choice){
-    if (!this.playing || !choice) return;
+    if (!this.playing || !choice || this._backlogOpen) return;
     this._stopTimer();
     this._applyEffects(choice.effects);
     if (choice.flags && typeof choice.flags === 'object') Object.assign(this.state.flags, choice.flags);
@@ -767,7 +840,7 @@ export class StoryPlayer {
   }
 
   _advance(){
-    if (!this.playing) return;
+    if (!this.playing || this._backlogOpen) return;
     if (this._rhythm && (this._rhythm.open || this._rhythm._result)) return;
     if (performance.now() - this._openedAt < CLICK_GUARD) return;
     if (this._summaryOpen) return;
@@ -803,7 +876,7 @@ export class StoryPlayer {
       character: cfg.character || 'lingna',
       title: cfg.title || '结算阶段',
       subtitle: cfg.subtitle || '',
-      duration: cfg.duration || 30,
+      duration: cfg.duration || 90,
       onFinish: (result) => this._finishRhythm(result, cfg, node),
     });
     this._rhythm.start();
@@ -841,6 +914,7 @@ export class StoryPlayer {
     }
     this.playing = false;
     this.typing = false;
+    this._toggleBacklog(false);
     this._stopCastTimer();
     if (this._typeTimer) { clearInterval(this._typeTimer); this._typeTimer = null; }
     this.elChoices.classList.remove('on');
@@ -943,6 +1017,7 @@ export class StoryPlayer {
     if (this._typeTimer) { clearInterval(this._typeTimer); this._typeTimer = null; }
     try { this._rhythm?.destroy(); } catch (_) {}
     this._rhythm = null;
+    this._toggleBacklog(false);
     this.elSummary?.classList.remove('on');
     this.elGate?.classList.remove('on');
     document.getElementById('story-ui')?.classList.remove('on');

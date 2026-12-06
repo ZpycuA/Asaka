@@ -432,6 +432,7 @@ export class DeploymentBoard {
             <div class="dp-kicker" data-dp-bind="kicker">ASAKA · DEPLOYMENT</div>
             <h2 class="dp-title"><span data-dp-bind="title">出战准备</span><span class="dp-title-en" data-dp-bind="titleEn">TACTICAL BOARD</span></h2>
             <div class="dp-subline"><span data-dp-bind="map">城北旧城区</span><span class="dp-sep">/</span><span data-dp-bind="zone">未选择插入区</span></div>
+            <div class="dp-subline" style="margin-top:4px;opacity:.78;font-size:9px;letter-spacing:1px">生效：插入区 = 出生点 · 阵型 = 初始站位 · 战术 = AI 行为 · 目标 = 只标记，不判定占领</div>
           </div>
           <button type="button" class="dp-close" data-dp-act="close" aria-label="关闭">
             <span class="dp-close-x" aria-hidden="true">×</span><span data-dp-bind="close">关闭</span>
@@ -777,6 +778,7 @@ export class DeploymentBoard {
         owner: this._txt(r.owner, 'neutral'),
         safe: !!r.safe,
         hostile: !!r.hostile,
+        captured: !!r.captured,
         color: this._txt(r.color, r.hostile ? '#ff6a6a' : (r.safe ? '#5fd4ff' : '#d8c98a')),
       });
     }
@@ -818,6 +820,7 @@ export class DeploymentBoard {
         x,
         z,
         kind: this._txt(o.kind, 'objective'),
+        captured: !!o.captured,
       });
     }
     return out;
@@ -1514,9 +1517,10 @@ export class DeploymentBoard {
       const on = obj.id === this._objectiveId;
       const dist = Math.hypot(obj.x - this._spawn.x, obj.z - this._spawn.z);
       const kind = this._objectiveKind(obj.kind);
+      const objName = obj.captured ? ('已占领 · ' + obj.label) : obj.label;
       html += '<button type="button" class="dp-obj' + (on ? ' on' : '') + '" data-dp-objective="' + esc(obj.id) + '"'
         + ' aria-pressed="' + (on ? 'true' : 'false') + '">'
-        + '<span class="dp-obj-name">' + esc(obj.label) + '</span>'
+        + '<span class="dp-obj-name">' + esc(objName) + '</span>'
         + '<span class="dp-obj-meta">' + esc(kind) + ' · ' + Math.round(dist) + ' m</span>'
         + '</button>';
     }

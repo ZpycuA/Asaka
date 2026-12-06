@@ -669,6 +669,20 @@ class InputSystem {
   setActionState(name, active) { this.virtualActions.set(name, active); }
   isKeyDown(k){ return this.keys.has(k.toLowerCase()); }
 
+  // ★ 一次松开所有输入。转场/暂停/失焦时必须调用：
+  //   手机按钮的 pointerup 可能在切屏时丢失，虚拟 fire 会一直为 true，
+  //   表现就是“角色不受控制地自己开火”。这不是 AI，是输入状态泄漏。
+  releaseAll(){
+    this.keys.clear();
+    this.mouse.left = false;
+    this.mouse.right = false;
+    this.mouse.middle = false;
+    this.touch.left = null;
+    this.touch.right = null;
+    this.virtualActions.clear();
+    try { if (this.joystickLeft) this.joystickLeft.hide(); } catch (_) {}
+  }
+
   isActive(name){
     if (this.virtualActions.has(name)) {
       return this.virtualActions.get(name) === true;
@@ -756,7 +770,7 @@ class InputSystem {
       if ([' ', 'tab', 'escape', 'shift'].includes(k)) e.preventDefault();
     });
     window.addEventListener('keyup', e => this.keys.delete(e.key.toLowerCase()));
-    window.addEventListener('blur', () => this.keys.clear());
+    window.addEventListener('blur', () => this.releaseAll());
 
     canvas.addEventListener('mousedown', e => {
       if (e.button === 0) this.mouse.left = true;
@@ -931,7 +945,23 @@ class Renderer3D {
     });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 this.renderer.setClearColor(0xc8d4e0);
+this._clearColor = 0xc8d4e0;
+this._clearAlpha = 1;
 this.renderer.shadowMap.enabled = true;
+// ★ 手机浏览器/平板在背包里再开一个 WebGL 预览时可能丢主上下文；
+//   丢了以后 clearColor 会回到默认黑，表现就是“天空突然黑了”。
+//   这里记住最近一次天空色，恢复时重新应用。
+canvas.addEventListener('webglcontextlost', (e) => {
+  try { e.preventDefault(); } catch (_) {}
+  this._contextLost = true;
+  console.warn('[Renderer] WebGL context lost');
+}, false);
+canvas.addEventListener('webglcontextrestored', () => {
+  this._contextLost = false;
+  try { this.renderer.setClearColor(this._clearColor, this._clearAlpha); } catch (_) {}
+  try { this._setupLights(); } catch (_) {}
+  console.info('[Renderer] WebGL context restored');
+}, false);
 
 this.scene = new THREE.Scene();
 this.scene.fog = new THREE.Fog(0xd0dce8, 60, 200);
@@ -965,9 +995,53 @@ this._lightGroup.add(sun);
 const rim = new THREE.DirectionalLight(0xffb0d0, 0.4);
 rim.position.set(-40, 30, -20);
 this._lightGroup.add(rim);
+// ★ 世界时钟要按钟点改环境光/太阳/轮廓光；引用必须留在引擎上，
+//   否则 game.js 只能每帧 scene.traverse 猜哪盏是太阳。
+this._ambientLight = ambient;
+this._sunLight = sun;
+this._rimLight = rim;
   }
 
-    resize(){
+  // ★ 世界时钟入口：game.js 只传“已经算好的光照状态”，渲染器不再自己判断时间。
+  applyLighting(state) {
+    if (!state) return false;
+    try {
+      if (this._ambientLight) {
+        this._ambientLight.intensity = state.ambient;
+        if (state.ambientColor !== undefined) this._ambientLight.color.setHex(state.ambientColor);
+      }
+      if (this._sunLight) {
+        this._sunLight.intensity = state.sun;
+        if (state.sunColor !== undefined) this._sunLight.color.setHex(state.sunColor);
+        if (state.sunPos) this._sunLight.position.set(state.sunPos[0], state.sunPos[1], state.sunPos[2]);
+      }
+      if (this._rimLight) this._rimLight.intensity = state.rim;
+      if (this.renderer && state.exposure !== undefined && 'toneMappingExposure' in this.renderer) {
+        this.renderer.toneMappingExposure = state.exposure;
+      }
+      return true;
+    } catch (e) {
+      console.warn('[Renderer] applyLighting failed', e);
+      return false;
+    }
+  }
+
+  // ★ 对外保持“渲染器”的常用接口：field.js / startMatch 一直按原生 WebGLRenderer
+  //   调用 setClearColor/getClearColor，但 engine.renderer 是 Renderer3D 包装层。
+  //   旧版没有转发，导致这些调用全部抛错并被 catch 吞掉：
+  //     · 每局天空/雾复位失败；
+  //     · 现场 attach 在 getClearColor 处中断 → 房间、门、交互站点全没建出来。
+  //   转发后，天空/室内雾/门禁/据点交互一起恢复。
+  setClearColor(color, alpha = 1) {
+    this._clearColor = color;
+    this._clearAlpha = alpha;
+    return this.renderer.setClearColor(color, alpha);
+  }
+  getClearColor(target) { return this.renderer.getClearColor(target); }
+  setClearAlpha(alpha) { this._clearAlpha = alpha; return this.renderer.setClearAlpha(alpha); }
+  getClearAlpha() { return this.renderer.getClearAlpha(); }
+
+  resize(){
     const w = window.innerWidth, h = window.innerHeight;
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
@@ -1263,15 +1337,6 @@ muzzle.position.set(0.25, 1.55, 0.40);
 // ★ 占位裸枪：GameWorld 会按实际武器与配件替换它，避免所有敌人永远端同一块方盒。
 muzzle.name = '__default_gun__';
 g.add(muzzle);
-
-  // 地面光环
-  const ring = new THREE.Mesh(
-    new THREE.RingGeometry(0.9, 1.1, 32),
-    new THREE.MeshBasicMaterial({ color: ringColor, transparent: true, opacity: ringOpacity, side: THREE.DoubleSide })
-  );
-  ring.rotation.x = -Math.PI / 2;
-  ring.position.y = 0.02;
-  g.add(ring);
 
  // ★ Prazer 轮廓流光（B 方案：每个部位复制一份 BackSide 放大体）
 // 默认不可见，由 _updateGlowState 在耦合能消耗时点亮

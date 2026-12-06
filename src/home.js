@@ -12,6 +12,8 @@
    注意：游戏性设置在新档开局时已锁定（terminal 页只展示，不提供修改入口）。
    ============================================================ */
 
+import { makeClock, advanceClock, minutesUntilHour, clockText } from './worldclock.js';
+
 function esc(s){
   return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
@@ -406,10 +408,46 @@ export class HomeScreen {
     this.render();
   }
 
+  // ★ 休息 = 快速推进到指定钟点，同时处理伤势。
+  //   旧版只改存档里的“已休息”标记，玩家看不到时间真的过去，天亮天黑也没变化。
   _rest(){
+    const cur = this._currentClock();
+    const hours = [0, 5, 6, 8, 12, 18, 21, 23];
+    const rows = hours.map(h => {
+      const add = minutesUntilHour(cur, h);
+      const hh = Math.round(add / 60 * 10) / 10;
+      return `<button class="home-btn" data-rest-hour="${h}" style="min-width:104px">`
+        + String(h).padStart(2, '0') + ':00'
+        + `<span style="display:block;font-size:9px;opacity:.7">+${hh}h</span></button>`;
+    }).join('');
+    this._showModal(
+      '<h3>房间 · 休息</h3>'
+      + `<p class="shrine-prayer">现在是 ${clockText(cur)}。\n床单是凉的，窗外的灯还亮着。\n你打算睡到几点？</p>`
+      + `<div class="home-row" style="flex-wrap:wrap;gap:6px">${rows}</div>`
+      + '<div class="home-row"><button class="home-btn" id="rest-cancel">再坐一会</button></div>'
+    );
+    this.elModalCard.querySelectorAll('[data-rest-hour]').forEach(btn => {
+      btn.addEventListener('click', () => this._doRest(Number(btn.dataset.restHour)));
+    });
+    this.elModalCard.querySelector('#rest-cancel')?.addEventListener('click', () => {
+      this._hideModal();
+      this._tab = 'terminal';
+      this.render();
+    });
+  }
+
+  _currentClock(){
+    const c = this.app.asakaSave && this.app.asakaSave.data && this.app.asakaSave.data.clock;
+    return makeClock(c && c.day, c && c.minutes !== undefined ? c.minutes : 8 * 60 + 20);
+  }
+
+  _doRest(targetHour){
     const d = this._data();
+    if (!d) return;
+    const cur = this._currentClock();
+    const add = minutesUntilHour(cur, targetHour);
+    const next = advanceClock(cur, add);
     const party = d.party || {};
-    let healed = 0;
     for (const key of Object.keys(party)) {
       const snap = party[key];
       if (!snap) continue;
@@ -423,7 +461,6 @@ export class HomeScreen {
           if (p) { p.hp = Math.max(p.hp || 0, 60); p.wounds = (p.wounds || []).map(w => ({ ...w, treated: true })); }
         }
       }
-      healed++;
     }
     // 如果据点覆盖在运行中的世界上，本体/队友的实时状态也要一起处理，
     // 否则“在据点休息”只改存档，剧情闸门仍然挡住。
@@ -445,10 +482,26 @@ export class HomeScreen {
         ent.status.updateOverallHealth();
       }
     } catch (_) {}
+    // ★ 钟点是单一真相源：存档、当前世界、HUD、天空/灯光同时推进。
+    d.clock = { day: next.day, minutes: next.minutes };
     d.flags = d.flags || {};
     d.flags.home_rested = Date.now();
+    try {
+      const world = this.app.world;
+      if (world && world.clock) {
+        world.clock = makeClock(next.day, next.minutes);
+        world._applyClockLighting(true);
+        world._renderClockHud();
+        world._syncClockToSave(true);
+      }
+    } catch (_) {}
     this.app.asakaSave.save();
-    this._showModal('<h3>休息</h3><p class="shrine-prayer">你把大厅的灯调暗。伤口重新包扎，枪放在门边。\n明天出门的时候，至少能自己站起来。\n至于没能回来的人，休息不会把他们带回来。</p><div class="home-row"><button class="home-btn primary" id="rest-ok">好</button></div>');
+    const slept = Math.round(add / 60 * 10) / 10;
+    this._showModal(
+      '<h3>休息</h3>'
+      + `<p class="shrine-prayer">你睡了 ${slept} 小时。醒来是 ${clockText(next)}。\n伤口重新包扎过，枪还放在门边。\n至于没能回来的人，休息不会把他们带回来。</p>`
+      + '<div class="home-row"><button class="home-btn primary" id="rest-ok">好</button></div>'
+    );
     this.elModalCard.querySelector('#rest-ok')?.addEventListener('click', () => {
       this._hideModal();
       this._tab = 'terminal';

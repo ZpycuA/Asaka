@@ -25,6 +25,13 @@ import { HUDSystem } from './hud.js';
 import { ActionProcess } from './action.js';
 import { TaskSystem } from './tasks.js';
 import { AISystem } from './ai.js';
+import { RaidDirector } from './asaka/raid.js';
+import { RhythmGame } from './story/rhythm.js';
+import { getStaging } from './story/staging.js';
+import {
+  makeClock, cloneClock, advanceClock, minutesUntilHour, formatClock, clockText,
+  lightingFor,
+} from './worldclock.js';
 
 /* ============================================================
    [0.5] 动作映射表 · 单一真相源
@@ -132,7 +139,9 @@ const ACTION_MAP = {
   interact: {
     keys: ['tab'],
     label: '交互',
-    mobile: { right: '82px', bottom: '160px', size: 52, color: 'rgba(120,220,255,.3)', border: 'rgba(150,235,255,.75)', mode: 'click' },
+    // ★ 交互键原来和开火键有 14px 重叠：手指落在边缘会同时触发“开门”和“开火”。
+    //   右移后与救治键、开火键都留出间隙。
+    mobile: { right: '140px', bottom: '176px', size: 52, color: 'rgba(120,220,255,.3)', border: 'rgba(150,235,255,.75)', mode: 'click' },
   },
   protectL1:    { keys: ['['], label: '防护 L1' },
 protectL2:    { keys: [']'], label: '防护 L2' },
@@ -159,6 +168,10 @@ hazardAction:{ keys: ['k'], label: '拔除/灭火' },
     keys: ['l'],
     label: '外骨骼目镜',
     mobile: { right: '196px', bottom: '218px', size: 54, color: 'rgba(80,220,255,.32)', border: 'rgba(120,240,255,.8)', mode: 'click' },
+  },
+  thermalVision: {
+    keys: ['f6'],
+    label: '热成像仪',
   },
   exoAuto: {
     // 与 I 检视冲突：拆分到 Insert，避免外骨骼头显在线时按 I 同时触发两件事
@@ -495,10 +508,14 @@ class EntityStatus {
     open.sort((a, b) => b.w.level - a.w.level);
     for (const { part, w } of open) {
       if (budget <= 0) break;
-      // 一次包扎会完整封闭一处伤口；等级高于材料上限时按上限消耗预算，
-      // 但不会留下“处理过还显示 Lv1 伤口”的半截状态。
-      budget -= Math.min(w.level, budget);
-      w.treated = true;
+      // ★ 材料不够封闭整处伤口时只降低等级，不能“1 级预算封掉 10 级伤口”。
+      if (budget >= w.level) {
+        budget -= w.level;
+        w.treated = true;
+      } else {
+        w.level -= budget;
+        budget = 0;
+      }
       this._recomputePartWound(part);
     }
     this.bleedSeal = 0; // 旧字段只做兼容，不再参与实际出血
@@ -934,6 +951,32 @@ function migratePlateToFiber(inv) {
   }
 }
 
+function migrateHelmetMountToShell(inv) {
+  if (!inv) return;
+  const legacyUid = inv.equipped.helmetMount;
+  if (!legacyUid) return;
+  const mount = inv.items.get(legacyUid);
+  if (!mount) { inv.equipped.helmetMount = null; return; }
+  const shellUid = inv.equipped.helmetShell;
+  const shell = shellUid ? inv.items.get(shellUid) : null;
+  const stashIt = () => {
+    inv.equipped.helmetMount = null;
+    for (const t of ['bag', 'chest', 'pocket', 'safe', 'stash']) {
+      if (inv.addToContainer(t, legacyUid).ok) return;
+    }
+  };
+  if (!shell || shell.table !== 'helmetShell') { stashIt(); return; }
+  if (!shell.subSlots) shell.subSlots = { helmetMount: null };
+  if (!('helmetMount' in shell.subSlots)) shell.subSlots.helmetMount = null;
+  if (!shell.subSlots.helmetMount) {
+    shell.subSlots.helmetMount = legacyUid;
+    inv.parentOf.set(legacyUid, shellUid);
+    inv.equipped.helmetMount = null;
+  } else {
+    stashIt();
+  }
+}
+
 /* ============================================================
    [5] GameWorld · 3D 世界与战局运行时
    ============================================================ */
@@ -959,6 +1002,13 @@ this.storyTriggers = (this.layout && Array.isArray(this.layout.storyTriggers))
 // ★ 区域控制：地图 JSON 或 sites.js 注入的控制区/敌对领区。
 //   safe 区里敌方 AI 不会跨进来追；hostile 区才是容器/Assee 的生成范围。
 this.regions = (this.layout && Array.isArray(this.layout.regions)) ? this.layout.regions.slice() : [];
+// ★ 据点占领状态：存档唯一真相源 outposts[id] === 'player'。
+this.outposts = (engine.app && engine.app.asakaSave && engine.app.asakaSave.data && engine.app.asakaSave.data.outposts)
+  ? Object.assign({}, engine.app.asakaSave.data.outposts) : {};
+this._outpostProgress = 0;
+this._outpostActive = null;
+this._outpostBlocked = false;
+this._applyOutpostsToRegions();
 this._storyTriggered = new Set();
 this._storyPlaying = false;
 const _asakaData = engine.app && engine.app.asakaSave ? engine.app.asakaSave.data : null;
@@ -971,9 +1021,9 @@ this.training = config.kind === 'training' ? {
   infiniteNades: true,
   skills: true,
   noCd: true,
-  // 人偶移动：still 静止 / patrol 左右巡逻 / random 随机游走
-  dummyMoveMode: 'patrol',
-  dummyMove: true,
+  // 人偶移动：默认静止；still 静止 / patrol 左右巡逻 / random 随机游走
+  dummyMoveMode: 'still',
+  dummyMove: false,
   dummyHp: 100,
   // 四个护具槽分别引用 content 表里的任意一件防具；null = 空槽
   dummyGear: { shell: null, visor: null, fiber: null, plate: null },
@@ -1028,7 +1078,7 @@ this._navGrid = null;
   //   旧版测试期勾过一次“必出容器”会永久留在这个键里，导致正式局也每把都出 Assee。
   let _urlDev = false;
   try { _urlDev = new URLSearchParams(location.search).has('dev'); } catch (_) {}
-  const _devOn = _urlDev || !!(engine.profile && engine.profile.get && engine.profile.get('world.devMode', false));
+  const _devOn = _urlDev;
   this._asceForce = _devOn && !!(engine.profile && engine.profile.get && engine.profile.get('world.asceDebug', false));
   try { localStorage.removeItem('LaiAsaka_AsceDebug'); } catch (_) {}
   this._momentAggro = false;
@@ -1063,6 +1113,33 @@ this._navGrid = null;
   this._hazardVfx = new Map();
 
   this.time       = 0;
+  // ★ 世界时钟：主模式统一从存档 data.clock 读；Straight/训练场用自己的默认钟点。
+  //   时间只在这里推进（见 _updateWorldClock），所有光照/AI 视野都读同一份 _lightState。
+  const _savedClock = _asakaData && _asakaData.clock;
+  const _raidMap = !!(this.layout && this.layout.raid);
+  if (this.modeId === 'asaka' && _savedClock) {
+    this.clock = cloneClock(_savedClock);
+  } else if (config.clock) {
+    this.clock = cloneClock(config.clock);
+  } else if (_raidMap) {
+    // 切片默认夜间：没有存档时钟时，开场就是 22:40。
+    this.clock = makeClock(1, 22 * 60 + 40);
+  } else if (this.peaceful) {
+    this.clock = makeClock(1, 8 * 60 + 20);
+  } else {
+    this.clock = makeClock(1, 14 * 60);
+  }
+  this._clockAcc = 0;
+  this._clockHudT = 0;
+  this._clockSaveMin = this.clock.minutes;
+  // 现实 1 秒 = 0.5 游戏分钟（1 小时 = 2 分钟现实时间，一天 = 48 分钟）。
+  // 战斗里放慢到 0.35，避免一局 15 分钟就从夜里打到中午。
+  this._gameMinutesPerSecond = config.minutesPerSecond
+    || (this.peaceful ? 0.5 : 0.35);
+  this._lightState = lightingFor(this.clock.minutes, { interior: !!this._isInteriorMap() });
+  this._thermalOn = false;
+  this._thermalGroup = null;
+  this._thermalEl = null;
   this.running    = false;
   this.paused     = false;
   this.extractTimer = 0;
@@ -1149,6 +1226,8 @@ if (this._playerSpawnPos && typeof this._playerSpawnPos.angle === 'number') {
 }
 
     this.hud.update();
+    // ★ 开局先把钟点光照落地：否则第一帧会是引擎默认白天，进夜间 raid 会闪一下。
+    try { this._applyClockLighting(true); this._renderClockHud(); } catch (_) {}
     this.running = true;
     this._processModeHook('onMatchStart');
     this._processModeHook('onPlayerSpawn', this.player);
@@ -1261,6 +1340,35 @@ if (this._playerSpawnPos && typeof this._playerSpawnPos.angle === 'number') {
     const t = (performance.now() - this._storyStartedAt) / 1000;
     const speaking = performance.now() < (this._storySpeakerUntil || 0);
     const who = this._storySpeakerName || '';
+    // ★ 剧情不是“定格的镜头”：有分镜数据就走分镜，没有就做极轻的呼吸/推近。
+    const cam = this.engine && this.engine.cameraCtl;
+    const base = this._storyCameraBase;
+    if (cam && base) {
+      // ★ 剧情第一人称允许转头，但不能和“基准镜头”每帧互相覆盖。
+      //   把玩家拖出来的增量累加成 look offset，再叠加到基准/分镜上；不再抖。
+      if (this._storyAppliedYaw !== undefined) {
+        const dy = cam.yaw - this._storyAppliedYaw;
+        const dp = cam.pitch - this._storyAppliedPitch;
+        if (Number.isFinite(dy) && Math.abs(dy) < 0.4) {
+          this._storyLookYaw = Math.max(-0.6, Math.min(0.6, (this._storyLookYaw || 0) + dy));
+        }
+        if (Number.isFinite(dp) && Math.abs(dp) < 0.35) {
+          this._storyLookPitch = Math.max(-0.32, Math.min(0.32, (this._storyLookPitch || 0) + dp));
+        }
+      }
+      const ly = this._storyLookYaw || 0, lp = this._storyLookPitch || 0;
+      if (this._storyShots && this._storyShots.length) this._applyStoryShot(t, base, cam, ly, lp);
+      else {
+        const maxPush = Number.isFinite(base.push) ? base.push : 0.32;
+        const push = Math.min(maxPush, t * 0.012);
+        const breathe = base.breathe === false ? 0 : 1;
+        cam.follow(base.x + Math.sin(t * 0.31) * 0.025 * breathe, base.y + Math.sin(t * 0.53) * 0.008 * breathe, base.z + push);
+        cam.yaw = base.yaw + Math.sin(t * 0.42) * 0.007 * breathe + ly;
+        cam.pitch = Math.max(-1.35, Math.min(1.35, base.pitch + Math.sin(t * 0.61) * 0.004 * breathe + lp));
+      }
+      this._storyAppliedYaw = cam.yaw;
+      this._storyAppliedPitch = cam.pitch;
+    }
     for (const actor of this._storyActorList()) {
       const mesh = actor.mesh || actor.group;
       if (!mesh) continue;
@@ -1279,6 +1387,70 @@ if (this._playerSpawnPos && typeof this._playerSpawnPos.angle === 'number') {
     }
   }
 
+  _storyActorById(id) {
+    if (!id) return null;
+    const list = this._storyActorList();
+    for (const a of list) {
+      if (!a) continue;
+      if (a.charId === id || a._roomNpcName === id || a.name === id || a.allyName === id) return a;
+    }
+    // staging 里的 id（clerk/kate）和实体上的显示名（办事员/凯特）可能不同。
+    const mapped = this._stagingActorMap && this._stagingActorMap[id];
+    if (mapped) {
+      for (const a of list) {
+        if (a && (a._roomNpcName === mapped || a.name === mapped || a.allyName === mapped)) return a;
+      }
+    }
+    return null;
+  }
+
+  // 分镜：shots 里每一项给 from/lookAt/duration。没有资产时也能做“切镜头”，
+  // 不再是一整段固定第一人称。最后一段会停住，不循环，避免对白和画面错位。
+  _applyStoryShot(t, base, cam, lookYaw, lookPitch) {
+    const shots = this._storyShots || [];
+    let total = 0;
+    for (const s of shots) total += Math.max(0.5, Number(s.duration) || 2.5);
+    let tt = Math.min(Math.max(0, t), Math.max(0.001, total - 0.001));
+    let idx = shots.length - 1, acc = 0;
+    for (let i = 0; i < shots.length; i++) {
+      const d = Math.max(0.5, Number(shots[i].duration) || 2.5);
+      if (tt >= acc && tt < acc + d) { idx = i; break; }
+      acc += d;
+    }
+    const shot = shots[idx] || {};
+    const pos = { x: base.x, y: base.y, z: base.z };
+    let look = null;
+    const fromId = shot.from && shot.from !== 'player' ? shot.from : null;
+    if (fromId) {
+      const a = this._storyActorById(fromId);
+      const ap = a && (a.body ? a.body.position : (a.group ? a.group.position : null));
+      if (ap) {
+        const dx = base.x - ap.x, dz = base.z - ap.z;
+        const len = Math.hypot(dx, dz) || 1;
+        pos.x = ap.x + (dx / len) * 1.15;
+        pos.y = (ap.y || 1.2) + 0.38;
+        pos.z = ap.z + (dz / len) * 1.15;
+      }
+    }
+    if (shot.lookAt && shot.lookAt !== 'player') {
+      const a = this._storyActorById(shot.lookAt);
+      const ap = a && (a.body ? a.body.position : (a.group ? a.group.position : null));
+      if (ap) look = { x: ap.x, y: (ap.y || 1.2) + 0.55, z: ap.z };
+    }
+    if (!look) {
+      look = {
+        x: base.x + Math.sin(base.yaw) * 8,
+        y: base.y - 0.05,
+        z: base.z - Math.cos(base.yaw) * 8,
+      };
+    }
+    cam.follow(pos.x, pos.y, pos.z);
+    const dx = look.x - pos.x, dy = look.y - pos.y, dz = look.z - pos.z;
+    cam.yaw = Math.atan2(dx, -dz) + (lookYaw || 0);
+    cam.pitch = Math.max(-1.35, Math.min(1.35, Math.atan2(dy, Math.hypot(dx, dz)) + (lookPitch || 0)));
+    cam.setBob(0, 0);
+  }
+
   _clearStoryCast(){
     for (const actor of this._storyActorList()) {
       const mesh = actor.mesh || actor.group;
@@ -1292,6 +1464,23 @@ if (this._playerSpawnPos && typeof this._playerSpawnPos.angle === 'number') {
     }
     this._storySpeakerName = '';
     this._storySpeakerUntil = 0;
+    this._storyCameraBase = null;
+    this._storyShots = null;
+    this._stagedActorIds = null;
+    this._stagingActorMap = null;
+    this._storyLookYaw = 0;
+    this._storyLookPitch = 0;
+    this._storyAppliedYaw = undefined;
+    this._storyAppliedPitch = undefined;
+    // 剧情摆位把队友设成 idle；剧情结束要回到跟随，不能让他们永远站在桌边。
+    for (const a of (this.allies || [])) {
+      if (!a || !a.alive || !a.body) continue;
+      if (a.state === 'idle') {
+        a.state = 'follow';
+        a._prepUntil = 0;
+        if (this.player && this.player.body) a.home = { x: this.player.body.position.x, z: this.player.body.position.z };
+      }
+    }
     this._storyStartedAt = 0;
   }
 
@@ -1321,6 +1510,126 @@ if (this._playerSpawnPos && typeof this._playerSpawnPos.angle === 'number') {
     const ok = app.story.play(chapterId, { world: this });
     if (ok) this._storyPlaying = true;
     return ok;
+  }
+
+  _applyOutpostsToRegions(){
+    for (const o of (ASAKA_SITES.outposts || [])) {
+      if (!this.outposts || this.outposts[o.id] !== 'player') continue;
+      const r = (this.regions || []).find(x => x && x.id === o.region);
+      if (!r) continue;
+      r.owner = 'player';
+      r.safe = true;
+      r.hostile = false;
+      if (!r._capturedLabel) {
+        r._capturedLabel = true;
+        r.label = String(r.label || '').replace('Nipsel 控制', '已占领');
+      }
+    }
+  }
+
+  _ensureOutpostHud(){
+    if (typeof document === 'undefined') return;
+    if (this._outpostHudEl) return;
+    const el = document.createElement('div');
+    el.id = 'outpost-status';
+    el.style.cssText = 'position:fixed;left:50%;bottom:21vh;transform:translateX(-50%);z-index:64;display:none;'
+      + 'min-width:190px;padding:6px 10px;border-radius:6px;background:rgba(8,14,22,.86);'
+      + 'border:1px solid rgba(120,200,255,.45);color:#d8f0ff;'
+      + 'font:11px/1.3 -apple-system,"PingFang SC",sans-serif;letter-spacing:1px;pointer-events:none;text-align:center';
+    const text = document.createElement('div');
+    text.style.cssText = 'margin-bottom:4px;color:#bfe8ff';
+    const bar = document.createElement('div');
+    bar.style.cssText = 'height:4px;background:rgba(255,255,255,.12);border-radius:2px;overflow:hidden';
+    const fill = document.createElement('i');
+    fill.style.cssText = 'display:block;height:100%;width:0%;background:linear-gradient(90deg,#5fd4ff,#9fffc8);transition:width .1s linear';
+    bar.appendChild(fill);
+    el.appendChild(text); el.appendChild(bar);
+    document.body.appendChild(el);
+    this._outpostHudEl = el;
+    this._outpostHudText = text;
+    this._outpostHudFill = fill;
+  }
+
+  _renderOutpostHud(def, progress, blocked, captured = false){
+    this._ensureOutpostHud();
+    if (!this._outpostHudEl) return;
+    if (!def) { this._outpostHudEl.style.display = 'none'; return; }
+    this._outpostHudEl.style.display = 'block';
+    const pct = Math.max(0, Math.min(1, progress / Math.max(0.1, def.hold)));
+    this._outpostHudFill.style.width = Math.round(pct * 100) + '%';
+    this._outpostHudFill.style.background = captured
+      ? 'linear-gradient(90deg,#8fffc0,#ffe08a)'
+      : (blocked ? 'linear-gradient(90deg,#ff7b6a,#ffb36a)' : 'linear-gradient(90deg,#5fd4ff,#9fffc8)');
+    this._outpostHudText.textContent = captured
+      ? ('已占领 · ' + def.label)
+      : (blocked ? ('据点交火 · ' + def.label + ' · 先清空守军') : ('占领中 · ' + def.label + ' · ' + Math.ceil(def.hold - progress) + 's'));
+  }
+
+  _captureOutpost(def){
+    if (!def || !this.outposts) return;
+    this.outposts[def.id] = 'player';
+    this._applyOutpostsToRegions();
+    const app = this.engine.app;
+    if (app && app.asakaSave && app.asakaSave.data) {
+      app.asakaSave.data.outposts = Object.assign({}, app.asakaSave.data.outposts || {}, { [def.id]: 'player' });
+      app.asakaSave.data.flags = app.asakaSave.data.flags || {};
+      app.asakaSave.data.flags['outpost_' + def.id] = true;
+      app.asakaSave.data.credits = (app.asakaSave.data.credits || 0) + (def.reward || 0);
+      try { app.asakaSave.save({ force: true, notify: true }); } catch (_) {}
+    }
+    if (this.field && Array.isArray(this.field.stations)) {
+      const st = this.field.stations.find(s => s && s.id === 'outpost_' + def.id);
+      if (st) { st.label = '已占领 · ' + def.label; st.icon = '🏴'; }
+    }
+    this._outpostActive = null;
+    this._outpostProgress = def.hold;
+    this._outpostCapturedAt = this.time;
+    this._outpostCaptured = def;
+    this._log('据点已占领：' + def.label + ' · 控制区转为安全区 · +' + (def.reward || 0) + ' cp', 'p');
+    try { this.engine.app && this.engine.app._refreshOutpostObjective && this.engine.app._refreshOutpostObjective(def.id); } catch (_) {}
+    const all = (ASAKA_SITES.outposts || []).every(o => this.outposts[o.id] === 'player');
+    if (all) this._hint('城北三处据点已全部控制。这一片街区现在归你们。', 'p');
+    else this._hint('据点已占领：' + def.label + '。附近的物资与敌情会跟着控制区变化。', 'p');
+  }
+
+  _updateOutposts(dt){
+    if (!this.player || !this.player.alive || this.peaceful || this.training || this.modeId !== 'asaka') {
+      this._outpostActive = null;
+      this._outpostProgress = 0;
+      this._renderOutpostHud(null);
+      return;
+    }
+    if (!this.outposts) this.outposts = {};
+    let best = null, bestD = Infinity, blocked = false;
+    const px = this.player.body.position.x, pz = this.player.body.position.z;
+    for (const o of (ASAKA_SITES.outposts || [])) {
+      if (this.outposts[o.id] === 'player') continue;
+      const d = Math.hypot(px - o.x, pz - o.z);
+      if (d > o.radius) continue;
+      if (!best || d < bestD) { best = o; bestD = d; }
+    }
+    if (!best) {
+      this._outpostActive = null;
+      this._outpostProgress = 0;
+      // 占领完成后的提示保留 2.4s
+      if (this._outpostCaptured && this.time - (this._outpostCapturedAt || 0) < 2.4) {
+        this._renderOutpostHud(this._outpostCaptured, this._outpostCaptured.hold, false, true);
+      } else this._renderOutpostHud(null);
+      return;
+    }
+    if (this._outpostActive !== best.id) {
+      this._outpostActive = best.id;
+      this._outpostProgress = 0;
+    }
+    const guardR = best.radius * 1.55;
+    blocked = (this.enemies || []).some(e => {
+      if (!e || !e.alive || e.isAlly || e.isCivilian) return false;
+      return Math.hypot(e.body.position.x - best.x, e.body.position.z - best.z) <= guardR;
+    });
+    if (blocked) this._outpostProgress = Math.max(0, this._outpostProgress - dt * 2.2);
+    else this._outpostProgress = Math.min(best.hold, this._outpostProgress + dt);
+    this._renderOutpostHud(best, this._outpostProgress, blocked);
+    if (this._outpostProgress >= best.hold) this._captureOutpost(best);
   }
 
   _regionAt(x, z){
@@ -1363,13 +1672,18 @@ if (this._playerSpawnPos && typeof this._playerSpawnPos.angle === 'number') {
   });
   const ground = new THREE.Mesh(groundGeo, groundMat);
   ground.rotation.x = -Math.PI / 2;
+  ground.userData.__worldGround = true;
+  ground.userData.baseColor = new THREE.Color(0xa8b4c0);
   r.scene.add(ground);
+  this._groundMesh = ground;
 
   const grid = new THREE.GridHelper(mapSize, Math.floor(mapSize / 3), 0x6a8aa8, 0x4a6a88);
   grid.material.opacity = 0.55;
   grid.material.transparent = true;
   grid.position.y = 0.02;
+  grid.userData.__worldGrid = true;
   r.scene.add(grid);
+  this._gridHelper = grid;
 
   if (this.layout && Array.isArray(this.layout.obstacles)) {
     this._buildFromLayout(this.layout);
@@ -4257,9 +4571,40 @@ _spawnExtractAt(ex, ez){
 
   _climbHeight(owner) {
     const spec = (owner && owner.charSpec) || (owner && owner.spec) || {};
-    if (!spec.prazer) return 1.05;
+    // 普通人类也能翻上 1.6m 的箱子/矮墙（助跑+撑手），Prazer 更高；
+    // 超过这个高度仍必须找路，不能“跳一下翻过整面墙”。
+    if (!spec.prazer) return 1.65;
     const pull = this._strengthPullKg(spec);
-    return Math.max(1.15, Math.min(2.3, 0.9 + pull / 120));
+    return Math.max(1.25, Math.min(2.3, 0.9 + pull / 120));
+  }
+
+  // ★ AI 不会主动翻越，卡在 0.4~1.2m 的坎/箱上会永久原地。这里给 AI 一个
+  //   “抬腿上台阶”的兜底：只对 climbable 障碍生效，不穿墙。
+  _aiTryStepUp(ent, ux, uz) {
+    const b = ent && ent.body;
+    if (!b || !b.position) return false;
+    const foot = b.position.y - (b.halfH || 1.2);
+    const radius = Math.max(0.45, b.radius || 0.8);
+    const ahead = 0.55 + radius;
+    for (const o of (this.obstacles || [])) {
+      const ob = o && o.body;
+      if (!ob || !ob.climbable || !ob.position) continue;
+      if (Math.abs((b.position.x + ux * ahead) - ob.position.x) > (ob.halfW || 0) + radius) continue;
+      if (Math.abs((b.position.z + uz * ahead) - ob.position.z) > (ob.halfD || 0) + radius) continue;
+      const top = ob.yMax !== null && ob.yMax !== undefined ? ob.yMax : (ob.position.y + (ob.halfH || 0));
+      const rise = top - foot;
+      if (rise < 0.18 || rise > 1.2) continue;
+      const nx = b.position.x + ux * (ahead + 0.25);
+      const nz = b.position.z + uz * (ahead + 0.25);
+      if (this._pointBlocked(nx, top + 0.25, nz, radius * 0.7)) continue;
+      b.position.x = nx;
+      b.position.z = nz;
+      b.position.y = top + (b.halfH || 1.2) + 0.02;
+      b.velocity.y = 0;
+      b.grounded = true;
+      return true;
+    }
+    return false;
   }
 
   _pointBlocked(x, y, z, r = 0) {
@@ -4314,8 +4659,8 @@ _spawnExtractAt(ex, ez){
     const top = b.yMax !== null && b.yMax !== undefined ? b.yMax : (b.position.y + hh);
     const rise = top - foot;
     if (rise < 0.2 || rise > this._climbHeight(p)) return false;
-    // 低矮障碍自动跨越；超过 1m 必须有跳跃动作
-    if (!jumpPressed && rise > 1.0) return false;
+    // 低矮障碍自动跨越；1.5m 以上必须有跳跃动作
+    if (!jumpPressed && rise > 1.5) return false;
     // ★ 落点只比障碍近侧表面多 0.35m：先站上/跨上障碍顶面，
     //   再由惯性走/落下去；旧版直接加“厚度+身体半径”，看起来像瞬移。
     const forwardDist = hit.t + 0.35;
@@ -5003,7 +5348,7 @@ _computeCarriedValue(){
   const inv = this.engine.app ? this.engine.app.inventory : null;
   if (!inv) return 0;
   let total = 0;
-  for (const slot of ['main', 'side', 'melee', 'helmetShell', 'helmetVisor', 'helmetEar', 'vestFiber', 'vestPlate', 'backpack', 'chestRig']) {
+  for (const slot of ['main', 'side', 'melee', 'helmetShell', 'helmetVisor', 'helmetEar', 'helmetMount', 'vestFiber', 'vestPlate', 'backpack', 'chestRig']) {
     const uid = inv.equipped[slot];
     if (uid) total += inv.getItemValue(uid);
   }
@@ -5108,6 +5453,9 @@ _consumeAmmoInInventory(inv, ammoType, count) {
   _migratePlateToFiber(inv) {
     migratePlateToFiber(inv);
   }
+  _migrateHelmetMount(inv) {
+    migrateHelmetMountToShell(inv);
+  }
 
   // ★ 装备槽是护甲唯一真相源：换甲/脱甲后必须重建 player.armor。
   //   旧版只在出生时构建一次，导致“脱掉的甲仍在承伤、背包里的甲掉耐久”。
@@ -5118,6 +5466,7 @@ _consumeAmmoInInventory(inv, ammoType, count) {
     const inv = this.engine.app ? this.engine.app.inventory : null;
     if (!inv) return;
     this._migratePlateToFiber(inv);
+    this._migrateHelmetMount(inv);
     // ★ 旧存档可能把插板错误塞进外骨骼：外骨骼没有插板槽，
     //   启动时把板退回背包，避免详情里点到“外骨骼里的插板”却显示纤维。
     const exoUid = inv.equipped.vestFiber;
@@ -5177,7 +5526,8 @@ _consumeAmmoInInventory(inv, ammoType, count) {
   const diffMul = 1;
   const playerSpawn = this._playerSpawnPos || { x: 0, z: 0 };
   // ★ 出生安全区：正式图 60m 内不生成普通敌人，避免一进场就被多队夹击。
-  const safeRadius = this.training ? 0 : 60;
+  //   剧情 raid（factory_slice）需要门口就有守卫，安全区缩到 24m。
+  const safeRadius = this.training ? 0 : (this.mapSpec.raid ? 24 : 60);
   const minPlayerDist = safeRadius;
 
   // ★ 每张正式地图一个 Boss：取离玩家出生点最远的既有防区作为 Boss 区域，
@@ -5584,7 +5934,7 @@ _consumeAmmoInInventory(inv, ammoType, count) {
 
   // ★ 普通敌人也会在包里随机塞价值品：装备之外还有搜刮收益。
   if (!this.training) {
-    const vals = (this.engine.content.all('valuables') || []).filter(v => !v.asc);
+    const vals = (this.engine.content.all('valuables') || []).filter(v => !v.asc && !v.storyOnly);
     if (vals.length) {
       const rolls = Math.random() < 0.55 ? 1 + (Math.random() < 0.25 ? 1 : 0) : 0;
       for (let i = 0; i < rolls; i++) {
@@ -5599,7 +5949,7 @@ _consumeAmmoInInventory(inv, ammoType, count) {
 
   // ★ Boss 额外战利品：更高价值与更多件数，鼓励冒险击杀。
   if (spec.boss) {
-    const valuables = (this.engine.content.all('valuables') || []).filter(v => !v.asc);
+    const valuables = (this.engine.content.all('valuables') || []).filter(v => !v.asc && !v.storyOnly);
     const pool = valuables.filter(v => ['L2', 'L3', 'L4', 'L5', 'INC'].includes(v.rarity));
     const use = pool.length ? pool : valuables;
     const n = Math.max(3, spec.lootBonus || 5);
@@ -5657,6 +6007,27 @@ _consumeAmmoInInventory(inv, ammoType, count) {
       fiber: fromUid(inv && inv.equipped.vestFiber, 'lv3'),
       plate: fromUid(plateUid, 'lv3'),
     };
+  }
+
+  // ★ 队友/增援出生点：先验证不在地图外、不卡进墙/箱，再绕圈找最近空位。
+  _findFreeSpawnNear(x, z, radius = 0.7) {
+    const half = ((this.mapSpec && this.mapSpec.size) || 200) / 2 - 2;
+    const free = (tx, tz) => {
+      if (!Number.isFinite(tx) || !Number.isFinite(tz)) return false;
+      if (tx < -half || tx > half || tz < -half || tz > half) return false;
+      if (this._pointBlocked(tx, 0.2, tz, radius)) return false;
+      return true;
+    };
+    if (free(x, z)) return { x, z };
+    for (let r = 0.8; r <= 8; r += 0.8) {
+      for (let i = 0; i < 12; i++) {
+        const a = (i / 12) * Math.PI * 2;
+        const tx = x + Math.cos(a) * r;
+        const tz = z + Math.sin(a) * r;
+        if (free(tx, tz)) return { x: tx, z: tz };
+      }
+    }
+    return { x, z };
   }
 
   _spawnAllies(onlyMissing = false) {
@@ -5754,6 +6125,8 @@ _consumeAmmoInInventory(inv, ammoType, count) {
         px = p.body.position.x + (off ? Number(off.x) || 0 : Math.cos(ang) * 3.4);
         pz = p.body.position.z + (off ? Number(off.z) || 0 : Math.sin(ang) * 3.4);
       }
+      const _sp = this._findFreeSpawnNear(px, pz, 0.75);
+      px = _sp.x; pz = _sp.z;
       this._spawnEnemy(spec, px, pz, 1, {
         faction: 'player', squad: 'ally', angle: p.angle || 0, patrolRadius: 800,
       });
@@ -5790,6 +6163,15 @@ _consumeAmmoInInventory(inv, ammoType, count) {
       // ★ 队伍持续状态、角色面板、装备建议都用 charId 对齐；
       //   旧版实体上没有 charId，serializeParty 退回翻译后的名字，面板会查不到部位伤。
       ally.charId = charIds[i];
+      // ★ 队友不是“一梭子兵”：给主/副武器各发一份影子备弹。
+      //   旧版队友的 lootInv 没有备弹，reserve getter 恒为 0；打空第一匣后
+      //   _combat 的换弹分支永远不触发，人就站着只放技能。
+      for (const slotKey of ['primary', 'secondary']) {
+        const aw = ally.weapons && ally.weapons[slotKey];
+        if (!aw || !aw.magCap) continue;
+        const mags = slotKey === 'primary' ? 6 : 3;
+        aw._aiReserve = Math.max(aw._aiReserve || 0, aw.magCap * mags);
+      }
       // ★ 开局先“整备/观察”：找附近掩体蹲下、检查弹匣与周围，而不是一落地就冲。
       ally.state = 'prep';
       ally._prepUntil = this.time + 7 + i * 2.5;
@@ -6262,10 +6644,177 @@ _refillTrainingLoadout() {
   }
   }
 
+  /* ===================== 世界时钟 ===================== */
+  // 室内地图固定按“室内光照”算：夜里不会黑到看不见家具，但白天仍更亮。
+  _isInteriorMap() {
+    return !!(this.mapSpec && this.mapSpec.interior);
+  }
+
+  // 把当前钟点写回主模式存档（只写内存；落盘由 saveLatest/save 统一处理）。
+  _syncClockToSave(force) {
+    if (this.modeId !== 'asaka') return;
+    const save = this.engine.app && this.engine.app.asakaSave;
+    if (!save || !save.data) return;
+    if (!force && save.data.clock && save.data.clock.minutes === this.clock.minutes && save.data.clock.day === this.clock.day) return;
+    save.data.clock = cloneClock(this.clock);
+  }
+
+  // 天空穹顶：用两层颜色做渐变，比单一 clearColor 更像“天空盒”。
+  // 室内/屋顶下看不到它（可见性由 _applyClockLighting 控制），也不会挡雾。
+  _ensureSkyDome() {
+    if (this._skyDome) return this._skyDome;
+    const scene = this.engine && this.engine.renderer && this.engine.renderer.scene;
+    if (!scene) return null;
+    const geo = new THREE.SphereGeometry(420, 24, 14);
+    const mat = new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      depthWrite: false,
+      fog: false,
+      uniforms: {
+        topColor: { value: new THREE.Color(0x0a1020) },
+        bottomColor: { value: new THREE.Color(0x121820) },
+        offset: { value: 40 },
+        exponent: { value: 0.75 },
+      },
+      vertexShader: 'varying vec3 vWorldPosition; void main(){ vec4 wp = modelMatrix * vec4(position,1.0); vWorldPosition = wp.xyz; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
+      fragmentShader: 'uniform vec3 topColor; uniform vec3 bottomColor; uniform float offset; uniform float exponent; varying vec3 vWorldPosition; void main(){ float h = normalize(vWorldPosition + vec3(0.0, offset, 0.0)).y; gl_FragColor = vec4(mix(bottomColor, topColor, pow(max(h,0.0), exponent)), 1.0); }',
+    });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.name = '__world_sky_dome__';
+    mesh.renderOrder = -1000;
+    mesh.frustumCulled = false;
+    scene.add(mesh);
+    this._skyDome = mesh;
+    return mesh;
+  }
+
+  _applyClockLighting(force) {
+    const state = lightingFor(this.clock.minutes, { interior: this._isInteriorMap() });
+    const changed = force || !this._lightState
+      || this._lightState.sky !== state.sky
+      || this._lightState.fog !== state.fog
+      || Math.abs((this._lightState.ambient || 0) - state.ambient) > 0.01;
+    this._lightState = state;
+    const dome = this._ensureSkyDome();
+    if (dome) {
+      dome.visible = !this._isInteriorMap();
+      const u = dome.material && dome.material.uniforms;
+      if (u) {
+        if (u.topColor && u.topColor.value) u.topColor.value.setHex(state.sky);
+        if (u.bottomColor && u.bottomColor.value) u.bottomColor.value.setHex(state.fog);
+      }
+    }
+    // ★ 地板/网格不是“夜光材质”，但它们是未受光照影响的亮色/线框：
+    //   夜里如果只调环境光，灰地板和网格线仍会发亮。这里按亮度压暗，
+    //   并让网格在夜里几乎消失（Straight 测试图尤其明显）。
+    const ground = this._groundMesh;
+    if (ground && ground.material && ground.material.color) {
+      if (!ground.userData.baseColor) ground.userData.baseColor = ground.material.color.clone();
+      const b = ground.userData.baseColor;
+      const f = 0.16 + 0.84 * state.light;
+      ground.material.color.setRGB(b.r * f, b.g * f, b.b * f);
+    }
+    const grid = this._gridHelper;
+    if (grid && grid.material) {
+      grid.material.opacity = 0.02 + 0.46 * state.light;
+      // 现场层会主动隐藏网格（城市地面用沥青/地砖）；不要把它又打开。
+      const fieldHidesGrid = !!(this.field && this.field.isActive && this.field.isActive());
+      if (!fieldHidesGrid) grid.visible = state.light > 0.22;
+    }
+    if (!changed) return;
+    const r = this.engine && this.engine.renderer;
+    if (!r) return;
+    try {
+      // 室内不覆写房间自己的黑天空/近雾；只调灯光与曝光。
+      if (!this._isInteriorMap()) {
+        r.setClearColor(state.sky);
+        const fog = r.scene && r.scene.fog;
+        if (fog && fog.color) {
+          fog.color.setHex(state.fog);
+          // 夜里雾更近，白天能看得更远；但别把夜雾拉到贴脸。
+          fog.near = 26 + state.light * 34;
+          fog.far = 140 + state.light * 140;
+        } else if (r.scene) {
+          r.scene.fog = new THREE.Fog(state.fog, 60, 200);
+        }
+      }
+      if (typeof r.applyLighting === 'function') r.applyLighting(state);
+      else {
+        // 兼容旧 Renderer3D：没有 applyLighting 时至少别整局空白。
+        if (r.scene) r.scene.background = null;
+      }
+    } catch (e) { console.warn('[Clock] 光照应用失败', e); }
+  }
+
+  _renderClockHud() {
+    if (typeof document === 'undefined') return;
+    let el = document.getElementById('world-clock');
+    if (!el) {
+      const host = document.getElementById('top-left') || document.body;
+      if (!host) return;
+      el = document.createElement('div');
+      el.id = 'world-clock';
+      el.style.cssText = 'margin-top:6px;align-self:flex-start;padding:4px 8px;border-radius:5px;'
+        + 'background:rgba(8,12,18,.72);border:1px solid rgba(140,180,220,.25);'
+        + 'color:#bcd8f0;font:10px/1.2 ui-monospace,monospace;letter-spacing:1px;pointer-events:none';
+      host.appendChild(el);
+    }
+    const f = formatClock(this.clock);
+    const label = this._lightState ? this._lightState.label : '';
+    const text = '第' + f.day + '天 · ' + f.hhmm + (label ? ' · ' + label : '');
+    if (el.textContent !== text) el.textContent = text;
+    el.style.display = '';
+  }
+
+  _updateWorldClock(dt) {
+    if (!this.clock) return;
+    this._clockAcc += dt * (this._gameMinutesPerSecond || 0.4);
+    if (this._clockAcc < 1) {
+      // 每 0.5 秒也要刷新一次光照（玩家可能在钟点临界点附近）。
+      this._clockHudT += dt;
+      if (this._clockHudT >= 1) { this._clockHudT = 0; this._renderClockHud(); }
+      return;
+    }
+    const whole = Math.floor(this._clockAcc);
+    this._clockAcc -= whole;
+    this.clock = advanceClock(this.clock, whole);
+    this._applyClockLighting(false);
+    this._renderClockHud();
+    if (this.clock.minutes % 10 === 0) this._syncClockToSave(false);
+  }
+
+  // AI/反光/热像共用的“现在有多亮”。0=全黑，1=正午。
+  getAmbientLightFactor() {
+    return this._lightState ? Math.max(0.05, Math.min(1, this._lightState.light)) : 1;
+  }
+
+  getGlintFactor() {
+    return this._lightState ? Math.max(0, Math.min(1, this._lightState.glint)) : 1;
+  }
+
+  // 玩家身上的可见光源：战术灯/激光。AI 发现距离和视野锥都读这个。
+  getPlayerLightExposure() {
+    const p = this.player;
+    if (!p || !p.alive) return 0;
+    if (p._controllingDrone) return 0;
+    let e = 0;
+    if (p.lightOn) e = Math.max(e, 1);
+    if (p.laserOn) e = Math.max(e, 0.55);
+    return e;
+  }
+
   update(dt){
   if (this.replayMode) { this._updateReplay(dt); return; }
   if (!this.running || this.paused) return;
+  // ★ 剧情 raid 开场过场：只跑相机/字幕，不推进战斗时间，也不接受移动输入。
+  if (this.raidDirector && this.raidDirector.cinematicActive) {
+    this.raidDirector.updateCinematic(dt);
+    this._syncMeshes(dt);
+    return;
+  }
   this.time += dt;
+  // ★ 世界时钟：现实秒 → 游戏分钟；天空/雾/灯光/环境亮度随它变。
+  this._updateWorldClock(dt);
 
   this.tasks.tickSurvive(dt);
 
@@ -6293,6 +6842,10 @@ _refillTrainingLoadout() {
   // ★ 2. 玩家更新（只跑一次）
   this._updateThrowFuse(dt);
   this._updatePlayer(dt);
+  // ★ 暴露提示已按反馈取消：位置是否暴露由 AI 行为和声音/激光反馈体现，
+  //   不再在屏幕底部常驻一个“暴露 · 激光/热像仪”的 chip。
+  this._updateThermal(dt);
+  this._updateOutposts(dt);
   // ★ 3D 场景内的剧情触发：玩家走进 storyTrigger 范围后暂停世界、拉起剧情 UI。
   this._updateStoryTriggers(dt);
   if (this._storyPlaying) return;
@@ -6303,6 +6856,7 @@ _refillTrainingLoadout() {
   // ★ 3. 状态弹窗检测 + 受伤/疼痛/着火的叫唤
   this._checkPlayerEffects(dt);
   this._updateEntityVoice(dt);
+  this._updateSensoryStatus(dt);
 
   // ★ 4. 其他逻辑更新
   this.actionProcess.update(dt);
@@ -6314,6 +6868,8 @@ _refillTrainingLoadout() {
   this._updateExtracts(dt);
   this._updateContainers(dt);
 this._updateNearbyList();
+  // ★ 剧情 raid 目标：断电/破门/Boss/货运单/撤离。
+  if (this.raidDirector) this.raidDirector.update(dt);
   // ★ 主模式现场：平民、NPC、交互提示、任务信标都归 FieldSystem 管。
   if (this.field) this.field.update(dt);
   this._updateAllyCarePanel();
@@ -6506,11 +7062,14 @@ _updatePlayer(dt){
 
   // 当前枪械/配件变化时重建视图模型（切枪、换弹匣、加装瞄具/消音器）
   this._ensureViewmodel();
-  // 侧瞄状态跟着当前武器走：切到没装侧瞄的枪就自动关闭。
+  // 侧瞄状态按武器独立记忆：切到没装侧瞄的枪关闭，切回有侧瞄的枪恢复该枪上次选择。
   const _activeW = this.currentWeapon;
-  if (p.sideSightOn && !(_activeW && _activeW.item && _activeW.item.attachments && _activeW.item.attachments.sideSight)) {
-    p.sideSightOn = false;
-  }
+  const _sideW = _activeW && _activeW.item;
+  const _sideHas = !!(_sideW && _sideW.attachments && _sideW.attachments.sideSight);
+  if (!p._sideSightPrefs) p._sideSightPrefs = {};
+  const _sideKey = _sideW ? (_sideW.uid || _activeW.defId) : null;
+  const _sideStored = _sideW && _sideW.sideSightOn !== undefined ? !!_sideW.sideSightOn : null;
+  p.sideSightOn = _sideHas && _sideKey ? (_sideStored !== null ? _sideStored : !!p._sideSightPrefs[_sideKey]) : false;
 
   // ★ 投掷物手持表现
   if (p.activeThrowable) this._updateHeldThrowable(p);
@@ -6993,6 +7552,7 @@ if (!this._searching && !isDowned && !knockedNow) {
   if (this._edge.quickMelee) this._quickMelee(p);
   if (this._edge.sideSight) this._toggleSideSight();
   if (this._edge.exoVisor) this._toggleExoVisor();
+  if (this._edge.thermalVision) this._toggleThermal();
   if (this._edge.exoAuto && p.exoVisor && this._exoActive(p)) this._toggleExoAutoFire();
   if (this._edge.exoJet) this._exoJet(p);
   if (this._edge.laserToggle) this._toggleWeaponDevice('laser');
@@ -7245,7 +7805,7 @@ _updateSpeedFeedback(dt, isMoving) {
 _refreshEdges() {
   if (!this._actionPrev) this._actionPrev = {};
   if (!this._edge) this._edge = {};
-  const names = ['reload', 'switchWeapon', 'skill1', 'skill2', 'protectL1', 'protectL2', 'protectL3', 'search', 'interact', 'weaponSlot1', 'weaponSlot2', 'weaponSlot3', 'weaponSlot0', 'exoMount1', 'exoMount2', 'exoMount3', 'exoMount4', 'exoMount5', 'exoMount6', 'jump', 'fire', 'fireMode', 'crouch', 'prone', 'ads', 'throw', 'armThrow', 'hazardAction', 'tailStrike', 'quickMelee', 'sideSight', 'exoVisor', 'exoAuto', 'exoJet', 'inspectWeapon', 'laserToggle', 'lightToggle', 'bag', 'throwWheel', 'medWheel', 'droneControl', 'squadAdvance', 'squadRetreat', 'allyCare', 'lean_left', 'lean_right'];
+  const names = ['reload', 'switchWeapon', 'skill1', 'skill2', 'protectL1', 'protectL2', 'protectL3', 'search', 'interact', 'weaponSlot1', 'weaponSlot2', 'weaponSlot3', 'weaponSlot0', 'exoMount1', 'exoMount2', 'exoMount3', 'exoMount4', 'exoMount5', 'exoMount6', 'jump', 'fire', 'fireMode', 'crouch', 'prone', 'ads', 'throw', 'armThrow', 'hazardAction', 'tailStrike', 'quickMelee', 'sideSight', 'exoVisor', 'thermalVision', 'exoAuto', 'exoJet', 'inspectWeapon', 'laserToggle', 'lightToggle', 'bag', 'throwWheel', 'medWheel', 'droneControl', 'squadAdvance', 'squadRetreat', 'allyCare', 'lean_left', 'lean_right'];
   for (let i = 0; i < names.length; i++) {
     const a = names[i];
     const cur = !!this.engine.input.isActive(a);
@@ -7482,6 +8042,10 @@ _switchWeapon(){
       return;
     }
     p.sideSightOn = !p.sideSightOn;
+    if (!p._sideSightPrefs) p._sideSightPrefs = {};
+    const key = (w.item && w.item.uid) || w.defId;
+    p._sideSightPrefs[key] = p.sideSightOn;
+    if (w.item) w.item.sideSightOn = p.sideSightOn;
     if (p.sideSightOn) p.ads = false;
     this._log('侧瞄：' + (p.sideSightOn ? '启用（开镜时枪身侧倾，无倍率）' : '关闭'), p.sideSightOn ? 'p' : 'y');
     this._playSFX('switch', { volume: 0.35 });
@@ -8531,13 +9095,16 @@ _meleeAttack(owner, weapon) {
     function pyGround(pos) { return pos.y < 0.12; }
   }
 
-  // ★ 附近投掷物警告：只给一个图标 + 大概方向，不报距离/引信/类型。
-  //   方向按玩家当前视角换算，图标浮在准星周围；贴近时会变红。
+  // ★ 附近投掷物警告：类型图标 + 方向 + 引信/距离 + 地面真实半径圈。
+  //   玩家在半径内：实线圆（危险）；在半径外：虚线圆（安全边界）。
   _updateNadeWarning() {
     let el = document.getElementById('nade-warning');
+    let label = document.getElementById('nade-warning-label');
     const p = this.player;
     if (!this.engine.profile.get('hud.warnNade', true) || !p || !p.alive) {
       if (el) el.style.display = 'none';
+      if (label) label.style.display = 'none';
+      this._setNadeRing(null);
       return;
     }
     let best = null, bd = Infinity;
@@ -8549,10 +9116,28 @@ _meleeAttack(owner, weapon) {
     if (!el) {
       el = document.createElement('div');
       el.id = 'nade-warning';
-      el.style.cssText = 'position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:65;pointer-events:none;display:none;width:34px;height:34px;border-radius:50%;background:rgba(28,12,8,.55);border:1px solid rgba(255,150,110,.55);align-items:center;justify-content:center;font-size:17px;line-height:1;text-shadow:0 1px 4px #000;filter:drop-shadow(0 0 6px rgba(255,120,60,.35))';
+      el.style.cssText = 'position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:65;pointer-events:none;display:none;width:38px;height:38px;border-radius:50%;background:rgba(18,14,12,.72);border:1px solid rgba(255,150,110,.55);align-items:center;justify-content:center;font-size:19px;line-height:1;text-shadow:0 1px 4px #000;filter:drop-shadow(0 0 8px rgba(255,120,60,.45))';
       document.body.appendChild(el);
     }
-    if (!best) { el.style.display = 'none'; return; }
+    if (!label) {
+      label = document.createElement('div');
+      label.id = 'nade-warning-label';
+      label.style.cssText = 'position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:65;pointer-events:none;display:none;font:10px/1.2 ui-monospace,Menlo,Consolas,monospace;color:#ffe0b0;text-shadow:0 1px 4px #000;letter-spacing:.5px;white-space:nowrap';
+      document.body.appendChild(label);
+    }
+    if (!best) {
+      el.style.display = 'none'; label.style.display = 'none';
+      this._setNadeRing(null);
+      return;
+    }
+    const def = best.def || this.engine.content.get('nade', best.defId) || null;
+    const effect = best.effect || (def && def.effect) || 'frag';
+    const ICONS = { frag: '💥', flash: '⚡', stun: '💫', emp: '📡', fire: '🔥', smoke: '🌫', thermo: '🔥' };
+    const COLORS = { frag: '#ff7a3a', flash: '#ffffff', stun: '#9fa8ff', emp: '#66ffcc', fire: '#ff7a2a', smoke: '#bfc4c8', thermo: '#ff9a4a' };
+    const icon = (def && def.icon) || ICONS[effect] || '💣';
+    const color = COLORS[effect] || '#ffd36a';
+    const radius = Math.max(1, (best.radius || (def && def.radius) || 5));
+    const danger = bd <= radius;
     const yaw = (this.engine.cameraCtl && typeof this.engine.cameraCtl.yaw === 'number') ? this.engine.cameraCtl.yaw : (p.angle || 0);
     const dx = best.pos.x - p.body.position.x;
     const dz = best.pos.z - p.body.position.z;
@@ -8561,12 +9146,68 @@ _meleeAttack(owner, weapon) {
     const right = dx * Math.cos(yaw) + dz * Math.sin(yaw);
     const ang = Math.atan2(right, forward);
     const R = Math.min(window.innerWidth, window.innerHeight) * 0.19;
+    const sx = window.innerWidth / 2 + Math.sin(ang) * R;
+    const sy = window.innerHeight / 2 - Math.cos(ang) * R;
     el.style.display = 'flex';
-    el.style.left = (window.innerWidth / 2 + Math.sin(ang) * R) + 'px';
-    el.style.top = (window.innerHeight / 2 - Math.cos(ang) * R) + 'px';
-    el.style.color = bd < 6 ? '#ff6a55' : '#ffd36a';
-    el.style.borderColor = bd < 6 ? 'rgba(255,90,70,.9)' : 'rgba(255,190,100,.55)';
-    el.textContent = '💣';
+    el.style.left = sx + 'px';
+    el.style.top = sy + 'px';
+    el.style.color = color;
+    el.style.borderColor = danger ? 'rgba(255,80,60,.95)' : 'rgba(255,190,100,.55)';
+    el.textContent = icon;
+    const fuseTxt = best.trigger === 'timed' ? (Math.max(0, best.fuse).toFixed(1) + 's · ') : '';
+    label.textContent = fuseTxt + Math.round(bd) + 'm · ' + radius.toFixed(1) + 'm 爆区';
+    label.style.display = 'block';
+    label.style.left = sx + 'px';
+    label.style.top = (sy + 27) + 'px';
+    label.style.color = danger ? '#ff8a70' : '#ffe0b0';
+    this._setNadeRing(best, radius, color, danger);
+  }
+
+  // 地面上的真实半径圈：危险=实线，安全=虚线。只在有敌方投掷物时创建一次。
+  _setNadeRing(best, radius, color, danger) {
+    if (!this.engine || !this.engine.renderer) return;
+    if (!best) {
+      if (this._nadeWarnGroup) this._nadeWarnGroup.visible = false;
+      return;
+    }
+    if (!this._nadeWarnGroup) {
+      const group = new THREE.Group();
+      const solid = new THREE.Mesh(
+        new THREE.RingGeometry(0.965, 1.0, 64),
+        new THREE.MeshBasicMaterial({ color: 0xff7a3a, transparent: true, opacity: 0.85, side: THREE.DoubleSide, depthWrite: false })
+      );
+      solid.rotation.x = -Math.PI / 2;
+      solid.renderOrder = 3;
+      const pts = [];
+      for (let i = 0; i < 96; i++) {
+        const a = (i / 96) * Math.PI * 2;
+        pts.push(new THREE.Vector3(Math.cos(a), 0, Math.sin(a)));
+      }
+      const geo = new THREE.BufferGeometry().setFromPoints(pts);
+      const dashed = new THREE.LineLoop(geo, new THREE.LineDashedMaterial({
+        color: 0xffb060, dashSize: 0.09, gapSize: 0.07, transparent: true, opacity: 0.9, depthWrite: false,
+      }));
+      dashed.computeLineDistances();
+      dashed.renderOrder = 3;
+      group.add(solid); group.add(dashed);
+      group.userData = { solid, dashed };
+      group.visible = false;
+      this.engine.renderer.scene.add(group);
+      this._nadeWarnGroup = group;
+    }
+    const g = this._nadeWarnGroup;
+    if (!best) { g.visible = false; return; }
+    g.visible = true;
+    g.position.set(best.pos.x, 0.055, best.pos.z);
+    // 只缩放水平半径，别把 circle 的 y 偏移也放大（否则 7.5m 圈会浮到 0.3m 高）。
+    g.scale.set(Math.max(0.2, radius), 1, Math.max(0.2, radius));
+    g.userData.solid.visible = !!danger;
+    g.userData.dashed.visible = !danger;
+    const col = new THREE.Color(color);
+    g.userData.solid.material.color.copy(col);
+    g.userData.dashed.material.color.copy(col);
+    g.userData.solid.material.opacity = danger ? 0.8 : 0.45;
+    g.userData.dashed.material.opacity = danger ? 0.5 : 0.9;
   }
 
   _reflectProjectile(pr, nx, ny, nz){
@@ -8675,14 +9316,36 @@ _meleeAttack(owner, weapon) {
           }
         }
       }
-      this._flashScreen(0.3);
+      {
+        const pp = this.player;
+        if (pp && pp.alive) {
+          const dd = Math.hypot(pp.body.position.x - x, pp.body.position.z - z);
+          const rr = (pr.radius || 8) * 2.6;
+          if (dd < rr) this._flashScreen(0.3 * Math.max(0, 1 - dd / rr));
+        }
+      }
       return;
     }
 
     // ===== EMP：电磁场随距离衰减；加固设备降低损坏概率但仍会掉耐久 =====
     if (effect === 'emp') {
       const res = this._applyEmpField(x, y, z, pr.radius || 14, (def && def.empPeak) || 1.0, pr.owner);
-      this._flashScreen(0.18);
+      // ★ 白屏只给“看得见/离得近”的人：1km 外引爆不应全图闪白。
+      const p = this.player;
+      if (p && p.alive) {
+        const d = Math.hypot(p.body.position.x - x, p.body.position.z - z);
+        const range = (pr.radius || 14) * 3.2;
+        if (d < range) {
+          let f = Math.max(0, 1 - d / range);
+          const ey = p.body.position.y + (p.body.halfH || 1.2) * 0.85;
+          const len = Math.max(0.1, Math.hypot(p.body.position.x - x, ey - y, p.body.position.z - z));
+          const blocked = this.physics.raycast(x, y, z,
+            (p.body.position.x - x) / len, (ey - y) / len, (p.body.position.z - z) / len, len,
+            body => body.userData && body.userData.type === 'obstacle');
+          if (blocked) f *= 0.12;
+          if (f > 0.015) this._flashScreen(0.18 * f);
+        }
+      }
       this._log('EMP 爆发：' + res.damaged + ' 件电子物品损坏，' + res.disrupted + ' 个目标被电磁干扰', 'y');
       return;
     }
@@ -8731,8 +9394,22 @@ _meleeAttack(owner, weapon) {
       const nearestY = Math.max(vFoot, Math.min(vHead, y));
       const d = Math.hypot(v.body.position.x - x, nearestY - y, v.body.position.z - z);
       if (d > pr.radius) continue;
+      // ★ 掩体遮挡：从爆心到目标胶囊最近点打一条射线；墙越近，冲击波/破片被挡得越多。
+      //   旧版只判距离，墙后的目标和空地目标吃一样伤害。
+      let cover = 1;
+      if (d > 0.05) {
+        const inv = 1 / d;
+        const wall = this.physics.raycast(x, y, z,
+          (v.body.position.x - x) * inv, (nearestY - y) * inv, (v.body.position.z - z) * inv,
+          Math.max(0.05, d - 0.25),
+          body => body.userData && body.userData.type === 'obstacle');
+        if (wall) {
+          const ratio = Math.max(0, Math.min(1, wall.t / d));
+          cover = 0.15 + 0.85 * ratio * ratio;
+        }
+      }
       const falloff = Math.max(0, 1 - d / pr.radius);
-      const energy = pr.damage * falloff * falloff;
+      const energy = pr.damage * falloff * falloff * cover;
       this._pendingHitSrcX = x;
       this._pendingHitSrcZ = z;
       if (energy >= 40) {
@@ -8745,9 +9422,11 @@ _meleeAttack(owner, weapon) {
       }
       // ★ 真实手雷有上百枚预制破片；逐枚结算不现实，这里按弹体数据抽样 8~12 枚，
       //   每一枚都是独立伤害、独立失血与独立日志，不再固定“三颗”。
-      const fragCount = Math.max(3, Math.min(16, pr.fragments || (pr.def && pr.def.fragmentCount) || 8));
+      //   cover 同时减少“飞到目标身上的破片数”和单枚能量。
+      const baseFrag = Math.max(3, Math.min(16, pr.fragments || (pr.def && pr.def.fragmentCount) || 8));
+      const fragCount = Math.max(1, Math.round(baseFrag * cover));
       for (let k = 0; k < fragCount; k++) {
-        const fragE = (28 + Math.random() * 70) * (0.55 + 0.45 * falloff);
+        const fragE = (28 + Math.random() * 70) * (0.55 + 0.45 * falloff) * (0.35 + 0.65 * cover);
         const fragPart = parts[Math.floor(Math.random() * parts.length)];
         if (v === this.player) {
           this._damagePlayer(v, fragE, 1, fragPart, x, z, { spec: { name: '破片' } }, 'explosion');
@@ -9687,6 +10366,11 @@ _meleeAttack(owner, weapon) {
       this._clearThrowPreview();
       return;
     }
+    const nadeDef = this.engine.content.get('nade', p.activeThrowable) || {};
+    const radius = Math.max(1, Number(nadeDef.radius) || 7.5);
+    const effect = nadeDef.effect || 'frag';
+    const COLORS = { frag: 0xff7a3a, flash: 0xffffff, stun: 0x9fa8ff, emp: 0x66ffcc, fire: 0xff7a2a, smoke: 0xbfc4c8, thermo: 0xff9a4a };
+    const color = COLORS[effect] || 0xffcc66;
     const cam = this.engine.renderer.camera;
     const origin = new THREE.Vector3();
     cam.getWorldPosition(origin);
@@ -9721,28 +10405,56 @@ _meleeAttack(owner, weapon) {
       const mat = new THREE.PointsMaterial({ color: 0xffcc66, size: 0.14, sizeAttenuation: true, transparent: true, opacity: 0.95, depthWrite: false });
       const dots = new THREE.Points(geo, mat);
       group.add(dots);
-      const landMat = new THREE.MeshBasicMaterial({ color: 0xffcc66, transparent: true, opacity: 0.75, side: THREE.DoubleSide });
-      const ring = new THREE.Mesh(new THREE.RingGeometry(0.55, 0.85, 28), landMat);
-      ring.rotation.x = -Math.PI / 2;
-      ring.position.y = 0.04;
-      ring.visible = false;
-      group.add(ring);
-      group.userData = { dots, ring };
+      // 真实爆区：实线=你在爆区内；虚线=你在爆区外。
+      const solid = new THREE.Mesh(
+        new THREE.RingGeometry(0.972, 1.0, 64),
+        new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.82, side: THREE.DoubleSide, depthWrite: false })
+      );
+      solid.rotation.x = -Math.PI / 2;
+      solid.position.y = 0.04;
+      solid.visible = false;
+      solid.renderOrder = 3;
+      group.add(solid);
+      const circlePts = [];
+      for (let i = 0; i < 96; i++) {
+        const a = (i / 96) * Math.PI * 2;
+        circlePts.push(new THREE.Vector3(Math.cos(a), 0, Math.sin(a)));
+      }
+      const dashed = new THREE.LineLoop(
+        new THREE.BufferGeometry().setFromPoints(circlePts),
+        new THREE.LineDashedMaterial({ color, dashSize: 0.09, gapSize: 0.07, transparent: true, opacity: 0.85, depthWrite: false })
+      );
+      dashed.computeLineDistances();
+      dashed.position.y = 0.045;
+      dashed.visible = false;
+      dashed.renderOrder = 3;
+      group.add(dashed);
+      group.userData = { dots, solid, dashed };
       this._nadePreview = group;
       this.engine.renderer.scene.add(group);
     }
     const dots = group.userData.dots;
-    const ring = group.userData.ring;
+    const solid = group.userData.solid;
+    const dashed = group.userData.dashed;
     dots.geometry.dispose();
     dots.geometry = new THREE.BufferGeometry().setFromPoints(pts);
     if (land) {
-      ring.visible = true;
-      ring.position.x = land.x;
-      ring.position.z = land.z;
-      const s = 1 + 0.12 * Math.sin(performance.now() / 120);
-      ring.scale.setScalar(s);
+      const danger = Math.hypot(p.body.position.x - land.x, p.body.position.z - land.z) <= radius;
+      const c = new THREE.Color(color);
+      solid.visible = danger;
+      dashed.visible = !danger;
+      const pulse = 1 + 0.025 * Math.sin(performance.now() / 120);
+      solid.position.x = land.x; solid.position.z = land.z;
+      dashed.position.x = land.x; dashed.position.z = land.z;
+      solid.scale.setScalar(radius * pulse);
+      dashed.scale.setScalar(radius * pulse);
+      solid.material.color.copy(c);
+      dashed.material.color.copy(c);
+      // 中心落点的一枚小标记，避免只有大圈看不出精确落点。
+      dots.material.color.copy(c);
     } else {
-      ring.visible = false;
+      solid.visible = false;
+      dashed.visible = false;
     }
   }
 
@@ -10508,6 +11220,10 @@ const pen = currentPen;
           hit.body.userData.ref.armor.fiber.dur = Math.max(0, hit.body.userData.ref.armor.fiber.dur - (ammoDef.fiberArmorDamage || 18));
         }
         if (ammoDef && ammoDef.burn) this._spawnSpark(hit.point.x, hit.point.y, hit.point.z);
+        // ★ 玩家中弹也要有“我被打中了”的血肉层，而不是只有屏幕红边。
+        this._spawnBloodBurst(hit.point.x, hit.point.y, hit.point.z,
+          ox - hit.point.x, 0.3, oz - hit.point.z,
+          Math.min(1.4, Math.max(0.5, energy / 1200)));
       }
     }
     return;
@@ -10883,6 +11599,8 @@ _damageEnemy(enemy, energy, pen, hitPart = 'thorax', byPlayer = true, damageType
 
   const profile = this.engine.profile;
   const hpBefore = enemy.status.healthQuality;
+  // ★ 训练人偶是“靶”，不是演员：可以掉血/显示命中，但不进入战斗、不被击退/击倒/闪避。
+  const isDummy = !!enemy.trainingDummy;
 
   let remaining = energy;
   let couplingSnapshot = null;
@@ -10895,7 +11613,9 @@ _damageEnemy(enemy, energy, pen, hitPart = 'thorax', byPlayer = true, damageType
     if (damageType === 'blast' && enemy.prazingBlastResist) remaining *= (1 - enemy.prazingBlastResist);
     if (damageType === 'melee' && enemy.prazingMeleeResist) remaining *= (1 - enemy.prazingMeleeResist);
   }
-  const squadProtect = !!(enemy.isAlly && this.engine.profile.get('world.squadProtect', false));
+  // ★ 剧情行动（NF-17C 切片）默认开启小队完整性保护：队友致命伤转重伤，
+  //   避免“凯特死了 → factory_after 的 party 条件永远不满足 → 主线卡死”。
+  const squadProtect = !!(enemy.isAlly && (this._storyCritical || this.engine.profile.get('world.squadProtect', false)));
   if (squadProtect) {
     remaining *= (damageType === 'melee' || damageType === 'blast') ? 0.35 : 0.45;
   }
@@ -10935,15 +11655,15 @@ _damageEnemy(enemy, energy, pen, hitPart = 'thorax', byPlayer = true, damageType
       this._log(enemy.allyName + ' 受到致命伤：小队完整性保护将其转为重伤（半血）', 'y');
     }
   }
-  // ★ 爆炸冲击波对 AI 同样会掀倒，起身前不能行动。
-  if (damageType === 'blast') {
+  // ★ 爆炸冲击波对 AI 同样会掀倒，起身前不能行动；训练人偶除外。
+  if (!isDummy && damageType === 'blast') {
     this._destabilize(enemy, Math.min(0.9, 0.2 + remaining / 1800));
     if (remaining >= 420 && !enemy.status.isDead()) {
       this._knockdownEntity(enemy, 0.8 + Math.min(1.4, remaining / 1600),
         this._pendingHitSrcX, this._pendingHitSrcZ);
     }
   }
-  if ((damageType === 'melee' || damageType === 'blast') && remaining >= 1200) {
+  if (!isDummy && (damageType === 'melee' || damageType === 'blast') && remaining >= 1200) {
     this._applyKnockback(enemy, remaining, this._pendingHitSrcX, this._pendingHitSrcZ);
   }
   if (enemy.spec && enemy.spec.boss && enemy.status.healthQuality < 35 && !enemy._barkLow) {
@@ -10956,9 +11676,29 @@ _damageEnemy(enemy, energy, pen, hitPart = 'thorax', byPlayer = true, damageType
   // 近距离爆炸超压直接致命：否则手雷只会把人打成“濒死站立”
   if (damageType === 'blast' && remaining >= 900) enemy.status.blood = 0;
   enemy.hitFlash = 0.15;
+  // ★ 受击反应：不是只有材质闪。中弹瞬间身体后仰/侧倾，AI 的动作会被短暂打断。
+  //   训练人偶不后仰/不位移，否则看起来像在“跑跑跳跳”。
+  if (!isDummy && damageType !== 'blast') {
+    enemy._hitFlinch = Math.min(0.3, 0.12 + Math.max(0, remaining) / 6000);
+    enemy._hitFlinchSide = Math.random() < 0.5 ? -1 : 1;
+  }
+  // ★ 血肉层：沿弹道方向喷一小簇血点。只有枪械/近战逐次命中才出，
+  //   爆炸/破片用击杀/击倒表现，避免一次爆炸生成几十簇。
+  if (damageType === 'ballistic' || damageType === 'melee') {
+    let bdx = 0, bdz = 0;
+    if (this._pendingHitSrcX !== undefined) {
+      bdx = enemy.body.position.x - this._pendingHitSrcX;
+      bdz = enemy.body.position.z - this._pendingHitSrcZ;
+      const bl = Math.hypot(bdx, bdz) || 1;
+      bdx /= bl; bdz /= bl;
+    }
+    const by = enemy.body.position.y + (hitPart === 'head' ? 0.55 : (hitPart === 'legs' ? -0.55 : 0.05));
+    this._spawnBloodBurst(enemy.body.position.x, by, enemy.body.position.z,
+      bdx, 0.2, bdz, Math.min(1.6, Math.max(0.4, remaining / 1200)));
+  }
   // ★ 受击时间：救援 AI 用它判断“现在去拉人会不会一起死”。
   enemy._lastDamageAt = this.time;
-  this._entityVoice(enemy, 'hurt', 0.4);
+  if (!isDummy) this._entityVoice(enemy, 'hurt', 0.4);
   enemy._lastDamageDealt = remaining;
   if (byPlayer) {
     // 队友会听到/看到队长开火，立刻朝接触方向转头确认。
@@ -10988,6 +11728,7 @@ _damageEnemy(enemy, energy, pen, hitPart = 'thorax', byPlayer = true, damageType
       this.trainingStats.lastDamage = remaining;
     }
     this._hitMarker(hitPart === 'head', { armor: armorSnapshot, coupling: couplingSnapshot });
+    this._playHitSound(hitPart, armorSnapshot, damageType, Math.min(1.6, Math.max(0.3, remaining / 1200)));
 
     const targetEffs = Array.from(enemy.status.effects.keys()).map(k => {
       const d = this.engine.content.get('effects', k);
@@ -12845,6 +13586,7 @@ _updateDeathCamera(dt) {
     const p = this.player;
     if (!p || !p.alive) return;
     for (const ex of this.extracts) {
+      if (ex.locked) continue;
       const d = Math.hypot(p.body.position.x - ex.x, p.body.position.z - ex.z);
       if (d < COMBAT.EXTRACT_RADIUS) {
         ex.timer += dt;
@@ -12883,7 +13625,10 @@ _scanNearby() {
 
   // ★ 现场交互站点（门/仓库/终端/战术板/供坛/队友）：与容器同一套“最近交互”入口，
   //   PC 的 Tab 与移动端「互动」按钮因此不需要第二套逻辑。
-  if (this.field && Array.isArray(this.field.stations)) {
+  //   出战/战区里不再显示“进入住所/开门”：那些是和平现场的生活交互，
+  //   留在战斗里只会让玩家在交火中看到一个没用的“开门”按钮。
+  const _fieldCombat = !!(this.world && !this.world.peaceful);
+  if (!_fieldCombat && this.field && Array.isArray(this.field.stations)) {
     for (const st of this.field.stations) {
       if (this.field.stationAvailable && !this.field.stationAvailable(st)) continue;
       const d = Math.hypot(p.body.position.x - st.x, p.body.position.z - st.z);
@@ -12981,11 +13726,35 @@ _updateNearbyList() {
 //   与左上角 nearby-list 点击走同一入口，避免出现“移动端能点、PC 没键位”的第二套逻辑。
 _interactNearest() {
   if (!this.player || !this.player.alive) return;
+  // ★ 剧情 raid 的目标交互优先：断电 / 破门 / 取货运单。
+  if (this.raidDirector && this.raidDirector.tryInteract()) return;
   const app = this.engine.app;
   if (app && app.bagUI && app.bagUI.open) return;
   const list = this._scanNearby();
   if (!list.length) { this._hint('附近没有可交互目标', 'y'); return; }
   this._openNearbyContainer(list[0]);
+}
+
+// ★ 给移动端「互动」键/提示用的短标签：只说现在能做什么，不写键位说明。
+_interactHintLabel() {
+  const act = (this.raidDirector && !this.raidDirector.cinematicActive
+    && typeof this.raidDirector._currentAction === 'function')
+    ? this.raidDirector._currentAction() : null;
+  if (act) return { label: act.label || '互动', on: true, kind: 'raid' };
+  const st = (this.world && !this.world.peaceful) ? null : (this.field && this.field.nearestStation);
+  if (st && (!this.field.stationAvailable || this.field.stationAvailable(st))) {
+    const SHORT = {
+      city_home: '进住所', home_door: '开门', home_stash: '仓库', home_terminal: '终端',
+      home_crew: '队伍', home_bed: '休息', city_office: '进管理部', city_temple: '进神庙',
+      city_bank: '进银行', city_buwen: '废车场', city_meet: '交谈', city_gate: '告示牌',
+      office_clerk: '办事', bank_teller: '柜台', bank_yukino: '雪乃', temple_altar: '献上',
+      bank_records: '档案桌', bank_vault: '金库门',
+    };
+    const id = st.id || '';
+    const label = id.startsWith('pet_') ? '抚摸' : (SHORT[id] || '互动');
+    return { label, on: true, kind: 'field', station: st };
+  }
+  return { label: '互动', on: false, kind: '' };
 }
 
 _openNearbyContainer(entry) {
@@ -13218,6 +13987,8 @@ _generateLootSpecs(typeId){
     specs.push({ table: 'weapons', defId: wId, extras: { loadedQty: (wDef && wDef.mag) || 0 } });
   };
   const makeArmor = () => {
+    // ★ 稀有头盔硬点：约 8% 的护甲掉落位改成热成像仪，保证玩家能靠搜刮拿到。
+    if (Math.random() < 0.08) { specs.push({ table: 'helmetMount', defId: 'thermal_imager' }); return; }
     const armorTable = pick(['helmetShell', 'helmetVisor', 'vestFiber', 'vestPlate']);
     const defIds = {
       helmetShell: ['lv3', 'lv4', 'lv5'],
@@ -13227,12 +13998,15 @@ _generateLootSpecs(typeId){
     }[armorTable];
     specs.push({ table: armorTable, defId: pick(defIds) });
   };
-  const makeValuable = () => { const v = pick((content.all('valuables') || []).filter(x => !x.asc)); if (v) specs.push({ table: 'valuables', defId: v.id }); };
+  const makeValuable = () => { const v = pick((content.all('valuables') || []).filter(x => !x.asc && !x.storyOnly)); if (v) specs.push({ table: 'valuables', defId: v.id }); };
   const makeMedical = () => {
     const m = pick(content.all('medical') || []);
     if (m) specs.push({ table: 'medical', defId: m.id, qty: Math.min(m.stackLimit || 1, 1 + (Math.random() < 0.3 ? 1 : 0)) });
   };
-  const makeAttach = () => { const a = pick(content.all('attach') || []); if (a) specs.push({ table: 'attach', defId: a.id }); };
+  const makeAttach = () => {
+    if (Math.random() < 0.05) { specs.push({ table: 'attach', defId: 'thermal_scope' }); return; }
+    const a = pick(content.all('attach') || []); if (a) specs.push({ table: 'attach', defId: a.id });
+  };
   const makeNade = () => { specs.push({ table: 'nade', defId: pick(['frag', 'flashbang', 'stun', 'emp', 'molotov', 'smoke', 'stun_impact', 'flash_impact', 'gl_he', 'gl_thermo']), qty: 1 }); };
 
   for (let i = 0; i < count; i++) {
@@ -13561,6 +14335,21 @@ _updateMobileButtons(){
     droneBtn.style.display = (this.drones && this.drones[0]) || controlling ? '' : 'none';
     droneBtn.textContent = controlling ? '退出' : '无人机';
     droneBtn.style.opacity = controlling ? '1' : '0.85';
+  }
+  // ★ 移动端互动键：不能只是常驻一个“交互”文字。
+  //   这里把当前可交互对象（切片目标优先，其次现场站点）写进按钮并点亮，
+  //   玩家不用猜“现在能不能按”。
+  const interactBtn = buttons.interact;
+  if (interactBtn) {
+    const hint = this._interactHintLabel();
+    const label = hint && hint.label ? hint.label : '互动';
+    if (interactBtn.textContent !== label) interactBtn.textContent = label;
+    const on = !!(hint && hint.on);
+    interactBtn.style.opacity = on ? '1' : '0.5';
+    interactBtn.style.background = on ? 'rgba(70,215,175,.55)' : 'rgba(120,220,255,.26)';
+    interactBtn.style.borderColor = on ? 'rgba(150,255,220,.95)' : 'rgba(150,235,255,.6)';
+    interactBtn.style.boxShadow = on ? '0 0 14px rgba(90,255,200,.7)' : '0 4px 12px rgba(0,0,0,.4)';
+    interactBtn.style.fontSize = label.length > 2 ? '10px' : '12px';
   }
 }
    
@@ -14951,36 +15740,70 @@ _trySearchContainer(){
     requestAnimationFrame(step);
   }
 
-  // ★ 烟幕：可视化用一组半透明球体，逻辑上用 _smokeBlocksLine 遮挡 AI 视线。
-  //   烟幕不阻挡子弹/破片，玩家和 AI 仍可穿烟射击，只是看不清目标。
+  // ★ 烟幕：可视化用“封闭体积 + 外层烟团”，逻辑上用 _smokeBlocksLine 遮挡 AI 视线。
+  //   旧版只有 9 个球、没有封闭壳：站在烟里时视线从球与球之间的缝穿出去，
+  //   看起来就是“烟是空心的，里面能看见外面”。现在叠三层 DoubleSide 壳体，
+  //   从内、从外都会命中壳面；再叠烟团做不均匀的边缘。
   _spawnSmokeField(x, z, radius, duration, owner) {
     const group = new THREE.Group();
-    const geo = new THREE.SphereGeometry(1, 10, 8);
-    const mat = new THREE.MeshBasicMaterial({
-      color: 0xc8ccd0, transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide,
-    });
+    const geo = new THREE.SphereGeometry(1, 16, 12);
+    const mats = [];
+    const addShell = (rr, opacity) => {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0xc8ccd0, transparent: true, opacity: 0,
+        depthWrite: false, depthTest: true, side: THREE.DoubleSide,
+      });
+      const shell = new THREE.Mesh(geo, mat);
+      const s = radius * rr;
+      shell.scale.set(s, s * 0.72, s);
+      shell.position.y = radius * 0.34;
+      shell.renderOrder = 4;
+      group.add(shell);
+      mats.push({ mat, opacity });
+    };
+    addShell(0.98, 0.52);
+    addShell(0.84, 0.48);
+    addShell(0.66, 0.42);
+    // 外层烟团：让烟团边缘有形状，而不是一个光滑球
     for (let i = 0; i < 9; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0xc8ccd0, transparent: true, opacity: 0,
+        depthWrite: false, depthTest: true, side: THREE.DoubleSide,
+      });
       const puff = new THREE.Mesh(geo, mat);
-      const r = radius * (0.35 + Math.random() * 0.42);
+      const r = radius * (0.32 + Math.random() * 0.35);
       puff.scale.set(r, r * (0.55 + Math.random() * 0.25), r);
       puff.position.set(
-        (Math.random() - 0.5) * radius * 0.9,
-        0.5 + Math.random() * 1.8,
-        (Math.random() - 0.5) * radius * 0.9
+        (Math.random() - 0.5) * radius * 0.95,
+        radius * 0.2 + Math.random() * radius * 0.5,
+        (Math.random() - 0.5) * radius * 0.95
       );
+      puff.renderOrder = 4;
       group.add(puff);
+      mats.push({ mat, opacity: 0.24 });
     }
     group.position.set(x, 0, z);
     this.engine.renderer.scene.add(group);
+    // ★ 人在烟里：世界会被烟体积包住，但半透明壳仍可能透出远处人影；
+    //   再加一层屏幕烟雾（在 HUD 之下），保证“里面看不见外面的人”。
+    if (!this._smokeOverlayEl && typeof document !== 'undefined') {
+      const ov = document.createElement('div');
+      ov.id = 'smoke-overlay';
+      document.body.appendChild(ov);
+      this._smokeOverlayEl = ov;
+    }
     this.smokeFields.push({
       x, z, radius: Math.max(2, radius), ttl: Math.max(1, duration), maxTtl: Math.max(1, duration),
-      group, mat, geo, owner, t: 0,
+      group, geo, mats, owner, t: 0,
     });
     this._playSFXAt('nade_bounce', x, z, { volume: 0.3, maxDist: 40 });
   }
 
   _updateSmokeFields(dt) {
-    if (!this.smokeFields || !this.smokeFields.length) return;
+    if (!this.smokeFields || !this.smokeFields.length) {
+      if (this._smokeOverlayEl) this._smokeOverlayEl.style.opacity = '0';
+      return;
+    }
     for (let i = this.smokeFields.length - 1; i >= 0; i--) {
       const f = this.smokeFields[i];
       f.t += dt;
@@ -14990,17 +15813,35 @@ _trySearchContainer(){
         // 起烟 1.2s 渐显，最后 3s 渐散
         const fadeIn = Math.min(1, f.t / 1.2);
         const fadeOut = f.ttl < 3 ? Math.max(0, f.ttl / 3) : 1;
-        if (f.mat) f.mat.opacity = 0.52 * fadeIn * fadeOut;
+        for (const m of (f.mats || [])) {
+          if (m && m.mat) m.mat.opacity = m.opacity * fadeIn * fadeOut;
+        }
+        if (!f.mats && f.mat) f.mat.opacity = 0.52 * fadeIn * fadeOut;
         f.group.visible = f.ttl > 0;
       }
       if (f.ttl <= 0) {
         if (f.group) {
           this.engine.renderer.scene.remove(f.group);
           if (f.geo) f.geo.dispose();
+          for (const m of (f.mats || [])) { try { m.mat.dispose(); } catch (_) {} }
           if (f.mat) f.mat.dispose();
         }
         this.smokeFields.splice(i, 1);
       }
+    }
+    // 玩家是否在烟里：距离中心越近，屏幕烟雾越浓。
+    if (this._smokeOverlayEl) {
+      const p = this.player;
+      let inside = 0;
+      if (p && p.body) {
+        const foot = p.body.position.y - (p.body.halfH || 0.9);
+        for (const f of this.smokeFields) {
+          const d = Math.hypot(p.body.position.x - f.x, p.body.position.z - f.z);
+          const rr = f.radius * 0.96;
+          if (d < rr && foot < 3.2) inside = Math.max(inside, 1 - d / rr);
+        }
+      }
+      this._smokeOverlayEl.style.opacity = inside > 0 ? String(Math.min(0.94, 0.72 + inside * 0.22)) : '0';
     }
   }
 
@@ -15324,33 +16165,72 @@ _trySearchContainer(){
       repair: use.target === 'helmet' ? '维修头盔' : '维修护甲',
     }[use.kind] || '使用医疗物品';
 
-    const duration = Math.max(0.8, use.time || 2);
-    // ★ 分段生效状态：血包按毫升、包扎按封堵等级、维修按耐久逐帧累积。
-    //   中途取消时已产生的效果保留，物品按“已开封/已接上”处理并消耗一份。
+    // ★ 可计量的医疗用品：血包按 ml、包扎/手术按封堵预算、维修按耐久。
+    //   剩余量存在 item.medRemaining；中断只扣“已经用掉的比例”，剩余留在物品里。
+    const measurable = ['blood', 'bandage', 'surgery', 'repair'].includes(use.kind);
+    const unitMax = use.kind === 'blood'
+      ? Math.max(1, use.blood || 900)
+      : (use.kind === 'repair' ? Math.max(1, use.amount || 30) : Math.max(1, use.bleedSeal || 1));
+    if (measurable) {
+      if (!Number.isFinite(item.medRemaining) || item.medRemaining <= 0) {
+        item.medRemaining = unitMax;
+        item.medMax = unitMax;
+      }
+      item.medMax = Math.max(item.medMax || unitMax, item.medRemaining);
+    }
+    const remaining = measurable ? Math.max(0, Math.min(unitMax, item.medRemaining)) : unitMax;
+    const factor = measurable ? Math.max(0.12, Math.min(1, remaining / unitMax)) : 1;
+    // 只缩放到“还剩的份量”，不要把整瓶/整包的效果一次性打出去。
+    const effUse = measurable ? Object.assign({}, use, {
+      blood: use.blood ? use.blood * factor : use.blood,
+      bleedSeal: use.bleedSeal ? use.bleedSeal * factor : use.bleedSeal,
+      amount: use.amount ? use.amount * factor : use.amount,
+    }) : use;
+    const duration = Math.max(0.5, (use.time || 2) * (measurable ? factor : 1));
     const medState = { bloodApplied: 0, sealed: 0, repaired: 0, painApplied: false, applied: false };
 
+    const refreshBag = () => {
+      const bu = this.engine.app && this.engine.app.bagUI;
+      if (bu && bu.open) bu.refresh();
+    };
     const consumeOne = () => {
       const cur = inv.items.get(uid);
       if (!cur || cur.table !== 'medical') return false;
       cur.qty -= 1;
       if (cur.qty <= 0) inv.destroyItem(uid);
-      const bu = this.engine.app && this.engine.app.bagUI;
-      if (bu && bu.open) bu.refresh();
+      refreshBag();
       return true;
     };
+    const unitLabel = use.kind === 'blood' ? 'ml' : (use.kind === 'repair' ? '耐久' : '级封堵');
 
     this.actionProcess.start({
       id: 'medical',
       label,
       duration,
       cancelable: true,
-      onTick: (pct, dt) => this._tickMedicalUse(p, use, def, medState, pct, dt, duration),
+      onTick: (pct, dt) => this._tickMedicalUse(p, effUse, def, medState, pct, dt, duration),
       onComplete: () => {
         const cur = inv.items.get(uid);
         if (!cur || cur.table !== 'medical') return;
         medState.applied = true;
-        this._applyMedicalUse(p, use, def, medState);
-        consumeOne();
+        this._applyMedicalUse(p, effUse, def, medState);
+        if (measurable) {
+          // 用完当前这一份：有堆叠就扣 1 件并重置剩余，否则销毁。
+          if (cur.qty > 1 && !cur.medStackUnit) {
+            cur.qty -= 1;
+            delete cur.medRemaining;
+            delete cur.medMax;
+            refreshBag();
+          } else if (cur.qty > 1) {
+            cur.qty -= 1;
+            refreshBag();
+          } else {
+            inv.destroyItem(uid);
+            refreshBag();
+          }
+        } else {
+          consumeOne();
+        }
         this.stats.medicalUses = (this.stats.medicalUses || 0) + 1;
         this.combatLog.push({
           type: 'medical_use', t: this.time,
@@ -15359,12 +16239,32 @@ _trySearchContainer(){
         });
       },
       onCancel: (reason, progress) => {
-        // ★ 已经产生实际效果的半程使用：效果保留，物品消耗。
-        //   不能按“进度 >12%”才消耗，否则反复开始/取消 5% 可以白嫖少量血。
-        if (medState.applied && consumeOne()) {
-          this.stats.medicalUses = (this.stats.medicalUses || 0) + 1;
-          this._log(label + '被打断：已产生 ' + Math.round(progress * 100) + '% 的效果，物品已开封消耗', 'y');
-        } else if (!medState.applied) {
+        const pct = Math.max(0, Math.min(1, progress || 0));
+        if (measurable) {
+          const cur = inv.items.get(uid);
+          if (cur) {
+            const before = Math.max(0, Number(cur.medRemaining) || 0);
+            // 以实际已经产生的效果为准扣消耗：血包按 ml、绷带按封堵级数、维修按耐久。
+            let used = before * pct;
+            if (use.kind === 'blood') used = Math.min(before, medState.bloodApplied || used);
+            else if (use.kind === 'bandage') used = Math.min(before, medState.sealed || used);
+            else if (use.kind === 'repair') used = Math.min(before, medState.repaired || used);
+            cur.medRemaining = Math.max(0, before - used);
+            if (cur.medRemaining <= 0.01) {
+              inv.destroyItem(uid);
+            } else {
+              cur.medMax = Math.max(cur.medMax || unitMax, cur.medRemaining);
+            }
+            refreshBag();
+            this._log(label + '被打断：效果立即停止；已用 ' + (Math.round(used * 10) / 10) + unitLabel
+              + '，剩余 ' + (Math.round(cur.medRemaining * 10) / 10) + unitLabel, 'y');
+          }
+        } else if (medState.applied) {
+          if (consumeOne()) {
+            this.stats.medicalUses = (this.stats.medicalUses || 0) + 1;
+            this._log(label + '被打断：物品已使用', 'y');
+          }
+        } else {
           this._log(label + '被打断', 'y');
         }
       },
@@ -16095,7 +16995,11 @@ _trySearchContainer(){
     const mods = w && w.mods;
     if (!mods || !(mods.zoom >= 2)) return 0;
     if (mods.glintMul !== undefined && mods.glintMul <= 0) return 0;
-    return mods.zoom;
+    // ★ 镜片反光取决于环境亮度：深夜/室内暗处几乎不反光；白天才刺眼。
+    //   旧版不看光照，夜里也能在 140m 外看到一颗白点，像自发光灯泡。
+    const g = this.getGlintFactor ? this.getGlintFactor() : 1;
+    if (g < 0.16) return 0;
+    return mods.zoom * g;
   }
 
   _glintTexture() {
@@ -16117,13 +17021,15 @@ _trySearchContainer(){
 
   _spawnScopeGlint(enemy) {
     if (!enemy || !enemy.body) return;
+    const glintLight = this.getGlintFactor ? this.getGlintFactor() : 1;
+    if (glintLight < 0.12) return;
     const eyeY = enemy.body.position.y + (enemy.body.halfH || 1.2) * 0.78;
     const group = new THREE.Group();
     group.position.set(enemy.body.position.x, eyeY, enemy.body.position.z);
     // 核心：小而极亮的白点
     const geo = new THREE.SphereGeometry(0.10, 8, 6);
     const mat = new THREE.MeshBasicMaterial({
-      color: 0xffffff, transparent: true, opacity: 1,
+      color: 0xffffff, transparent: true, opacity: 0.35 + 0.65 * glintLight,
       blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false,
     });
     const core = new THREE.Mesh(geo, mat);
@@ -16138,7 +17044,7 @@ _trySearchContainer(){
     // 近距离不至于糊满屏幕，远距离仍然是一个明显光点。
     const p = this.player;
     const dToPlayer = p && p.body ? Math.hypot(p.body.position.x - enemy.body.position.x, p.body.position.z - enemy.body.position.z) : 100;
-    const baseScale = Math.max(0.7, Math.min(2.6, dToPlayer * 0.02));
+    const baseScale = Math.max(0.35, Math.min(2.6, dToPlayer * 0.02)) * (0.55 + 0.45 * glintLight);
     sprite.scale.setScalar(baseScale);
     group.add(sprite);
     this.engine.renderer.scene.add(group);
@@ -16149,7 +17055,7 @@ _trySearchContainer(){
     if (enemy.isAlly) {
       // 我方狙击手的反光暴露给敌方：附近有视线的敌人先找掩体，而不是继续站着对枪。
       for (const e of this.enemies) {
-        if (!e || e === enemy || !e.alive || e.isAlly || !e.body) continue;
+        if (!e || e === enemy || !e.alive || e.isAlly || !e.body || e.trainingDummy) continue;
         const d = Math.hypot(e.body.position.x - enemy.body.position.x, e.body.position.z - enemy.body.position.z);
         if (d > 130) continue;
         if (!AISystem._checkLOS(this, e, enemy)) continue;
@@ -16219,14 +17125,17 @@ _trySearchContainer(){
     const minZoom = cfg.minZoom || 2;
     const glinty = !!(mods && mods.zoom >= minZoom && !(mods.glintMul !== undefined && mods.glintMul <= 0));
     if (!p.ads || !glinty) { p._scopeGlintAcc = 0; return; }
+    const glintLight = this.getGlintFactor ? this.getGlintFactor() : 1;
+    if (glintLight < 0.14) { p._scopeGlintAcc = 0; return; }
     p._scopeGlintAcc = (p._scopeGlintAcc || 0) + dt;
-    if (p._scopeGlintAcc < (cfg.interval || 1.7)) return;
+    // 夜里反光弱：间隔更长；白天更频繁。
+    if (p._scopeGlintAcc < (cfg.interval || 1.7) / Math.max(0.18, glintLight)) return;
     p._scopeGlintAcc = 0;
-    const range = cfg.range || 140;
+    const range = (cfg.range || 140) * (0.45 + 0.55 * glintLight);
     const cone = cfg.cone || 1.15;
     let spotted = false;
     for (const e of this.enemies) {
-      if (!e || !e.alive || e.isAlly || !e.body) continue;
+      if (!e || !e.alive || e.isAlly || !e.body || e.trainingDummy) continue;
       const d = Math.hypot(e.body.position.x - p.body.position.x, e.body.position.z - p.body.position.z);
       if (d > range) continue;
       if (!AISystem._checkLOS(this, e, p)) continue;
@@ -16263,6 +17172,74 @@ _trySearchContainer(){
       if (mesh.geometry) mesh.geometry.dispose();
       if (mesh.material) mesh.material.dispose();
     }, 120);
+  }
+
+  // ★ 命中血肉的可见层：一小簇向弹道方向喷出的血点。
+  //   不追求布娃娃/血迹贴花，先让“打中了”在画面里成立；后续可换成贴花/液体材质。
+  _spawnBloodBurst(x, y, z, dx = 0, dy = 0, dz = 0, power = 1){
+    if (!this.engine || !this.engine.renderer) return;
+    // 连发时限制同时存在的血簇，避免每颗子弹都新建几十个 DrawCall。
+    if ((this._bloodBursts || 0) >= 10) return;
+    this._bloodBursts = (this._bloodBursts || 0) + 1;
+    const count = Math.max(5, Math.min(14, Math.round(6 + power * 5)));
+    const positions = new Float32Array(count * 3);
+    const vels = [];
+    for (let i = 0; i < count; i++) {
+      positions[i * 3] = x + (Math.random() - 0.5) * 0.12;
+      positions[i * 3 + 1] = y + (Math.random() - 0.5) * 0.12;
+      positions[i * 3 + 2] = z + (Math.random() - 0.5) * 0.12;
+      const vx = (Math.random() - 0.5) * 1.2 + dx * 0.75;
+      const vy = 0.35 + Math.random() * 1.1 + dy * 0.5;
+      const vz = (Math.random() - 0.5) * 1.2 + dz * 0.75;
+      const len = Math.hypot(vx, vy, vz) || 1;
+      const sp = 1.4 + Math.random() * 2.4;
+      vels.push({ x: vx / len * sp, y: vy / len * sp, z: vz / len * sp });
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    const mat = new THREE.PointsMaterial({
+      color: 0x9a1218, size: 0.07, sizeAttenuation: true,
+      transparent: true, opacity: 0.95, depthWrite: false,
+    });
+    const pts = new THREE.Points(geo, mat);
+    pts.frustumCulled = false;
+    this.engine.renderer.scene.add(pts);
+    const start = performance.now();
+    const life = 520;
+    const tick = () => {
+      const t = (performance.now() - start) / life;
+      if (t >= 1) {
+        this.engine.renderer.scene.remove(pts);
+        geo.dispose(); mat.dispose();
+        this._bloodBursts = Math.max(0, (this._bloodBursts || 1) - 1);
+        return;
+      }
+      const arr = geo.attributes.position.array;
+      for (let i = 0; i < vels.length; i++) {
+        const v = vels[i];
+        arr[i * 3] += v.x * 0.016;
+        arr[i * 3 + 1] += v.y * 0.016;
+        arr[i * 3 + 2] += v.z * 0.016;
+        v.y -= 9.8 * 0.016;
+      }
+      geo.attributes.position.needsUpdate = true;
+      mat.opacity = 0.95 * (1 - t);
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  }
+
+  // ★ 命中音效分层：肉体 / 头盔 / 面罩 / 插板 / 纤维各一种。
+  //   这是“打中了什么”的听觉答案，不替代 hitmarker。
+  _playHitSound(hitPart, armorSnapshot, damageType = 'ballistic', power = 1){
+    if (damageType !== 'ballistic' && damageType !== 'melee') return;
+    const layer = armorSnapshot && armorSnapshot.layer;
+    let name = 'hit_flesh';
+    if (layer === '头盔壳' || layer === '面罩') name = 'hit_helmet';
+    else if (layer === '插板') name = 'hit_plate';
+    else if (layer === '纤维') name = 'hit_fiber';
+    const vol = Math.max(0.25, Math.min(0.75, 0.35 + Math.min(1, power) * 0.25));
+    this._playSFX(name, { volume: vol });
   }
 
   _spawnDamageNumber(x, z, val, kind){
@@ -16305,32 +17282,29 @@ _trySearchContainer(){
   // 设置里关闭命中标记后，伤害命中/投掷效果命中都不应再闪
   if (this.engine.profile && !this.engine.profile.get('visual.hitMarkers', true)) return;
   el.style.opacity = '1';
-  // 爆头稍微放大；颜色统一白色（黄/红都改白）
-  el.style.transform = isHead ? 'scale(1.35)' : 'scale(1)';
+  // 爆头不再“叠加一组几乎重合的 X”：改成一圈金色菱形，和基础 X 区分开。
+  el.style.transform = isHead ? 'scale(1.22)' : 'scale(1)';
 
-  // ★ 爆头双线：在基础 X 之外追加一组平移的 X，命中头部时显示。
-  //   旧版只是把同一个 X 放大 1.35 倍，视觉上根本没有“双线”的区分。
   let headGroup = document.getElementById('hit-marker-head');
   if (!headGroup) {
     headGroup = document.createElementNS('http://www.w3.org/2000/svg', 'g');
     headGroup.id = 'hit-marker-head';
-    headGroup.setAttribute('transform', 'translate(1.8,-1.8)');
     headGroup.setAttribute('opacity', '0');
     headGroup.innerHTML =
-      '<line x1="4" y1="4" x2="8" y2="8" stroke="#ffffff" stroke-width="2" />' +
-      '<line x1="20" y1="4" x2="16" y2="8" stroke="#ffffff" stroke-width="2" />' +
-      '<line x1="4" y1="20" x2="8" y2="16" stroke="#ffffff" stroke-width="2" />' +
-      '<line x1="20" y1="20" x2="16" y2="16" stroke="#ffffff" stroke-width="2" />';
+      '<polygon points="12,0.8 23.2,12 12,23.2 0.8,12" fill="none" stroke="#ffd36a" stroke-width="1.4" stroke-linejoin="round" />' +
+      '<line x1="12" y1="0" x2="12" y2="3.2" stroke="#ffd36a" stroke-width="1.6" />';
     el.appendChild(headGroup);
   }
   headGroup.setAttribute('opacity', isHead ? '1' : '0');
 
   const dashed = !!(opts.coupling && (opts.coupling.absorbed || 0) > 0);
+  const baseColor = isHead ? '#ffd36a' : '#ffffff';
   el.querySelectorAll('line').forEach(l => {
-    l.setAttribute('stroke', '#ffffff');
+    l.setAttribute('stroke', baseColor);
     if (dashed) l.setAttribute('stroke-dasharray', '3 3');
     else l.removeAttribute('stroke-dasharray');
   });
+  headGroup.querySelectorAll('line,polygon').forEach(o => o.setAttribute('stroke', '#ffd36a'));
 
   // ★ 命中护甲/头盔：准星中心显示对应图标 + 圆圈；击碎则虚线圆圈
   this._showArmorHit(opts.armor);
@@ -16338,7 +17312,7 @@ _trySearchContainer(){
   clearTimeout(this._hitTimer);
   this._hitTimer = setTimeout(() => {
     el.style.opacity = '0';
-  }, 150);
+  }, isHead ? 280 : 200);
 }
 
   _showArmorHit(armor){
@@ -16426,6 +17400,43 @@ _trySearchContainer(){
         volume: kind === 'scream' ? 1.0 : (kind === 'breath' ? 0.32 : 0.65),
         maxDist: kind === 'scream' ? 55 : 38,
       });
+    }
+  }
+
+  // ★ 状态感官层：即使 HUD 关掉，玩家也能“听见/感觉到”自己在流血、骨折。
+  //   这不是 UI，是替代反馈；后续可换成真实音频资源。
+  _updateSensoryStatus(dt) {
+    const p = this.player;
+    if (!p || !p.alive || !p.status) return;
+    const st = p.status;
+    const now = this.time;
+    // 流血：按等级决定滴血频率；不是每帧，避免刷爆音频预算。
+    const bleed = st.effects && st.effects.get('bleeding');
+    if (bleed) {
+      const lv = Math.max(1, Math.min(4, bleed.strength || 1));
+      if (now > (this._dripAt || 0)) {
+        this._dripAt = now + Math.max(1.0, 3.8 - lv * 0.55);
+        this._playSFX('blood_drip', { volume: 0.18 + lv * 0.07 });
+      }
+    } else {
+      this._dripAt = 0;
+    }
+    // 骨折：走路时出现跛脚步态声 + 轻微镜头顿挫；腿/臂骨折都算。
+    const legFrac = Math.max(
+      (st.parts && st.parts.legs && st.parts.legs.fracture) || 0,
+      (st.parts && st.parts.larm && st.parts.larm.fracture) || 0
+    );
+    if (legFrac > 0) {
+      const moving = Math.hypot(p.body.velocity.x || 0, p.body.velocity.z || 0) > 0.8;
+      if (moving && now > (this._limpAt || 0)) {
+        this._limpAt = now + 0.7;
+        this._playSFX('step_limp', { volume: 0.2 + legFrac * 0.08 });
+        if (this.engine.cameraCtl && this.engine.cameraCtl.shake) {
+          this.engine.cameraCtl.shake(0.022, 0.07);
+        }
+      }
+    } else {
+      this._limpAt = 0;
     }
   }
 
@@ -16539,7 +17550,17 @@ _trySearchContainer(){
         const kind = name.slice(5);
         if (kind === 'run') { noise(0.11, vol * 1.15, 'step', 520); tone('sine', 95, 55, 0.09, vol * 0.5); }
         else if (kind === 'crouch') { noise(0.07, vol * 0.62, 'step', 340); }
+        else if (kind === 'limp') {
+          // 跛脚：拖地声更长、更低，后半拍再落一次重心
+          noise(0.16, vol * 0.9, 'step', 260);
+          tone('sine', 68, 42, 0.14, vol * 0.5);
+          noise(0.07, vol * 0.35, 'step', 900, 0.1);
+        }
         else { noise(0.1, vol * 0.95, 'step', 420); tone('sine', 82, 50, 0.07, vol * 0.3); }
+      } else if (name === 'blood_drip') {
+        // 滴血：极短的高频“滴”+ 一点低频身体回声
+        tone('sine', 1050, 420, 0.055, vol * 0.25);
+        noise(0.025, vol * 0.12, 'step', 1600, 0.01);
       } else if (name === 'loot') {
         noise(0.14, vol * 0.8, 'step', 2600);
         noise(0.12, vol * 0.6, 'step', 1800, 0.11);
@@ -16597,6 +17618,24 @@ _trySearchContainer(){
       } else if (name === 'armor_hit') {
         tone('triangle', 1800, 900, 0.09, vol * 0.35);
         noise(0.05, vol * 0.3, 'step', 3000);
+      } else if (name === 'hit_flesh') {
+        // 肉体：低频闷响 + 湿噪声，不要金属感
+        noise(0.09, vol * 0.7, 'step', 720);
+        tone('sine', 130, 62, 0.11, vol * 0.6);
+        noise(0.06, vol * 0.25, 'step', 1800, 0.02);
+      } else if (name === 'hit_fiber') {
+        // 纤维：软质“噗”，比肉体更闷
+        noise(0.08, vol * 0.55, 'step', 1000);
+        tone('sine', 150, 85, 0.08, vol * 0.35);
+      } else if (name === 'hit_plate') {
+        // 插板：陶瓷碎裂的短脆声
+        noise(0.05, vol * 0.6, 'step', 2600);
+        tone('triangle', 1300, 480, 0.07, vol * 0.28);
+      } else if (name === 'hit_helmet') {
+        // 头盔/面罩：金属叮 + 一点冲击
+        tone('triangle', 2300, 980, 0.08, vol * 0.4);
+        noise(0.05, vol * 0.35, 'step', 3800);
+        tone('sine', 150, 80, 0.06, vol * 0.25);
       } else if (name === 'dry') {
         tone('square', 240, 180, 0.04, vol * 0.3);
       } else if (name === 'reload') {
@@ -16634,11 +17673,71 @@ _trySearchContainer(){
     } catch (e) { /* 忽略音效错误 */ }
   }
 
+  // ★ 新增状态提示（类似其他 FPS 的“加速 / 流血”图标条）：
+  //   只在新获得/升级时弹一次，不常驻；常驻状态仍看屏幕底部的状态栏。
+  _pushStatusToast(def, strength, duration) {
+    if (!def) return;
+    // 开局灌档的部位/伤口会在第一秒内批量 addEffect；这些不是“刚获得的状态”。
+    if (!Number.isFinite(this.time) || this.time < 1.0) return;
+    const now = (typeof performance !== 'undefined' ? performance.now() : Date.now());
+    const id = def.id || def.name || 'status';
+    this._statusToastAt = this._statusToastAt || {};
+    if (now < (this._statusToastAt[id] || 0)) return;
+    this._statusToastAt[id] = now + 2500;
+    let host = document.getElementById('status-toasts');
+    if (!host) {
+      host = document.createElement('div');
+      host.id = 'status-toasts';
+      document.body.appendChild(host);
+    }
+    const before = Array.from(host.querySelectorAll('.status-toast'));
+    while (before.length >= 4) {
+      const oldest = before.shift();
+      try { oldest.remove(); } catch (_) {}
+    }
+    if (before.length >= 3) {
+      let more = host.querySelector('.status-more');
+      if (!more) {
+        more = document.createElement('span');
+        more.className = 'status-more';
+        more.textContent = '…';
+        host.appendChild(more);
+      }
+      if (this._statusMoreTimer) clearTimeout(this._statusMoreTimer);
+      this._statusMoreTimer = setTimeout(() => {
+        try { host.querySelector('.status-more')?.remove(); } catch (_) {}
+      }, 2400);
+    }
+    const level = strength > 1.5 ? ' Lv' + Math.round(strength) : '';
+    const el = document.createElement('div');
+    el.className = 'status-toast ' + (def.positive ? 'pos' : 'neg');
+    const ico = document.createElement('span');
+    ico.className = 'st-ico';
+    ico.textContent = def.icon || (def.positive ? '✦' : '!');
+    const body = document.createElement('span');
+    body.className = 'st-body';
+    const name = document.createElement('b');
+    name.textContent = (def.name || id) + level;
+    const sub = document.createElement('small');
+    sub.textContent = (def.positive ? '获得状态' : '状态异常')
+      + (duration > 0 && duration < 900 ? ' · ' + Math.ceil(duration) + 's' : '');
+    body.appendChild(name);
+    body.appendChild(sub);
+    el.appendChild(ico);
+    el.appendChild(body);
+    host.appendChild(el);
+    setTimeout(() => {
+      try { el.classList.add('out'); } catch (_) {}
+      setTimeout(() => { try { el.remove(); } catch (_) {} }, 360);
+    }, 2600);
+  }
+
   _onStatusGained(id, strength, duration, isNew) {
     const p = this.player;
     if (!p || !p.status) return;
     const def = this.engine.content.get('effects', id);
     if (!def) return;
+    this._pushStatusToast(def, strength, duration);
     p._statusNotifyAt = p._statusNotifyAt || {};
     // 同一状态 6 秒内不重复提示；疼痛/流血这类会被 tick 反复刷新的状态尤其要节流。
     if (this.time < (p._statusNotifyAt[id] || 0)) return;
@@ -17540,11 +18639,261 @@ _updateSoundSystem(dt) {
       this._hint('电子组件已损坏，无法开启', 'y');
       return;
     }
+    if ((entry.item.dur || 0) <= 0) {
+      if (entry.item.dur === undefined) {
+        entry.item.dur = entry.item.durMax || 100;
+      } else {
+        entry.item.deviceOn = false;
+        this._syncWeaponDeviceAggregate();
+        this._hint(kind === 'laser' ? '激光指示器电池耗尽，换电池后再开' : '战术灯电池耗尽，换电池后再开', 'y');
+        return;
+      }
+    }
     entry.item.deviceOn = !entry.item.deviceOn;
     this._syncWeaponDeviceAggregate();
     const slotLabel = { grip: '握把', sideTactical: '侧轨', muzzle: '枪口', sight: '瞄具' }[entry.slot] || entry.slot;
     const on = !!entry.item.deviceOn;
     this._log((kind === 'laser' ? '激光指示器' : '战术灯') + '（' + slotLabel + '）：' + (on ? '开' : '关'), on ? 'p' : 'y');
+    if (on && kind === 'light') this._hint('战术灯已开：照亮前方，也会把自己的位置暴露给暗处的人。', 'y');
+    if (on && kind === 'laser') this._hint('激光已开：指向清楚，但红线会被人顺着找过来。', 'y');
+  }
+
+  // ===================== 热成像 =====================
+  // 两个来源：
+  //   · 热成像瞄具（attach，开镜时自动生效）
+  //   · 头盔硬点上的热成像仪（装备槽 helmetMount，F6 / 设备面板切换）
+  // 表现层：屏幕滤镜 + 世界里的“白热轮廓”（depthTest:false，能穿烟/薄墙）。
+  _helmThermalItem() {
+    const inv = this.engine && this.engine.app && this.engine.app.inventory;
+    if (!inv || !inv.equipped) return null;
+    const shell = inv.equipped.helmetShell ? inv.items.get(inv.equipped.helmetShell) : null;
+    // 新结构：热成像仪是头盔壳的子槽；旧存档仍可能在独立 helmetMount 槽。
+    const uid = (shell && shell.subSlots && shell.subSlots.helmetMount) || inv.equipped.helmetMount;
+    const item = uid ? inv.items.get(uid) : null;
+    if (!item || item.table !== 'helmetMount') return null;
+    return item;
+  }
+
+  _hasHelmetShell() {
+    const inv = this.engine && this.engine.app && this.engine.app.inventory;
+    if (!inv || !inv.equipped) return false;
+    return !!inv.equipped.helmetShell;
+  }
+
+  _toggleThermal() {
+    const item = this._helmThermalItem();
+    if (!item) { this._hint('没有头盔热成像仪。可在头盔硬点上装一件。', 'y'); return; }
+    if (!this._hasHelmetShell()) { this._hint('热成像仪要装到头盔上才能用。', 'y'); return; }
+    if (item.damaged) { this._hint('热成像仪电子组件已损坏。', 'r'); return; }
+    if ((item.dur || 0) <= 0) { this._hint('热成像仪电池耗尽。', 'r'); return; }
+    this._thermalOn = !this._thermalOn;
+    this._playSFX('switch', { volume: 0.5 });
+    this._log('热成像仪：' + (this._thermalOn ? '翻下 · 白热' : '收起'), this._thermalOn ? 'p' : 'y');
+  }
+
+  _ensureThermalDom() {
+    if (typeof document === 'undefined') return;
+    if (!this._thermalEl) {
+      document.getElementById('thermal-overlay')?.remove();
+      const el = document.createElement('div');
+      el.id = 'thermal-overlay';
+      el.style.cssText = 'position:fixed;inset:0;z-index:58;display:none;pointer-events:none;'
+        + 'background:radial-gradient(circle at 50% 50%,rgba(255,248,226,.10) 0%,rgba(255,248,226,.03) 42%,rgba(0,0,0,.72) 100%),'
+        + 'repeating-linear-gradient(0deg,rgba(255,255,255,.045) 0 1px,rgba(0,0,0,0) 1px 3px);';
+      const label = document.createElement('div');
+      label.style.cssText = 'position:absolute;left:50%;bottom:7vh;transform:translateX(-50%);'
+        + 'padding:4px 10px;border-radius:4px;background:rgba(0,0,0,.55);border:1px solid rgba(255,220,150,.35);'
+        + 'color:#ffe0a0;font:10px/1.2 ui-monospace,monospace;letter-spacing:2px';
+      label.textContent = 'THERMAL · 白热';
+      el.appendChild(label);
+      document.body.appendChild(el);
+      this._thermalEl = el;
+    }
+    if (!this._thermalScopeEl) {
+      document.getElementById('thermal-scope-overlay')?.remove();
+      const el = document.createElement('div');
+      el.id = 'thermal-scope-overlay';
+      el.style.cssText = 'position:fixed;inset:0;z-index:59;display:none;pointer-events:none;'
+        // 镜片内白热、镜片外全黑：热成像只存在于瞄具视野里，不是整屏滤镜。
+        + 'background:'
+        + 'radial-gradient(circle at 50% 46%,rgba(255,250,235,.14) 0 28.5vmin,rgba(255,250,235,0) 29vmin),'
+        + 'radial-gradient(circle at 50% 46%,rgba(0,0,0,0) 0 29vmin,rgba(0,0,0,.965) 30vmin);';
+      const ring = document.createElement('div');
+      ring.style.cssText = 'position:absolute;left:50%;top:46%;width:58vmin;height:58vmin;'
+        + 'transform:translate(-50%,-50%);border-radius:50%;'
+        + 'border:1px solid rgba(255,240,210,.55);'
+        + 'box-shadow:inset 0 0 7vmin rgba(255,245,225,.10);';
+      const cross = document.createElement('div');
+      cross.style.cssText = 'position:absolute;left:50%;top:46%;width:18vmin;height:1px;'
+        + 'transform:translate(-50%,-50%);background:rgba(255,235,205,.55);'
+        + 'box-shadow:0 -44vmin 0 rgba(255,235,205,.30),0 44vmin 0 rgba(255,235,205,.30);';
+      const dot = document.createElement('div');
+      dot.style.cssText = 'position:absolute;left:50%;top:46%;width:3px;height:3px;border-radius:50%;'
+        + 'transform:translate(-50%,-50%);background:#fff4d8;box-shadow:0 0 8px rgba(255,230,180,.9);';
+      el.appendChild(ring); el.appendChild(cross); el.appendChild(dot);
+      document.body.appendChild(el);
+      this._thermalScopeEl = el;
+    }
+  }
+
+  _thermalMaterial(kind) {
+    if (!this._thermalMats) this._thermalMats = {};
+    const color = kind === 'enemy' ? 0xffd9b0 : (kind === 'ally' ? 0xd8f0ff : 0xfff4d8);
+    if (!this._thermalMats[kind]) {
+      this._thermalMats[kind] = new THREE.MeshBasicMaterial({
+        color, transparent: true, opacity: 0.92, depthTest: false, depthWrite: false,
+        toneMapped: false, blending: THREE.NormalBlending,
+      });
+    }
+    return this._thermalMats[kind];
+  }
+
+  _ensureThermalSilhouette(e, kind) {
+    if (!e || e === this.player) return null;
+    const root = e.mesh || e.group;
+    if (!root || !root.isObject3D) return null;
+    if (e._thermalSil) return e._thermalSil;
+    const mat = this._thermalMaterial(kind);
+    const g = new THREE.Group();
+    g.renderOrder = 980;
+    try {
+      root.updateWorldMatrix(true, true);
+      const inv = new THREE.Matrix4().copy(root.matrixWorld).invert();
+      const tmp = new THREE.Matrix4();
+      const pos = new THREE.Vector3(), quat = new THREE.Quaternion(), scl = new THREE.Vector3();
+      root.traverse(o => {
+        if (!o.isMesh || !o.geometry || o.userData.isBossBeacon || o.isSprite) return;
+        if (Array.isArray(o.material)) return;
+        tmp.multiplyMatrices(inv, o.matrixWorld);
+        tmp.decompose(pos, quat, scl);
+        const m = new THREE.Mesh(o.geometry, mat);
+        m.position.copy(pos);
+        m.quaternion.copy(quat);
+        m.scale.copy(scl);
+        m.frustumCulled = false;
+        m.renderOrder = 980;
+        g.add(m);
+      });
+    } catch (_) {}
+    g.visible = false;
+    root.add(g);
+    e._thermalSil = g;
+    return g;
+  }
+
+  _thermalHide() {
+    // 暂停/剧情时世界不再 update；先把热像 DOM/滤镜收起，恢复后由 _updateThermal 重新打开。
+    try {
+      if (this._thermalEl) this._thermalEl.style.display = 'none';
+      if (this._thermalScopeEl) this._thermalScopeEl.style.display = 'none';
+      const canvas = this.engine && this.engine.renderer && this.engine.renderer.canvas;
+      if (canvas && this._thermalPrevFilter !== undefined) {
+        canvas.style.filter = this._thermalPrevFilter || '';
+        this._thermalPrevFilter = undefined;
+      }
+    } catch (_) {}
+    this._thermalActive = false;
+    this._thermalMode = '';
+    this._thermalLosAcc = 0;
+  }
+
+  _updateThermal(dt) {
+    const p = this.player;
+    const inv = this.engine && this.engine.app && this.engine.app.inventory;
+    const mount = this._helmThermalItem();
+    const helmetOk = this._hasHelmetShell();
+    const mountOk = !!(mount && !mount.damaged && (mount.dur || 0) > 0 && helmetOk && this._thermalOn);
+    const w = p && (p.weapon || p.activeWeapon);
+    const scopeThermal = !!(p && p.ads && !p.sideSightOn && w && w.mods && w.mods.thermal);
+    const mode = (p && p.alive && scopeThermal) ? 'scope' : ((p && p.alive && mountOk) ? 'mount' : '');
+    const active = mode !== '';
+    if (mountOk) {
+      mount.dur = Math.max(0, (mount.dur || 0) - dt * 0.55);
+      if (mount.dur <= 0) {
+        this._thermalOn = false;
+        this._hint('热成像仪电池耗尽。', 'r');
+      }
+    }
+    if (mode !== this._thermalMode) {
+      this._thermalMode = mode;
+      this._thermalActive = active;
+      this._ensureThermalDom();
+      if (this._thermalEl) this._thermalEl.style.display = mode === 'mount' ? 'block' : 'none';
+      if (this._thermalScopeEl) this._thermalScopeEl.style.display = mode === 'scope' ? 'block' : 'none';
+      const canvas = this.engine.renderer && this.engine.renderer.canvas;
+      if (canvas) {
+        if (active) {
+          if (this._thermalPrevFilter === undefined) this._thermalPrevFilter = canvas.style.filter || '';
+          canvas.style.filter = 'grayscale(1) contrast(1.55) brightness(1.16) sepia(.08)';
+        } else {
+          canvas.style.filter = this._thermalPrevFilter || '';
+          this._thermalPrevFilter = undefined;
+        }
+      }
+      this._playSFX('switch', { volume: 0.35 });
+    }
+    if (!active) {
+      if (this._thermalSilList) for (const s of this._thermalSilList) s.g.visible = false;
+      return;
+    }
+    // 收集所有“有热源”的实体：敌人/队友/平民/剧情 NPC。
+    if (this._thermalSilList) for (const s of this._thermalSilList) s.g.visible = false;
+    const list = [];
+    for (const e of (this.enemies || [])) if (e && e.alive) list.push([e, 'enemy']);
+    for (const a of (this.allies || [])) if (a && a.alive) list.push([a, 'ally']);
+    const f = this.field;
+    if (f) {
+      for (const n of (f.npcs || [])) list.push([n, 'neutral']);
+      for (const c of (f.civilians || [])) list.push([c, 'neutral']);
+      for (const key in (f.roomNpcs || {})) list.push([f.roomNpcs[key], 'neutral']);
+    }
+    const out = [];
+    const px = p.body ? p.body.position.x : 0;
+    const pz = p.body ? p.body.position.z : 0;
+    // 相机位置作为热像视线起点；每 0.12s 更新一次遮挡，避免每帧对每个实体 raycast。
+    if (!this._thermalEye) this._thermalEye = new THREE.Vector3();
+    const cam = this.engine.renderer && this.engine.renderer.camera;
+    if (cam) cam.getWorldPosition(this._thermalEye);
+    else this._thermalEye.set(px, (p.body ? p.body.position.y : 1.2) + 0.55, pz);
+    this._thermalLosAcc = (this._thermalLosAcc || 0) + dt;
+    const updateLos = this._thermalLosAcc >= 0.12;
+    if (updateLos) this._thermalLosAcc = 0;
+    for (const [e, kind] of list) {
+      if (!e || e === p) continue;
+      const sil = this._ensureThermalSilhouette(e, kind);
+      if (!sil) continue;
+      const ex = e.body ? e.body.position.x : (e.x || 0);
+      const ez = e.body ? e.body.position.z : (e.z || 0);
+      const d = Math.hypot(ex - px, ez - pz);
+      if (d >= 85) { sil.visible = false; continue; }
+      if (updateLos) {
+        const ey = e.body ? e.body.position.y : 1.2;
+        const tx = ex, ty = ey + 0.1, tz = ez;
+        const dx = tx - this._thermalEye.x, dy = ty - this._thermalEye.y, dz = tz - this._thermalEye.z;
+        const len = Math.hypot(dx, dy, dz);
+        let los = true;
+        if (len > 0.5) {
+          const hit = this.physics.raycast(
+            this._thermalEye.x, this._thermalEye.y, this._thermalEye.z,
+            dx / len, dy / len, dz / len, len - 0.35,
+            b => b.isStatic || (b.userData && b.userData.type === 'obstacle')
+          );
+          los = !hit;
+        }
+        e._thermalLos = los;
+      }
+      sil.visible = e._thermalLos !== false;
+      out.push({ g: sil, e });
+    }
+    this._thermalSilList = out;
+  }
+
+
+  _updateExposureHud() {
+    // 兼容旧版本：如果旧 DOM 还残留，清掉；不再新建暴露 chip。
+    if (typeof document === 'undefined') return;
+    const el = document.getElementById('exposure-chip');
+    if (el) el.remove();
   }
 
   // 兼容旧字段：p.laserOn/p.lightOn 只作为“是否至少有一件同类设备开启”的汇总，
@@ -17563,6 +18912,8 @@ _updateSoundSystem(dt) {
   _laserSpotted(enemy) {
     const p = this.player;
     if (!p || !p.alive || !p.body || !p.laserOn) return false;
+    // 训练人偶不参与感知/警戒：激光照到它不应让它进入调查/逃跑。
+    if (!enemy || enemy.trainingDummy) return false;
     if (p._controllingDrone) return false;
     const dot = this._laserDot;
     if (!dot || !dot.visible) return false;
@@ -17619,6 +18970,9 @@ _updateSoundSystem(dt) {
       if (this._laserDot2) this._laserDot2.visible = false;
       if (this._flashLight) this._flashLight.visible = false;
       if (this._flashLight2) this._flashLight2.visible = false;
+      // ★ 枪收起来/换成空手时，光源暴露标记必须同步归零，否则 AI 会追着一个不存在的光源。
+      p.laserOn = false;
+      p.lightOn = false;
       const dp = document.getElementById('device-panel');
       if (dp) dp.style.display = 'none';
       return;
@@ -17639,6 +18993,10 @@ _updateSoundSystem(dt) {
         entry.item.dur = 100;
       }
       if (entry.item && entry.item.deviceOn === undefined) entry.item.deviceOn = false;
+      if (entry.item && entry.item.deviceOn && (entry.item.dur || 0) <= 0) {
+        entry.item.deviceOn = false;
+        this._hint((entry.def.stats.laser ? '激光指示器' : '战术灯') + '电池耗尽，已自动关闭。', 'y');
+      }
     }
     this._syncWeaponDeviceAggregate();
     // ★ 同类设备全部独立：两件激光/两件灯可以同时开启，不能互相顶掉。
@@ -17792,6 +19150,8 @@ _updateSoundSystem(dt) {
       }
       this._flashTarget.position.copy(lightOrigin).add(lightDir.multiplyScalar(14));
       this._flashTarget.updateMatrixWorld();
+      // ★ 环境越暗，灯越刺眼；白天几乎只是补光。这样夜里开灯才有“照亮”的意义。
+      this._flashLight.intensity = 4.5 + 15.5 * (1 - this.getAmbientLightFactor());
       this._flashLight.visible = true;
       lightEntry.item.dur = Math.max(0, (lightEntry.item.dur || 0) - dt * 0.45);
     } else if (this._flashLight) {
@@ -17831,6 +19191,7 @@ _updateSoundSystem(dt) {
       }
       this._flashTarget2.position.copy(lightOrigin2).add(lightDir2.multiplyScalar(14));
       this._flashTarget2.updateMatrixWorld();
+      this._flashLight2.intensity = 3.5 + 13.5 * (1 - this.getAmbientLightFactor());
       this._flashLight2.visible = true;
       light2.item.dur = Math.max(0, (light2.item.dur || 0) - dt * 0.45);
     } else if (this._flashLight2) {
@@ -17863,12 +19224,15 @@ _updateSoundSystem(dt) {
         const t = ev.target && ev.target.closest ? ev.target.closest('[data-device]') : null;
         if (!t) return;
         ev.preventDefault(); ev.stopPropagation();
+        if (t.dataset.device === 'thermal') { this._toggleThermal(); return; }
         this._toggleWeaponDevice(t.dataset.device, t.dataset.deviceSlot || null);
       });
     }
     const lasers = Array.isArray(laserEntries) ? laserEntries : [];
     const lights = Array.isArray(lightEntries) ? lightEntries : [];
-    if (!p || !p.alive || (!lasers.length && !lights.length)) { panel.style.display = 'none'; return; }
+    const mount = this._helmThermalItem();
+    const hasThermal = !!(mount && this._hasHelmetShell());
+    if (!p || !p.alive || (!lasers.length && !lights.length && !hasThermal)) { panel.style.display = 'none'; return; }
     panel.style.display = 'flex';
     const SLOT = { grip: '握把', sideTactical: '侧轨', muzzle: '枪口', sight: '瞄具' };
     const rows = [];
@@ -17881,6 +19245,11 @@ _updateSoundSystem(dt) {
         const label = (kind === 'laser' ? '激光' : '战术灯') + '·' + (SLOT[entry.slot] || entry.slot);
         rows.push(`<button data-device="${kind}" data-device-slot="${entry.slot}" style="min-height:28px;padding:3px 7px;border-radius:4px;font-family:inherit;font-size:10px;cursor:pointer;border:1px solid ${ok ? (on ? 'rgba(120,255,180,.8)' : 'rgba(120,180,220,.55)') : 'rgba(80,90,100,.4)'};background:${ok ? (on ? 'rgba(30,110,80,.8)' : 'rgba(20,45,65,.8)') : 'rgba(25,25,28,.6)'};color:${ok ? '#dff8ff' : '#6f7f8f'}">${label}：${ok ? (on ? '开' : '关') : '无'} <span style="color:#7fa8c0">${kind === 'laser' ? 'HOME' : 'END'}</span></button>`);
       }
+    }
+    if (hasThermal) {
+      const ok = !mount.damaged && (mount.dur || 0) > 0;
+      const on = !!this._thermalOn;
+      rows.push(`<button data-device="thermal" style="min-height:28px;padding:3px 7px;border-radius:4px;font-family:inherit;font-size:10px;cursor:pointer;border:1px solid ${ok ? (on ? 'rgba(255,220,150,.85)' : 'rgba(120,180,220,.55)') : 'rgba(80,90,100,.4)'};background:${ok ? (on ? 'rgba(90,64,20,.85)' : 'rgba(20,45,65,.8)') : 'rgba(25,25,28,.6)'};color:${ok ? '#ffe8c0' : '#6f7f8f'}">热成像·头盔：${ok ? (on ? '开' : '关') : '无'} <span style="color:#7fa8c0">F6</span></button>`);
     }
     const sig = rows.join('|');
     if (panel._sig === sig) return;
@@ -18422,6 +19791,13 @@ _syncMeshes(dt){
         : e._visScaleY + (wantScale - e._visScaleY) * Math.min(1, dt * 12);
       e.mesh.scale.set(1, e._visScaleY, e.prone ? 1.12 : 1);
       e.mesh.rotation.x = (e.prone ? -0.35 : 0) + (e.isCrouching ? -0.05 : 0);
+      // ★ 受击反应：短促后仰 + 侧倾，让“打中了”在角色身上也成立。
+      if (e._hitFlinch > 0) {
+        e._hitFlinch = Math.max(0, e._hitFlinch - dt);
+        const f = Math.min(1, e._hitFlinch / 0.3);
+        e.mesh.rotation.x += 0.16 * f;
+        e.mesh.rotation.z += 0.10 * f * (e._hitFlinchSide || 1);
+      }
     }
 
     this._updateGlowState(e, dt);
@@ -18445,8 +19821,8 @@ _syncMeshes(dt){
   }
 }
 
-  pause(){ this.paused = true; }
-  resume(){ this.paused = false; }
+  pause(){ this.paused = true; try { this.engine.input.releaseAll(); } catch (_) {} this._thermalHide(); }
+  resume(){ this.paused = false; try { this.engine.input.releaseAll(); } catch (_) {} }
 
 _end(success){
 if (!this.running) return;
@@ -18486,6 +19862,8 @@ try { this._processModeHook('onMatchEnd', success); }
 }
 
 destroy(){
+// ★ 剧情 raid 的 HUD/提示/过场 DOM 属于本世界，退出时先清掉。
+if (this.raidDirector) { try { this.raidDirector.destroy(); } catch (_) {} this.raidDirector = null; }
 // ★ 退出战局/切换现场前先把 field 的 DOM、公民与信标清掉，避免残留到下一局。
 if (this.field) { try { this.field.detach(); } catch (e) { console.warn('[Field] detach', e); } }
 this.running = false;
@@ -18518,6 +19896,7 @@ this._clearReplayBadges();
 // ★ 如果正在回放时退出，别把回放 HUD/遮罩带进菜单或下一局
 this.replayMode = false;
 document.getElementById('replay-overlay')?.remove();
+document.getElementById('bigmap')?.classList.remove('on');
 document.getElementById('exo-overlay')?.remove();
 document.getElementById('exo-panel')?.remove();
 document.getElementById('device-panel')?.remove();
@@ -18647,9 +20026,12 @@ if (this.engine.app && this.engine.app.bagUI && this.engine.app.bagUI.open) {
       if (!f.group) continue;
       this.engine.renderer.scene.remove(f.group);
       if (f.geo) f.geo.dispose();
+      for (const m of (f.mats || [])) { try { if (m && m.mat) m.mat.dispose(); } catch (_) {} }
       if (f.mat) f.mat.dispose();
     }
     this.smokeFields = [];
+    try { this._smokeOverlayEl?.remove(); } catch (_) {}
+    this._smokeOverlayEl = null;
     for (const g of this._scopeGlints || []) {
       if (g.group) this.engine.renderer.scene.remove(g.group);
       if (g.mesh) this.engine.renderer.scene.remove(g.mesh);
@@ -18679,6 +20061,30 @@ if (this.engine.app && this.engine.app.bagUI && this.engine.app.bagUI.open) {
     this.obstacles = [];
     this.containers = [];
     this.extracts = [];
+    // ★ 热像层：DOM 覆盖、画布滤镜、共享材质与轮廓组都随世界销毁，不能留给下一局。
+    try {
+      document.getElementById('thermal-overlay')?.remove();
+      document.getElementById('thermal-scope-overlay')?.remove();
+      const canvas = this.engine.renderer && this.engine.renderer.canvas;
+      if (canvas) canvas.style.filter = '';
+      if (this._thermalMats) for (const k in this._thermalMats) this._thermalMats[k]?.dispose();
+      this._thermalMats = null;
+      this._thermalEl = null;
+      this._thermalScopeEl = null;
+      this._thermalActive = false;
+      this._thermalMode = '';
+      this._thermalSilList = null;
+      this._thermalLosAcc = 0;
+      this._thermalEye = null;
+    } catch (_) {}
+    try {
+      document.getElementById('outpost-status')?.remove();
+      this._outpostHudEl = null;
+      this._outpostHudText = null;
+      this._outpostHudFill = null;
+      this._outpostActive = null;
+      this._outpostProgress = 0;
+    } catch (_) {}
     this.engine.renderer.clearScene();
   }
 }
@@ -18815,6 +20221,7 @@ export class GameApp {
     }
     // ★ 大厅就要完成插板迁移，否则配装页详情里看不到、也取不出插板
     migratePlateToFiber(inv);
+    migrateHelmetMountToShell(inv);
     this._ensureWeaponMagazines(inv);
     return inv;
   };
@@ -19118,6 +20525,9 @@ export class GameApp {
     document.getElementById('result-screen')?.classList.remove('on');
     this.startMatch(this._lastMatchKind);
   });
+  document.getElementById('btn-checkpoint')?.addEventListener('click', () => {
+    this._returnToCheckpoint();
+  });
   document.getElementById('btn-menu')?.addEventListener('click', () => {
     document.getElementById('result-screen')?.classList.remove('on');
     this._quitToMenu();
@@ -19402,6 +20812,7 @@ export class GameApp {
       ['helmetShell', '头盔壳'],
       ['helmetVisor', '面罩'],
       ['helmetEar', '耳罩'],
+      ['helmetMount', '头盔硬点'],
       ['vestFiber', '纤维内衬 / 外骨骼'],
       ['vestPlate', '防弹插板'],
       ['battery', '外骨骼电池'],
@@ -19477,7 +20888,7 @@ export class GameApp {
     set('tr-skills', t.skills);
     set('tr-nocd', t.noCd);
     set('tr-creative', t.creative !== false);
-    sel('tr-dummy-move', t.dummyMoveMode || 'patrol');
+    sel('tr-dummy-move', t.dummyMoveMode || 'still');
     sel('tr-dummy-hp', t.dummyHp);
     const gear = t.dummyGear || {};
     for (const slot of ['shell', 'visor', 'fiber', 'plate']) {
@@ -19500,7 +20911,7 @@ export class GameApp {
     w.training.skills = !!get('tr-skills');
     w.training.noCd = !!get('tr-nocd');
     w.training.creative = !!get('tr-creative');
-    w.training.dummyMoveMode = get('tr-dummy-move') || 'patrol';
+    w.training.dummyMoveMode = get('tr-dummy-move') || 'still';
     w.training.dummyMove = w.training.dummyMoveMode !== 'still';
     w.training.dummyHp = parseInt(get('tr-dummy-hp'), 10) || 100;
     w.training.dummyGear = {
@@ -19619,12 +21030,14 @@ export class GameApp {
   }
   
   const content = this.engine.content;
-  const tables = ['weapons', 'ammo', 'melee', 'nade', 'attach', 'helmetShell', 'helmetVisor', 'helmetEar', 'vestFiber', 'vestPlate', 'battery', 'backpack', 'chestRig', 'valuables', 'medical'];
+  const tables = ['weapons', 'ammo', 'melee', 'nade', 'attach', 'helmetShell', 'helmetVisor', 'helmetEar', 'helmetMount', 'vestFiber', 'vestPlate', 'battery', 'backpack', 'chestRig', 'valuables', 'medical'];
   let html = '';
   
   for (const t of tables) {
     for (const item of content.all(t)) {
       if (!item.value) continue;
+      // ★ 门禁卡/画册/账本等剧情物品不进市场，避免靠刷新刷出剧情道具。
+      if (item.storyOnly || item.momentOnly || item.asc) continue;
       const price = this.market.getPrice(t, item.id);
       const name = this.engine.i18n.t(item.name);
       
@@ -19721,6 +21134,52 @@ export class GameApp {
         if (!this.world) return '当前无对局';
         this.world._end(true);
         return '已强制撤离';
+      }
+    });
+
+    dc.register('raid', {
+      desc: '测试用：直接进入 NF-17C 剧情 raid（需要主模式存档）',
+      fn: () => {
+        if (!this.asakaSave || !this.asakaSave.hasSave || !this.asakaSave.hasSave()) return '没有主模式存档';
+        this.startAsakaRaid('factory');
+        return '进入 NF-17C 切片';
+      }
+    });
+
+    // ★ 音游（代 NSFW）验证入口：不依赖个人线好感门槛。
+    //   用法：?dev=1 → DEV 控制台 → rhythm kate
+    dc.register('rhythm', {
+      desc: '测试音游（代 NSFW）：rhythm [kate|lingna|yukino|buwen]',
+      usage: 'rhythm [character]',
+      fn: (args) => {
+        if (!this.world || !this.world.player) return '先进入一场战斗/现场，再测音游';
+        const id = String(args && args[0] || 'kate').toLowerCase();
+        const ok = ['kate', 'lingna', 'yukino', 'buwen'].includes(id) ? id : 'kate';
+        if (this._devRhythm) { try { this._devRhythm.destroy(); } catch (_) {} this._devRhythm = null; }
+        if (this._devRhythmPaused && this.world && this.world.paused) { try { this.world.resume(); } catch (_) {} }
+        this._devRhythmPaused = false;
+        if (this.world && this.world.running && !this.world.paused) {
+          try { this.world.pause(); this._devRhythmPaused = true; } catch (_) {}
+        }
+        this._devRhythm = new RhythmGame({
+          app: this,
+          character: ok,
+          title: '音游测试 · ' + ok,
+          duration: 90,
+          onFinish: (r) => {
+            try { this.applyRhythmResult(r); } catch (e) { console.warn('[Dev] rhythm result', e); }
+            if (this._devRhythmPaused && this.world && this.world.paused) {
+              try { this.world.resume(); } catch (_) {}
+            }
+            this._devRhythmPaused = false;
+            if (this.world && this.world._hint) {
+              this.world._hint('音游结算：' + (r.grade || '—') + ' · 默契 ' + (r.compatibilityDelta >= 0 ? '+' : '') + r.compatibilityDelta, 'p');
+            }
+            this._devRhythm = null;
+          },
+        });
+        this._devRhythm.start();
+        return '音游已开始（90s）：6 轨，D/F/G/J/K/L 或点轨道；ESC 暂停/设置。结算后默契写入存档。';
       }
     });
 
@@ -20159,7 +21618,7 @@ _stripInventoryForLoadout(){
     }
   }
   // 再卸下装备槽；能进仓库就保留，实在放不下才销毁
-  for (const slot of ['main', 'side', 'melee', 'helmetShell', 'helmetVisor', 'helmetEar', 'vestFiber', 'vestPlate', 'backpack', 'chestRig']) {
+  for (const slot of ['main', 'side', 'melee', 'helmetShell', 'helmetVisor', 'helmetEar', 'helmetMount', 'vestFiber', 'vestPlate', 'backpack', 'chestRig']) {
     const uid = inv.equipped[slot];
     if (!uid) continue;
     inv.unequip(slot);
@@ -20186,14 +21645,20 @@ _stripInventoryForLoadout(){
   _randInt(a, b){ return a + Math.floor(Math.random() * (b - a + 1)); }
   // ★ 制式券改装：按“硬点”随机，而不是随机抽 1~3 个配件再因同槽被丢弃。
   //   每个硬点最多一件，优先主瞄/枪口/握把/枪托/弹匣/侧瞄/侧战术/枪口贴片。
-  _rollAttachmentsFor(defId, count, excludeSlots) {
+  _rollAttachmentsFor(defId, count, excludeSlots, slotFilter, rarityMax) {
     const content = this.engine.content;
     const wDef = content.get('weapons', defId);
     if (!wDef || wDef.melee || wDef.launcher) return [];
     const inv = this.inventory;
+    const rarityRank = (r) => {
+      if (typeof r !== 'string') return 0;
+      const m = /^L([0-9])$/.exec(r);
+      return m ? Number(m[1]) : 9;
+    };
     const order = ['sight', 'muzzle', 'grip', 'stock', 'mag', 'sideSight', 'sideTactical', 'muzzlePatch'];
     const slots = order.filter(s => {
       if (excludeSlots && excludeSlots.includes(s)) return false;
+      if (Array.isArray(slotFilter) && slotFilter.length && !slotFilter.includes(s)) return false;
       // 非弹匣武器不刷弹匣；口径不匹配的枪口/弹匣自动被下面的筛选排除。
       if (s === 'mag') return false;
       return true;
@@ -20205,6 +21670,7 @@ _stripInventoryForLoadout(){
       if (out.length >= count) break;
       const candidates = (content.all('attach') || []).filter(a => {
         if (!a || a.slot !== slot) return false;
+        if (rarityMax !== undefined && rarityRank(a.rarity) > rarityMax) return false;
         if (a.caliber && a.caliber !== wDef.ammoType) return false;
         const explicitFit = Array.isArray(a.fits) && a.fits.length && a.fits.includes(defId);
         if (!explicitFit && inv && !inv._genericAttachAllowed(wDef, slot, a)) return false;
@@ -20269,13 +21735,13 @@ _stripInventoryForLoadout(){
     for (let i = 0; i < (tier.nades || 0); i++) { const id = this._pick(nadePool); if (id) nades.push(id); }
     // ★ 制式券自带改装：按硬点生成，不会出现 3 个配件全抢同一个瞄具槽。
     //   标准 3 件、重装 4 件、特种 5 件；手枪/副武器也给 1~2 件。
-    const attaches = this._rollAttachmentsFor(primary, tier.attach || 0);
+    const attaches = this._rollAttachmentsFor(primary, tier.attach || 0, null, tier.attachSlots, tier.attachRarity);
     const sideWeaponForAttach = second || sidearm;
     const sideAttaches = [];
     if (sideWeaponForAttach) {
       const sideCount = tier.sideAttach !== undefined ? tier.sideAttach : ((tier.attach || 0) >= 3 ? 2 : 1);
       // 避免和主武器完全重复的槽位没有意义；副武器单独随机。
-      sideAttaches.push(...this._rollAttachmentsFor(sideWeaponForAttach, sideCount, []));
+      sideAttaches.push(...this._rollAttachmentsFor(sideWeaponForAttach, sideCount, [], tier.attachSlots, tier.attachRarity));
     }
     const special = (tier.special || []).filter(() => Math.random() < 0.75);
     this._loadoutRoll = {
@@ -20673,11 +22139,16 @@ if (this.world.peaceful && this.world.matchAllies && Array.isArray(this.world.al
     if (this.world.player) a.home = { x: this.world.player.body.position.x, z: this.world.player.body.position.z };
   }
 }
-// ★ 现场层：只给 peaceful 的街区/室内挂载；出战地图不挂平民与交互站点。
-if (isFieldMap(matchMapId) && this.world.peaceful) {
+// ★ 现场层：peaceful 街区/室内挂载；主模式出战也挂“城市视觉层”（不挂平民/剧情），
+//   避免出战变成一张白地板空白地图。
+const _fieldCombat = this.menuState.mode === 'asaka' && matchMapId === 'asaka_city' && !this.world.peaceful;
+if (isFieldMap(matchMapId) && (this.world.peaceful || _fieldCombat)) {
   try {
     if (!this.field) this.field = new FieldSystem(this);
-    this.field.attach(this.world);
+    this.field.attach(this.world, { combat: _fieldCombat });
+    // ★ field._baseVisuals 会写死“城北黄昏”的天空/雾；现场挂好后必须用世界时钟再盖一次，
+    //   否则夜里进街区也永远停在黄昏，床休息推时间也看不出变化。
+    try { this.world._applyClockLighting(true); this.world._renderClockHud(); } catch (_) {}
     if (this.field.isActive && !this.field.isActive()) throw new Error('field UI 未建立');
     console.info('[Field] 现场已建立', {
       map: matchMapId,
@@ -20689,11 +22160,12 @@ if (isFieldMap(matchMapId) && this.world.peaceful) {
     console.error('[Field] attach failed:', err);
     // ★ 再试一次：把上一次半成品清掉，至少保证街上有演员和可交互门。
     setTimeout(() => {
-      if (!this.world || !this.world.peaceful || this.world.mapId !== matchMapId) return;
+      if (!this.world || this.world.mapId !== matchMapId || (!this.world.peaceful && !_fieldCombat)) return;
       try {
         try { this.field?.detach?.(); } catch (_) {}
         this.field = new FieldSystem(this);
-        this.field.attach(this.world);
+        this.field.attach(this.world, { combat: _fieldCombat });
+        try { this.world._applyClockLighting(true); } catch (_) {}
         console.info('[Field] 现场二次建立', { stations: this.field.stations.length, npcs: this.field.npcs.length });
       } catch (e2) {
         console.error('[Field] 二次 attach 仍失败:', e2);
@@ -20784,7 +22256,18 @@ setTimeout(() => {
 _onMatchEnd(success, stats){
 try {
   this._matchSettled = true;
+  // ★ 结算前先把本局走过的钟点写回主模式存档，避免“打完一局时间倒退”。
+  try { if (this.world && this.world._syncClockToSave) this.world._syncClockToSave(true); } catch (_) {}
   if (document.pointerLockElement) document.exitPointerLock();
+  // ★ 先判定剧情 raid 是否真的完成：撤离了但 Boss 还活着，按失败结算。
+  //   旧版这一段在奖励/库存结算之后才跑，导致“失败”仍然保留装备并拿到收益。
+  let raidBossAlive = false;
+  if (this.world && this.world.modeId === 'asaka' && this._asakaRaid && success) {
+    try {
+      raidBossAlive = (this.world.enemies || []).some(e => e && e.alive && e.spec && e.spec.boss);
+    } catch (_) {}
+    if (raidBossAlive) success = false;
+  }
   const e = this.engine;
   const save = e.save;
   const assessment = e.profile.assess();
@@ -20801,21 +22284,27 @@ try {
 if (success) baseReward += 500;
 baseReward += (stats.kills || 0) * 30;
 baseReward += (stats.carriedValue || 0);
-const finalReward = Math.round(baseReward * assessment.rewardMul);
+const finalReward = success ? Math.round(baseReward * assessment.rewardMul) : 0;
 // ★ 预设只影响 HUD/提示辅助与撤离收益，不再给敌人加血量或改伤害。
-save.data.credits = (save.data.credits || 0) + finalReward;
+//   失败（战死）不再发放收益；主模式的装备按战死掉落处理。
+if (finalReward > 0) save.data.credits = (save.data.credits || 0) + finalReward;
 
 // ★ Inventory 结算：失败掉落装备与身上容器，安全箱保留；成功全部保留
 try {
   const inv = this.inventory;
   if (inv) {
-    // 训练场是沙盒：死亡/重置不结算装备损失；主模式当前也不走 Straight 的掉落规则。
-    if (!success && !(this.world && this.world.training) && !(this.world && this.world.modeId === 'asaka')) {
+    // 训练场是沙盒：死亡/重置不结算装备损失。
+    // Straight 战死：随身装备/胸挂/背包丢失，安全箱与仓库保留。
+    // 主模式战死：不写当前库存，随后恢复“出击前存档点”的完整状态（含当时随身物资）。
+    const isAsakaWorld = !!(this.world && this.world.modeId === 'asaka');
+    if (!success && !(this.world && this.world.training) && !isAsakaWorld) {
       this._clearRaidInventory(inv);
     }
-    if (this.world && this.world.modeId === 'asaka') {
-      this.asakaSave.data.inventory = inv.serialize();
-      this.asakaSave.save();
+    if (isAsakaWorld) {
+      if (success) {
+        this.asakaSave.data.inventory = inv.serialize();
+        this.asakaSave.save();
+      }
     } else {
       save.data.inventory = inv.serialize();
     }
@@ -20835,20 +22324,14 @@ save.save();
 
     /* ---- 清理旧界面 ---- */
     document.getElementById('result-screen')?.classList.remove('on');
+    const _cpBtn0 = document.getElementById('btn-checkpoint');
+    if (_cpBtn0) _cpBtn0.style.display = 'none';
     document.getElementById('pause-screen')?.classList.remove('on');
     const mob = document.getElementById('mobile-controls');
     if (mob) mob.style.display = 'none';
 
     /* ---- 分支：主模式（Asaka）· 剧情空图/据点行动 ---- */
     if (world && world.modeId === 'asaka') {
-      // ★ 剧情 raid 的目标是谢廖沙顿本人：只撤离、没打掉 Boss，不算完成。
-      let raidBossAlive = false;
-      if (this._asakaRaid && success) {
-        try {
-          raidBossAlive = (world.enemies || []).some(e => e && e.alive && e.spec && e.spec.boss);
-        } catch (_) {}
-        if (raidBossAlive) success = false;
-      }
       const titleEl = document.getElementById('result-title');
       const statsEl2 = document.getElementById('result-stats');
       if (titleEl) {
@@ -20856,18 +22339,32 @@ save.save();
         titleEl.className = success ? 'success' : 'fail';
       }
       if (statsEl2) {
+        const failNote = '本局的损失不会带进存档点。<br>返回标题后点「继续游戏」，读取的是出击前存档点。';
         statsEl2.innerHTML = [
           `存活：<b>${Math.round(stats.time || 0)}s</b>　击杀：<b>${stats.kills || 0}</b>`,
           raidBossAlive
             ? '目标：<b>谢廖沙顿</b> — 未确认死亡'
             : `最后的位置：<b>${(getPlanNode(this.asakaSave && this.asakaSave.data.node) || {}).label || '—'}</b>`,
-          `<div style="margin-top:8px;padding-top:8px;border-top:1px solid rgba(120,180,240,.2);color:var(--dim)">活下来的人自己走回去。门还锁着。</div>`,
+          `<div style="margin-top:8px;padding-top:8px;border-top:1px solid rgba(120,180,240,.2);color:var(--dim)">${success ? '活下来的人自己走回去。门还锁着。' : failNote}</div>`,
         ].join('<br>');
       }
       const againBtn2 = document.getElementById('btn-again');
       if (againBtn2) againBtn2.style.display = 'none';
+      const cpBtn2 = document.getElementById('btn-checkpoint');
+      if (cpBtn2) {
+        const hasCp = !!(this.asakaSave && this.asakaSave.getCheckpoint && this.asakaSave.getCheckpoint());
+        cpBtn2.style.display = (!success && hasCp) ? '' : 'none';
+      }
       const menuBtn2 = document.getElementById('btn-menu');
-      if (menuBtn2) {
+      if (menuBtn2 && !success) {
+        // ★ 战死先回标题；标题的「继续游戏」= 读取上一个存档点。
+        menuBtn2.textContent = '返回标题';
+        menuBtn2.onclick = () => {
+          document.getElementById('result-screen')?.classList.remove('on');
+          this._quitToMenu();
+          try { this.showTitle(); } catch (e) { console.warn('[Asaka] 返回标题失败', e); }
+        };
+      } else if (menuBtn2) {
         const canHome = !!(this.asakaSave && this.asakaSave.data.home && this.asakaSave.data.home.purchased);
         menuBtn2.textContent = canHome ? '回据点' : '返回主大厅';
         menuBtn2.onclick = () => {
@@ -20956,8 +22453,29 @@ save.save();
           && this.asakaSave.data.missions.active && this.asakaSave.data.missions.active.first_deployment) {
         this.completeMission('first_deployment');
       }
+      // ★ 战死：整份恢复到出击前存档点（含当时的随身库存/装备）。
+      // 本局新捡/新消耗的东西随本局结束消失；存档点里的东西原样回来。
+      if (!success && this.asakaSave) {
+        try {
+          if (this.asakaSave.getCheckpoint && this.asakaSave.getCheckpoint()) {
+            this.asakaSave.restoreCheckpoint();
+            this._loadAsakaInventoryFromSave();
+            this._deathRestored = true;
+            // 存档点回滚后，本局阵亡/背叛的队友也回到出击前状态。
+            this._lastDeadAllies = [];
+          }
+        } catch (err) { console.warn('[Asaka] 死亡回滚存档点失败', err); }
+      }
       this._lastDebrief = this._postBattleDebrief(success, stats);
-      if (this.asakaSave) this.asakaSave.saveLatest({ label: '行动结束', notify: true });
+      if (this.asakaSave) {
+        if (success) {
+          // 成功撤离后旧存档点作废，避免下一次死亡回滚到更早的进度。
+          this.asakaSave.data.checkpoint = null;
+          this.asakaSave.saveLatest({ label: '行动结束', notify: true });
+        } else {
+          this.asakaSave.save({ force: true, notify: true });
+        }
+      }
       document.getElementById('result-screen')?.classList.add('on');
       e.bus.emit('matchEnded', { success, stats, reward: finalReward, assessment });
       return;
@@ -21157,19 +22675,20 @@ save.save();
     if (!btn) return;
     let urlDev = false;
     try { urlDev = new URLSearchParams(location.search).has('dev'); } catch (_) {}
-    const profileDev = !!(this.engine.profile && this.engine.profile.get && this.engine.profile.get('world.devMode', false));
-    const show = !!(this.world && (this.world.training || profileDev || urlDev));
+    // ★ 训练场的 DEV 不再带到战局/主模式：设置里的 world.devMode 只服务训练场；
+    //   要在正式战局调试必须用 URL ?dev=1（显式、可复现）。
+    const inTraining = !!(this.world && this.world.training);
+    const show = !!(inTraining || urlDev);
     btn.style.display = show ? 'block' : 'none';
-    // 主菜单 DEV 也只在调试模式/URL 下出现；正式玩家不该看到一个点不动的按钮。
     const menuBtn = document.getElementById('btn-dev-console');
-    if (menuBtn) menuBtn.style.display = (profileDev || urlDev) ? '' : 'none';
+    if (menuBtn) menuBtn.style.display = urlDev ? '' : 'none';
   }
 
   // ★ 战败/中途退出的统一结算：装备槽、胸挂、口袋、背包里的东西全部丢失；
   //   安全箱与仓库保留。旧版只有“死亡”走这段，点暂停退出会把整局战利品原样带走。
   _clearRaidInventory(inv){
     if (!inv) return;
-    for (const slot of ['main', 'side', 'melee', 'helmetShell', 'helmetVisor', 'helmetEar', 'vestFiber', 'vestPlate', 'backpack', 'chestRig']) {
+    for (const slot of ['main', 'side', 'melee', 'helmetShell', 'helmetVisor', 'helmetEar', 'helmetMount', 'vestFiber', 'vestPlate', 'backpack', 'chestRig']) {
       const uid = inv.equipped[slot];
       if (uid) { inv.unequip(slot); inv.destroyItem(uid); }
     }
@@ -21220,14 +22739,19 @@ save.save();
     this._abandonRaid();
   }
   if (wasAsaka && this.asakaSave) {
-    // 中途退出也算这局结束：背叛离队、阵亡队友同样永久生效，不能靠退出重进复活。
-    try { this._applyBetrayalOutcome(); } catch (_) {}
-    try { this._removeDeadAlliesFromRoster(); } catch (_) {}
-    // 退出前保存“最新状态”：与计划树里的关键节点快照是两套东西。
-    this._captureAnchor();
-    this._syncAsakaInventory();
-    this._syncAsakaParty();
-    this.asakaSave.saveLatest({ label: '退出前状态', notify: true });
+    if (this._deathRestored) {
+      // ★ 战死已经整份回滚到出击前存档点；退出标题时不能再把死人状态同步回去。
+      this._deathRestored = false;
+    } else {
+      // 中途退出也算这局结束：背叛离队、阵亡队友同样永久生效，不能靠退出重进复活。
+      try { this._applyBetrayalOutcome(); } catch (_) {}
+      try { this._removeDeadAlliesFromRoster(); } catch (_) {}
+      // 退出前保存“最新状态”：与计划树里的关键节点快照是两套东西。
+      this._captureAnchor();
+      this._syncAsakaInventory();
+      this._syncAsakaParty();
+      this.asakaSave.saveLatest({ label: '退出前状态', notify: true });
+    }
   }
   if (document.pointerLockElement) document.exitPointerLock();
 
@@ -21267,8 +22791,28 @@ if (wasAsaka) {
   if (this.engine.save.refreshMenu) this.engine.save.refreshMenu();
 }
 
+  async _returnToCheckpoint(){
+    if (!this.asakaSave || !this.asakaSave.getCheckpoint || !this.asakaSave.getCheckpoint()) {
+      if (this.world && this.world._hint) this.world._hint('没有可用的出击前存档点。', 'y');
+      return;
+    }
+    try {
+      const ok = this.asakaSave.restoreCheckpoint();
+      if (!ok) { if (this.world && this.world._hint) this.world._hint('存档点已失效，无法恢复。', 'y'); return; }
+      this._loadAsakaInventoryFromSave();
+      this._deathRestored = true;
+    } catch (e) { console.warn('[Asaka] 回到存档点失败', e); return; }
+    document.getElementById('result-screen')?.classList.remove('on');
+    this._quitToMenu();
+    // 等标题界面完成一次事件循环，再直接进主模式；不要求玩家再点“继续游戏”。
+    setTimeout(() => { this.continueAsaka().catch(e => console.warn('[Asaka] 存档点续玩失败', e)); }, 60);
+  }
+
   // 统一清理战局内的临时 DOM 状态（进入/退出战局都要调用）
   _clearMatchUI(){
+    // 音游是临时 DOM：退出/重开时不能把上一局的判定线带进大厅。
+    if (this._devRhythm) { try { this._devRhythm.destroy(); } catch (_) {} this._devRhythm = null; }
+    document.getElementById('rhythm-ui')?.remove();
     // 剧情演出属于战局临时状态：退出/重开时必须先中止并恢复 HUD，不能把剧情 UI 带进大厅。
     if (this.story && (this.story.isPlaying() || this.story._summaryOpen || this.story._gatePending)) {
       try { this.story.abort(); } catch (e) { console.warn(e); }
@@ -21284,6 +22828,15 @@ if (wasAsaka) {
     }
     document.getElementById('action-progress')?.classList.remove('on');
     document.getElementById('extract-progress')?.classList.remove('on');
+    // ★ 切片 HUD 是战局临时 DOM：即使导演引用已经丢失（旧版启动抛错就会这样），
+    //   也不能把上一局的“破开厂房大门”带进下一局。
+    for (const id of ['raid-objective', 'raid-prompt', 'raid-cinema']) {
+      for (const el of document.querySelectorAll('#' + id)) {
+        try { el.remove(); } catch (_) {}
+      }
+    }
+    document.getElementById('hud')?.classList.remove('raid-cinema-on');
+    document.getElementById('bigmap')?.classList.remove('on');
 
     const nearby = document.getElementById('nearby-list');
     if (nearby) nearby.innerHTML = '';
@@ -21623,10 +23176,28 @@ _bindCameraControls() {
 
   // ===================== 双库存：主模式 / Straight =====================
   // activeMode 决定 this.inventory 指向哪一套；BagUI、GameWorld、配装页都跟着它走。
+  // ★ 主模式没有安全箱：旧档里已有的安全箱物品先迁进仓库，再把安全箱缩成 0×0。
+  _disableAsakaSafeBox(inv) {
+    if (!inv || !inv.containers || !inv.containers.safe) return;
+    const safe = inv.containers.safe;
+    if (safe.w > 0) {
+      for (const uid of Array.from(safe.items.keys())) {
+        try { safe.items.delete(uid); } catch (_) {}
+        try { inv.parentOf.set(uid, null); } catch (_) {}
+        if (!inv.addToContainer('stash', uid).ok) {
+          try { inv.destroyItem(uid); } catch (_) {}
+        }
+      }
+      safe.slots.clear();
+    }
+    inv.containers.safe = new GridContainer(0, 0);
+  }
+
   _setActiveInventory(mode){
     const id = mode === 'straight' ? 'straight' : 'asaka';
     this.activeMode = id;
     this.inventory = id === 'asaka' ? this.asakaInventory : this.straightInventory;
+    if (id === 'asaka' && this.asakaInventory) this._disableAsakaSafeBox(this.asakaInventory);
     if (this.bagUI) {
       this.bagUI.inv = this.inventory;
       this.bagUI.viewInv = this.inventory;
@@ -21683,8 +23254,10 @@ _bindCameraControls() {
       catch (e) { console.warn('[Bag] 主模式库存反序列化失败', e); }
     }
     migratePlateToFiber(inv);
+    migrateHelmetMountToShell(inv);
     this._ensureWeaponMagazines(inv);
     this.asakaInventory = inv;
+    this._disableAsakaSafeBox(inv);
     if (this.activeMode === 'asaka') this._setActiveInventory('asaka');
   }
 
@@ -21748,6 +23321,9 @@ _bindCameraControls() {
     if (this._applyingLock || this._newGameSetupOpen) return;
     // ★ 不能在 Straight 模式里执行主模式存档的锁定回滚。
     if (this.settingsContext !== 'asaka') return;
+    // ★ 旧硬核档的一次性反馈迁移：旧快照把状态/警告/命中全关了。
+    //   只迁移一次，之后仍尊重玩家的自定义/锁定。
+    try { this._migrateHardcoreFeedback(); } catch (e) { console.warn('[Settings] 反馈迁移失败', e); }
     const lk = this.asakaSave && this.asakaSave.data && this.asakaSave.data.lockedGameplay;
     if (!lk) return;
     this._applyingLock = true;
@@ -21758,6 +23334,32 @@ _bindCameraControls() {
     } finally {
       this._applyingLock = false;
     }
+  }
+
+  // 旧版“硬核”= 关掉状态/警告/投掷警告/命中/技能。这个迁移只把“信息通道”打开，
+  // 不恢复血条/弹药数/伤害数字/小地图，所以硬核仍然是硬核。
+  _migrateHardcoreFeedback(){
+    const save = this.asakaSave;
+    const d = save && save.data;
+    if (!d || !d.lockedGameplay) return;
+    if (d.feedbackMigration >= 1) return;
+    const lk = d.lockedGameplay;
+    const oldBlind = lk['hud.statusIcons'] === false
+      && lk['hud.warnNade'] === false
+      && lk['visual.hitMarkers'] === false;
+    if (oldBlind) {
+      lk['hud.statusIcons'] = true;
+      lk['hud.warnings'] = true;
+      lk['hud.warnNade'] = true;
+      lk['hud.soundRadar'] = true;
+      // 耦合能是 Prazer 的“体力条”，没有替代感官；硬核下保留。
+      lk['hud.cpBar'] = true;
+      lk['visual.hitMarkers'] = true;
+      if (lk['skills.enabled'] === false) lk['skills.enabled'] = true;
+      console.info('[Settings] 旧硬核档已迁移：状态/警告/投掷警告/命中/技能不再关闭。');
+    }
+    d.feedbackMigration = 1;
+    save.save({ force: true });
   }
 
   // ===================== 主模式 · 剧情/队伍/长期属性接口 =====================
@@ -22106,6 +23708,7 @@ _bindCameraControls() {
     }
     if (this.world) {
       try { this._syncAsakaParty(); } catch (_) {}
+      try { if (this.world._syncClockToSave) this.world._syncClockToSave(true); } catch (_) {}
       try { this.world.destroy(); } catch (_) {}
       this.world = null;
     }
@@ -22166,7 +23769,7 @@ _bindCameraControls() {
     el.innerHTML = '<div style="font-size:9px;letter-spacing:4px;color:#a78a56;margin-bottom:5px">新手引导 · 城北</div>'
       + '<b style="color:#ffe0a0">' + (mobile ? '左侧摇杆移动，右侧按钮互动。' : 'WASD 移动 · 鼠标看 · Tab 互动。') + '</b><br>'
       + '跟着画面中央的金色箭头走。走近门、箱子、终端或人时，底部会出现「互动」按钮。<br>'
-      + '找不到路就点右上角「地图 / 引路」（PC 按 F3 地图、F7 引路）：可以直接选目标，落到门外。';
+      + '找不到路就点右上角小地图展开大地图（PC 也可按 F3），再点地点引路：直接落到门口/目标附近。';
     document.body.appendChild(el);
     setTimeout(() => { el.style.opacity = '0'; }, 11000);
     setTimeout(() => { el.remove(); }, 12000);
@@ -22337,6 +23940,8 @@ _bindCameraControls() {
   //   进门只切 currentRoom，不再 startMatch 小地图。
   onFieldRoomEnter(roomId, prevRoom){
     if (!roomId || !this.asakaSave) return;
+    // 出战的城市视觉层只做空间，不触发剧情/据点恢复。
+    if (this.field && this.field._combat) return;
     // ★ 剧情回廊由预览器自己决定播哪一章，不让“进门自动触发”抢跑。
     if (this._storyPreview && this._storyPreview.active) return;
     // 已经在演别的章节时不叠触发；章节结束会由 onStoryEnd 再校正目标。
@@ -22386,6 +23991,19 @@ _bindCameraControls() {
         }, 500);
       }
     }
+  }
+
+  // 战区据点目标：只有主模式战斗态、且还有未占领控制点时显示。
+  _refreshOutpostObjective(preferredId = null) {
+    const f = this.field;
+    const w = this.world;
+    if (!f || !w || w.modeId !== 'asaka' || w.peaceful) return false;
+    const caps = (this.asakaSave && this.asakaSave.data && this.asakaSave.data.outposts) || {};
+    const list = (ASAKA_SITES.outposts || []).filter(o => caps[o.id] !== 'player');
+    if (!list.length) { f.setObjective(null); return false; }
+    const next = list.find(o => o.id === preferredId) || list[0];
+    f.setObjective(next, '争夺据点 · ' + next.label, '清空半径内守军，站在标记圈内 ' + next.hold + ' 秒');
+    return true;
   }
 
   // 当前任务目标 → 3D 光柱 + 小地图金点 + 顶部距离。目标由流程阶段决定，只有一个来源。
@@ -22562,7 +24180,7 @@ _bindCameraControls() {
     if (chapterId === 'asaka.purchase') {
       return { spawn: { x: ASAKA_SITES.officeDoor.x, z: ASAKA_SITES.officeDoor.z + 4.5, angle: 0 } };
     }
-    if (chapterId === 'asaka.bank' || chapterId === 'asaka.yukino_route') {
+    if (chapterId === 'asaka.bank' || chapterId === 'asaka.yukino_route' || chapterId === 'asaka.bank_ledger') {
       return { spawn: inside(R.asaka_bank, 2.6) };
     }
     if (chapterId === 'asaka.buwen') {
@@ -22637,6 +24255,11 @@ _bindCameraControls() {
       flags.bank_met = false;
       missions.active.bank_job = { stage: 0, startedAt: now };
       missions.current = 'bank_job';
+    } else if (chapterId === 'asaka.bank_ledger') {
+      // ★ 账本章节是金库可选线：预览时直接给 flag，不要求玩家先打银行。
+      flags.bank_ledger_taken = true;
+      flags.bank_met = true;
+      delete seen['asaka.bank_ledger'];
     } else if (chapterId === 'asaka.buwen') {
       delete seen['asaka.buwen'];
       flags.buwen_done = false;
@@ -22744,6 +24367,24 @@ _bindCameraControls() {
     }
   }
 
+  // 门禁卡只认“随身容器”里的；仓库/搜刮网格里的卡不能直接刷门。
+  _hasKeycardOnPerson(defId) {
+    const inv = this.inventory;
+    if (!inv || !inv.items) return false;
+    for (const it of inv.items.values()) {
+      if (!it || it.table !== 'keycards' || (defId && it.defId !== defId)) continue;
+      const parent = inv.parentOf && inv.parentOf.get ? inv.parentOf.get(it.uid) : null;
+      // ★ 与 RaidDirector.hasKeycard 同一规则：随身容器是 'c:pocket' / 'c:chest' / 'c:bag'。
+      //   旧版把所有 'c:' 开头都排除，等于“捡到卡也永远不算在身上”。
+      if (!parent) continue;
+      const p = String(parent);
+      if (p === 'stash' || p === 'c:stash') continue;
+      if (p === 'c:loot' || p.startsWith('c:loot')) continue;
+      return true;
+    }
+    return false;
+  }
+
   // 所有现场交互的唯一分发口（field.js 只回传 action 字符串）。
   fieldAction(action, st){
     if (!action) return;
@@ -22751,6 +24392,15 @@ _bindCameraControls() {
     const f = this.field;
     const gold = (t) => { if (this.world && this.world._hint) this.world._hint(t, 'y'); };
     switch (action) {
+      case action.startsWith('outpost.') ? action : '__never__': {
+        const oid = String(action).slice(8);
+        const o = (ASAKA_SITES.outposts || []).find(x => x.id === oid);
+        if (!o) return;
+        const caps = (this.asakaSave && this.asakaSave.data && this.asakaSave.data.outposts) || {};
+        if (caps[oid] === 'player') gold('已占领：' + o.label + '。这里现在归你们。');
+        else gold('争夺据点：' + o.label + '。清空半径内守军，站在标记圈内 ' + o.hold + ' 秒即可占领。');
+        return;
+      }
       case 'city.office': {
         const stage = this._fieldStage();
         const roster = (this.asakaSave && this.asakaSave.data.partyRoster) || [];
@@ -22761,28 +24411,23 @@ _bindCameraControls() {
         if (stage === 'intro' || stage === 'to_meet') this._setFieldStage('to_office', 'city');
         const bought = !!(this.asakaSave && this.asakaSave.data.home && this.asakaSave.data.home.purchased);
         const seen = this.asakaSave && this.asakaSave.hasSeenStory('asaka.purchase');
-        if (!bought && !seen) {
-          // ★ 门就是入口：不用玩家自己找门缝、也不用先撞进房间。
-          //   剧情摆位会把玩家放到登记大厅里，办事员放到镜头前。
-          if (this.playFieldStory('asaka.purchase')) return;
-          this.field?.placePlayerInRoom('asaka_office', 'inside');
-          gold('你推门走进登记大厅。办事窗口的灯还亮着。');
-          return;
-        }
-        this.field?.placePlayerInRoom('asaka_office', 'inside');
-        gold(bought ? '房契已经写好了。你是回来看看，还是来问别的事？' : '登记大厅里只剩下翻纸的声音。');
+        // ★ 互动只开门，不再把玩家传送进门内；剧情由 onFieldRoomEnter 在走进去后触发。
+        if (!this.field?.openRoomDoor('asaka_office')) return;
+        gold(!bought && !seen ? '门开了。登记大厅的灯还亮着。' : (bought ? '门开了。房契已经写好了。' : '门开了。登记大厅里只剩下翻纸的声音。'));
         return;
       }
       case 'city.temple':
-        this.field?.placePlayerInRoom('asaka_temple', 'inside');
-        gold('你推开庙门，香灰味和冷风一起涌出来。');
+        if (this.field?.openRoomDoor('asaka_temple')) gold('门开了。香灰味和冷风一起涌出来。');
         return;
       case 'city.home': {
         const bought = !!(this.asakaSave && this.asakaSave.data.home && this.asakaSave.data.home.purchased);
-        if (!bought) { gold('门是锁着的。先去土地管理部把房契办下来。'); return; }
+        if (!bought) {
+          this.field?.syncCityDoor('asaka_home');
+          gold('门上的身份识别亮了一下，红着。房子还不是你的。');
+          return;
+        }
         this.field?.syncCityDoor('asaka_home');
-        this.field?.placePlayerInRoom('asaka_home', 'inside');
-        gold('门开了。屋里有灯，有你们留下的味道。');
+        if (this.field?.openRoomDoor('asaka_home')) gold('身份识别通过。门开了。');
         return;
       }
       case 'city.meet': {
@@ -22797,14 +24442,8 @@ _bindCameraControls() {
           gold('银行的门开着。但你手上还没有什么值得存进去的东西。');
           return;
         }
-        const seenBank = this.asakaSave && this.asakaSave.hasSeenStory('asaka.bank');
-        if (!seenBank && !flags.bank_met) {
-          // ★ 银行剧情在门内：先进入大厅，再把镜头交给雪乃。
-          this.field?.placePlayerInRoom('asaka_bank', 'inside');
-          if (this.playFieldStory('asaka.bank')) return;
-        }
-        this.field?.placePlayerInRoom('asaka_bank', 'inside');
-        gold('银行门开着，直接走进去。');
+        // ★ 只开门；银行剧情由 onFieldRoomEnter 在走进去后触发。
+        if (this.field?.openRoomDoor('asaka_bank')) gold('门开了。银行大厅的灯还亮着。');
         return;
       }
       case 'city.buwen': {
@@ -22866,19 +24505,19 @@ _bindCameraControls() {
         return;
       }
       case 'office.exit':
-        this.field?.placePlayerOutside('asaka_office');
-        gold('你走出了登记大厅。');
+        if (this.field?.openRoomDoor('asaka_office')) gold('门开了。');
+        else this.field?.placePlayerOutside('asaka_office');
         return;
       case 'temple.exit':
-        this.field?.placePlayerOutside('asaka_temple');
-        gold('你走出了神庙。');
+        if (this.field?.openRoomDoor('asaka_temple')) gold('门开了。');
+        else this.field?.placePlayerOutside('asaka_temple');
         return;
       case 'temple.altar':
         this.openHomePanel('shrine');
         return;
       case 'bank.exit':
-        this.field?.placePlayerOutside('asaka_bank');
-        gold('你走出了银行。');
+        if (this.field?.openRoomDoor('asaka_bank')) gold('门开了。');
+        else this.field?.placePlayerOutside('asaka_bank');
         return;
       case 'bank.teller': {
         if (!f) return;
@@ -22903,6 +24542,71 @@ _bindCameraControls() {
           options: [],
           closeLabel: '离开',
         });
+        return;
+      }
+      case 'bank.records': {
+        if (!f || !this.asakaSave) return;
+        this.asakaSave.data.flags = this.asakaSave.data.flags || {};
+        const flags = this.asakaSave.data.flags;
+        if (flags.bank_vault_card_taken) {
+          gold('档案桌的抽屉已经空了。');
+          return;
+        }
+        const inv = this.inventory;
+        if (!inv) return;
+        const uid = this._giveToCarry(inv, 'keycards', 'bank_vault');
+        if (!uid) { gold('抽屉里有一张卡，但你腾不出手。'); return; }
+        flags.bank_vault_card_taken = true;
+        try { this.asakaSave.save({ force: true }); } catch (_) {}
+        try {
+          const scene = this.world && this.world.engine.renderer.scene;
+          if (f.bankRecordCard) scene.remove(f.bankRecordCard);
+          if (f.bankRecordGlow) scene.remove(f.bankRecordGlow);
+          f.bankRecordCard = null; f.bankRecordGlow = null;
+        } catch (_) {}
+        gold('你从档案桌抽屉里摸到一张金库卡。卡背面写着：金库内门。');
+        if (!this._hasKeycardOnPerson('bank_vault')) {
+          gold('卡进了仓库，不在身上。回仓库拿上再来。');
+        }
+        return;
+      }
+      case 'bank.vault': {
+        if (!f || !this.asakaSave) return;
+        this.asakaSave.data.flags = this.asakaSave.data.flags || {};
+        const flags = this.asakaSave.data.flags;
+        if (flags.bank_vault_open) { gold('金库门已经开了。'); return; }
+        if (!this._hasKeycardOnPerson('bank_vault')) {
+          gold('金库门需要金库卡。二楼档案桌可能有。');
+          return;
+        }
+        const door = f.bankVaultDoor;
+        try {
+          if (door) {
+            if (door.mesh) this.world.engine.renderer.scene.remove(door.mesh);
+            if (door.obs && door.obs.body) {
+              this.world.physics.remove(door.obs.body);
+              this.world.obstacles = this.world.obstacles.filter(o => o !== door.obs);
+            }
+            f.bankVaultDoor = null;
+          }
+        } catch (e) { console.warn('[Bank] 金库门移除失败', e); }
+        try { this.world._spawnSpark(door ? door.x : 0, 1.2, door ? door.z : 0); } catch (_) {}
+        flags.bank_vault_open = true;
+        flags.bank_ledger_taken = true;
+        try { this.asakaSave.save({ force: true }); } catch (_) {}
+        const ledger = this._giveToCarry(this.inventory, 'valuables', 'bank_ledger');
+        gold('金库门开了。桌上只有一本黑皮账本——编号和谢廖沙顿画册里的那页对得上。');
+        if (ledger) gold('第七区结算账本已放进背包。');
+        // ★ Phase 2：账本不是“又一个贵重品”。拿到后接一段短剧情，
+        //   把“银行 → 第七区 → 沙城”的线索真正接上主线。
+        if (ledger) {
+          setTimeout(() => {
+            try {
+              if (!this.world || this.world._storyPlaying) return;
+              this.playFieldStory('asaka.bank_ledger');
+            } catch (e) { console.warn('[Bank] 账本剧情启动失败', e); }
+          }, 700);
+        }
         return;
       }
       case 'home.door': {
@@ -22936,7 +24640,7 @@ _bindCameraControls() {
           {
             label: '出门 · 去街区走走',
             hint: '街上只有平民。不会有人先开枪。',
-            run: () => { this.field?.placePlayerOutside('asaka_home'); },
+            run: () => { if (!this.field?.openRoomDoor('asaka_home')) this.field?.placePlayerOutside('asaka_home'); },
           },
           {
             label: '出战准备',
@@ -23048,7 +24752,8 @@ _bindCameraControls() {
     this._setActiveInventory('asaka');
     this._syncAsakaInventory();
     try {
-      if (this.bagUI) this.bagUI.toggle();
+      if (this.bagUI && this.bagUI.openStash) this.bagUI.openStash();
+      else if (this.bagUI) this.bagUI.toggle();
     } catch (e) {
       console.error('[Asaka] 打开仓库失败', e);
       if (this.world && this.world._hint) this.world._hint('仓库打开失败，请查看控制台。', 'r');
@@ -23056,6 +24761,25 @@ _bindCameraControls() {
   }
 
   // 出战准备：大地图规划板。模块按需加载，缺少时给出可读提示而不是白屏。
+  _outpostBoardData(){
+    const caps = (this.asakaSave && this.asakaSave.data && this.asakaSave.data.outposts) || {};
+    const regions = (ASAKA_SITES.deployRegions || []).map(r => {
+      const out = Object.assign({}, r);
+      const captured = (ASAKA_SITES.outposts || []).some(o => o.region === r.id && caps[o.id] === 'player');
+      if (captured) {
+        out.owner = 'player';
+        out.safe = true;
+        out.hostile = false;
+        out.label = String(out.label || '').replace('Nipsel 控制', '已占领');
+      }
+      return out;
+    });
+    const objectives = (ASAKA_SITES.deployObjectives || []).map(o => Object.assign({}, o, {
+      captured: caps[o.id] === 'player',
+    }));
+    return { regions, objectives };
+  }
+
   async openDeployBoard(){
     if (!this.asakaSave || !this.asakaSave.data.home || !this.asakaSave.data.home.purchased) {
       if (this.world && this.world._hint) this.world._hint('还没有据点。先完成序章买房。', 'y');
@@ -23089,12 +24813,13 @@ _bindCameraControls() {
     });
     if (!this._deployBoard) this._deployBoard = new mod.DeploymentBoard(this);
     const intel = (layout.enemySpawns || []).map(e => ({ x: e.x, z: e.z, label: e.spec || '敌情', strength: 1 }));
+    const boardData = this._outpostBoardData();
     this._deployBoard.open({
-      layout: Object.assign({}, layout, { regions: ASAKA_SITES.deployRegions }),
+      layout: Object.assign({}, layout, { regions: boardData.regions }),
       roster,
       zones: ASAKA_SITES.deployZones,
-      regions: ASAKA_SITES.deployRegions,
-      objectives: ASAKA_SITES.deployObjectives,
+      regions: boardData.regions,
+      objectives: boardData.objectives,
       enemyIntel: intel,
       plan: this._deploymentPlanDraft || null,
       onConfirm: (plan) => { this._deploymentPlanDraft = plan; this.startAsakaDeployment(plan); },
@@ -23209,25 +24934,32 @@ _bindCameraControls() {
     if (!this.asakaSave || !mapId) return false;
     const RAID = {
       factory: {
+        mapId: 'factory_slice',
         label: 'NF-17C 工厂',
         mission: 'factory_job',
         flag: 'factory_done',
         story: 'asaka.factory_after',
-        enemyCount: 10,
-        raidLimit: 10,
+        enemyCount: 7,
+        raidLimit: 7,
       },
     };
     const raid = RAID[mapId];
     if (!raid) return false;
+    const actualMapId = raid.mapId || mapId;
+    // ★ 重复出击保护：连点按钮/重复执行 dev `raid` 时，只允许最后一个请求落地。
+    //   旧版多个 async 启动会在同一世界上叠出多套目标 HUD 和多扇门（“三个破门行动”）。
+    const token = (this._raidStartToken || 0) + 1;
+    this._raidStartToken = token;
     if (this.world) {
       try { this._syncAsakaParty(); } catch (_) {}
+      try { if (this.world._syncClockToSave) this.world._syncClockToSave(true); } catch (_) {}
       try { this.world.destroy(); } catch (_) {}
       this.world = null;
     }
-    this._asakaRaid = Object.assign({ mapId }, raid);
+    this._asakaRaid = Object.assign({}, raid, { mapId: actualMapId });
     this._asakaRaidSpec = { enemyCount: raid.enemyCount, raidLimit: raid.raidLimit };
     this.menuState.mode = 'asaka';
-    this.menuState.map = mapId;
+    this.menuState.map = actualMapId;
     this.menuState.char = 'captain';
     this.menuState.peaceful = false;
     const roster = this.asakaSave.data.partyRoster || [];
@@ -23238,18 +24970,191 @@ _bindCameraControls() {
     this._fieldSpawnOverride = null;
     this._setActiveInventory('asaka');
     try { this._autoEquipAlliesFromStash(); } catch (e) { console.warn('[Raid] 自动配装失败', e); }
+    // ★ 出击前存档点：先同步当前随身库存/队伍状态，再写快照。
+    try { this._syncAsakaInventory(); this._syncAsakaParty(); } catch (_) {}
+    try { this.asakaSave.saveCheckpoint('出击前 · ' + raid.label); } catch (e) { console.warn('[Raid] 存档点写入失败', e); }
     this._setFieldStage('free', 'home');
     this._applyModeSettings('asaka');
     this._persistActiveSettings();
     this._showScreen('game');
     await this.startMatch('normal');
-    if (this.world && this.world._log) {
-      this.world._log('出击：' + raid.label + '。这不是巡逻线。', 'r');
+    // ★ 这次启动已经被更新的一次出击（或退出）取代：不要往旧世界上挂导演。
+    if (token !== this._raidStartToken) return false;
+    const world = this.world;
+    if (!world || !world.player) return false;
+    // ★ 单个世界只允许一个 RaidDirector；重复挂载会叠 HUD/门/过场。
+    if (world.raidDirector) {
+      try { world.raidDirector.destroy(); } catch (_) {}
+      world.raidDirector = null;
+    }
+    {
+      // ★ 主线剧情 raid：队友致命伤先转重伤，避免剧情条件被永久死亡卡死。
+      world._storyCritical = true;
+      const raidCfg = world.layout && world.layout.raid;
+      if (raidCfg) {
+        try {
+          world.raidDirector = new RaidDirector(this, world, raidCfg);
+          world.raidDirector.start();
+        } catch (e) {
+          console.error('[Raid] 切片目标初始化失败', e);
+          try { if (world.raidDirector) world.raidDirector.destroy(); } catch (_) {}
+          world.raidDirector = null;
+          // 兜底：别让撤离点停在 locked，否则普通战斗也撤不出去。
+          try { for (const ex of (world.extracts || [])) ex.locked = false; } catch (_) {}
+          world._hint('行动目标初始化失败，按普通战斗处理。', 'r');
+        }
+      } else {
+        console.warn('[Raid] 地图缺少 raid 配置段：' + actualMapId);
+        try { for (const ex of (world.extracts || [])) ex.locked = false; } catch (_) {}
+        world._hint('这张图没有切片目标配置，按普通战斗处理。', 'y');
+      }
+    }
+    if (world._log) {
+      world._log('出击：' + raid.label + '。这不是巡逻线。', 'r');
     }
     return true;
   }
 
   // 出门 → 有敌人的城北战区。plan 来自出战规划板（含插入点与队友绝对站位）。
+  // 出战转场：就地切战斗虽然很快，但玩家需要知道“正在进入战区”。
+  // 没有这层，按钮点下去世界已经切了，画面却像卡住——用户会以为死机。
+  _showDeployTransition(label) {
+    if (typeof document === 'undefined') return;
+    document.getElementById('deploy-transition')?.remove();
+    const el = document.createElement('div');
+    el.id = 'deploy-transition';
+    el.style.cssText = 'position:fixed;inset:0;z-index:9500;display:flex;flex-direction:column;'
+      + 'align-items:center;justify-content:center;gap:10px;background:rgba(3,5,8,.94);'
+      + 'opacity:0;transition:opacity .22s;pointer-events:none;color:#cfe4f5;'
+      + 'font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif';
+    const t1 = document.createElement('div');
+    t1.textContent = '进入城北战区';
+    t1.style.cssText = 'font-size:17px;letter-spacing:6px;color:#ffe0a0;text-shadow:0 2px 12px #000';
+    const t2 = document.createElement('div');
+    t2.textContent = label || '按战术板插入';
+    t2.style.cssText = 'font-size:10px;letter-spacing:2px;color:#8fa8bc';
+    const bar = document.createElement('div');
+    bar.style.cssText = 'width:180px;height:3px;background:rgba(90,140,180,.18);border-radius:2px;overflow:hidden;margin-top:4px';
+    const fill = document.createElement('i');
+    fill.style.cssText = 'display:block;height:100%;width:0%;background:linear-gradient(90deg,#3fa8ff,#8ee7ff);transition:width .55s ease';
+    bar.appendChild(fill);
+    el.appendChild(t1); el.appendChild(t2); el.appendChild(bar);
+    document.body.appendChild(el);
+    requestAnimationFrame(() => { el.style.opacity = '1'; fill.style.width = '100%'; });
+    setTimeout(() => {
+      el.style.opacity = '0';
+      setTimeout(() => { try { el.remove(); } catch (_) {} }, 300);
+    }, 620);
+  }
+
+  // 把当前和平城北就地切成战斗态：同一个世界、同一张地图、同一批队友。
+  // 只做四件事：换 flag、挪插入点、刷敌人/撤离点、切 field 战斗 HUD。
+  _beginFieldCombat(plan) {
+    const w = this.world;
+    const p = w && w.player;
+    if (!w || !p || !p.body || !w.running) return false;
+    const zoneLabel = (ASAKA_SITES.deployZones.find(z => z.id === (plan.spawn || {}).zoneId) || {}).label
+      || '按战术板插入';
+    this._showDeployTransition(zoneLabel);
+    // ★ 关键：打开出战规划板时世界被 pause()，确认后必须 resume()。
+    //   旧版就地切战斗没恢复暂停，玩家会卡在插入点，不能动也不能开枪。
+    try { if (w.paused) w.resume(); } catch (e) { console.warn('[Deploy] 恢复世界失败', e); }
+    this._settingsPausedWorld = false;
+    // 存档点必须在切战斗前写：死亡后才能回到“出击前”。
+    try { this._syncAsakaInventory(); this._syncAsakaParty(); } catch (_) {}
+    try { if (w._syncClockToSave) w._syncClockToSave(true); } catch (_) {}
+    try { this.asakaSave.saveCheckpoint('出击前 · 城北战区'); } catch (e) { console.warn('[Deploy] 存档点写入失败', e); }
+    this._autoEquipAlliesFromStash();
+    this._deploymentRoles = {};
+    for (const a of (plan.allies || [])) {
+      if (a && a.id) this._deploymentRoles[a.id] = { role: a.role || 'assault', tactic: a.tactic || 'follow' };
+    }
+    this.menuState.mode = 'asaka';
+    this.menuState.map = 'asaka_city';
+    this.menuState.char = 'captain';
+    this.menuState.peaceful = false;
+    this.menuState.matchAllies = ((this.asakaSave && this.asakaSave.data.partyRoster) || []).length > 0;
+    // 世界状态翻转：从“生活”到“战区”，不销毁任何既有网格。
+    w.peaceful = false;
+    w.matchAllies = this.menuState.matchAllies;
+    w._fieldCombatStarted = true;
+    // 与旧 startMatch 路径一致：出战前把倒地/濒死的队友拉回可行动状态。
+    try { this._stabilizeDeploymentParty(); } catch (e) { console.warn('[Deploy] 队友状态稳定失败', e); }
+    // 插入点：把玩家挪到战术板选的位置，而不是从据点门口凭空开战。
+    const sp = plan.spawn || {};
+    const sx = Number.isFinite(Number(sp.x)) ? Number(sp.x) : p.body.position.x;
+    const sz = Number.isFinite(Number(sp.z)) ? Number(sp.z) : p.body.position.z;
+    const sa = Number.isFinite(Number(sp.angle)) ? Number(sp.angle) : 0;
+    try {
+      p.body.position.x = sx; p.body.position.z = sz;
+      p.body.velocity.x = 0; p.body.velocity.z = 0; p.body.wake();
+      p.angle = sa;
+      if (w.engine && w.engine.cameraCtl) {
+        const ctl = w.engine.cameraCtl;
+        ctl.yaw = sa;
+        const footY = p.body.position.y - (p.body.halfH || 0.9);
+        ctl.follow(sx, footY + (p.camHeight || 1.55), sz);
+      }
+    } catch (e) { console.warn('[Deploy] 插入点移动失败', e); }
+    // 队友：战术板给了绝对站位就用绝对站位；否则落在玩家两侧，避免还站在据点门口。
+    let idx = 0;
+    for (const a of (w.allies || [])) {
+      if (!a || !a.body) continue;
+      const off = this._deploymentOffsets[a.charId || a.allyName];
+      const ax = off && off.abs ? off.abs.x : sx + ((idx % 2 ? 1 : -1) * (2.2 + Math.floor(idx / 2) * 1.6));
+      const az = off && off.abs ? off.abs.z : sz + 2.0 + Math.floor(idx / 2) * 1.2;
+      a.body.position.x = ax; a.body.position.z = az;
+      a.body.velocity.x = 0; a.body.velocity.z = 0; a.body.wake();
+      a.home = { x: ax, z: az };
+      a.state = 'follow';
+      a._prepUntil = 0;
+      idx++;
+    }
+    // 敌人/撤离点/容器：只刷一次；之后死亡重开走旧路径，不会在同一世界叠加。
+    // ★ 和平现场里 world.enemies 还包含柜员/雪乃等平民（room NPC 也走 _spawnEnemy），
+    //   所以不能用 enemies.length 判断“已经刷过敌人”。
+    try {
+      w._playerSpawnPos = { x: sx, z: sz, angle: sa };
+      const hasHostile = (w.enemies || []).some(e => e && e.alive && e.faction !== 'civilian');
+      if (!hasHostile) w._spawnEnemies();
+      if (!w.extracts || !w.extracts.length) { w._spawnExtracts(); w._spawnContainers(); }
+    } catch (e) { console.warn('[Deploy] 战区生成失败', e); }
+    // field 层保持挂载，但切到战斗态：城市视觉/房间/平民都还在。
+    try {
+      if (w.field) {
+        w.field._combat = true;
+        document.body.classList.add('field-combat');
+        if (w.field.elObjective) w.field.elObjective.classList.remove('on');
+        if (w.field.closeChoice) w.field.closeChoice();
+      }
+    } catch (_) {}
+    this._setFieldStage('deploy', 'city');
+    try {
+      const missions = this.asakaSave && this.asakaSave.data.missions;
+      const fd = missions && missions.active && missions.active.first_deployment;
+      if (fd && (fd.stage || 0) < 1) this.advanceMission('first_deployment', 1);
+    } catch (_) {}
+    if (plan.objectiveId) {
+      try {
+        const obj = (ASAKA_SITES.deployObjectives || []).find(o => o.id === plan.objectiveId);
+        if (obj && w.missions) {
+          if (w.missions._waypointPoi) {
+            const i = w.pois.indexOf(w.missions._waypointPoi);
+            if (i >= 0) w.pois.splice(i, 1);
+          }
+          w.missions._waypointPoi = { x: obj.x, z: obj.z, type: 'mission', color: '#ffd36b' };
+          w.pois.push(w.missions._waypointPoi);
+        }
+      } catch (_) {}
+    }
+    if (w._log) w._log('按出战计划进入城北战区。街还是那条街，只是现在有人要杀你。', 'p');
+    // 战术板目标如果是未占领据点，直接把它设成光柱目标；否则给最近一个未占领点。
+    try { this._refreshOutpostObjective(plan.objectiveId || null); } catch (_) {}
+    if (w._hint) w._hint('战区已就位：目标标记在小地图上。', 'y');
+    this._showScreen('game');
+    return true;
+  }
+
   async startAsakaDeployment(plan){
     if (!plan || !plan.spawn) plan = { spawn: { x: ASAKA_SITES.deployZones[0].x, z: ASAKA_SITES.deployZones[0].z, angle: 0 }, allies: [] };
     this._deploymentPlan = plan;
@@ -23260,6 +25165,19 @@ _bindCameraControls() {
       if (Number.isFinite(abs.x) && Number.isFinite(abs.z)) this._deploymentOffsets[a.id] = { abs, x: 0, z: 0 };
     }
     if (this._deployBoard && this._deployBoard.close) { try { this._deployBoard.close(); } catch (_) {} }
+    // ★ Phase 2：出战不再“切一场战斗”重建世界。
+    //   如果玩家正站在据点门口的和平城北，直接把同一张城市图切成战斗态：
+    //   保留街道/房间/平民/队友实体，只刷敌人、撤离点与战区目标。
+    try {
+      if (this.world && this.world.modeId === 'asaka' && this.world.mapId === 'asaka_city'
+          && this.world.peaceful && this.world.player && this.world.running) {
+        const merged = this._beginFieldCombat(plan);
+        if (merged) return;
+      }
+    } catch (e) {
+      console.warn('[Deploy] 就地切战斗失败，回退到重开战区', e);
+      try { if (this.world && this.world._hint) this.world._hint('就地切换失败，正在重新加载战区…', 'y'); } catch (_) {}
+    }
     this.menuState.mode = 'asaka';
     this.menuState.map = 'asaka_city';
     this.menuState.char = 'captain';
@@ -23273,6 +25191,10 @@ _bindCameraControls() {
     for (const a of (plan.allies || [])) {
       if (a && a.id) this._deploymentRoles[a.id] = { role: a.role || 'assault', tactic: a.tactic || 'follow' };
     }
+    // ★ 出战前存档点：先写，再推进任务阶段；死亡后读档回到这里重来。
+    try { this._syncAsakaInventory(); this._syncAsakaParty(); } catch (_) {}
+    try { if (this.world && this.world._syncClockToSave) this.world._syncClockToSave(true); } catch (_) {}
+    try { this.asakaSave.saveCheckpoint('出击前 · 城北战区'); } catch (e) { console.warn('[Deploy] 存档点写入失败', e); }
     this._setFieldStage('deploy', 'city');
     if (this.asakaSave && this.asakaSave.data.missions && this.asakaSave.data.missions.active
         && this.asakaSave.data.missions.active.first_deployment) {
@@ -23454,16 +25376,18 @@ _bindCameraControls() {
 
   _postBattleDebrief(success, stats){
     const name = (this.asakaSave && this.asakaSave.data.partyRoster && this.asakaSave.data.partyRoster[0]) || null;
+    if (!success) {
+      // 战死不回据点：存档点醒来；装备留在战场。
+      const who = name ? this._charDisplayName(name) : null;
+      return who
+        ? who + '把你从地上拖回存档点。\n“装备没了就没了。人还在，就还有下一次。”'
+        : '你在存档点醒来。装备留在了战场，伤还在。下一次别走同一条门。';
+    }
     const _dead = (this._lastDeadAllies || []).map(id => this._charDisplayName(id)).join('、');
     const _deadText = _dead ? '\n\n阵亡：' + _dead + '。名字已经从队伍名册上划掉，不会再回来。' : '';
-    if (!name) return (success ? '你回到了据点。大厅里只有你自己的脚步声。' : '你回到了据点。没有人说话。') + _deadText;
+    if (!name) return '你回到了据点。大厅里只有你自己的脚步声。' + _deadText;
     const who = this._charDisplayName(name);
-    let base;
-    if (success) {
-      base = who + '把装备放下，先检查了你的伤。\n“回来了就好。下一次别把后背交给无人机。”';
-    } else {
-      base = who + '在门口等你。看到你活着回来，她没有先问战利品。\n“先坐下。剩下的待会儿再说。”';
-    }
+    let base = who + '把装备放下，先检查了你的伤。\n“回来了就好。下一次别把后背交给无人机。”';
     const dead = this._lastDeadAllies || [];
     if (dead.length) {
       base += '\n\n阵亡：' + dead.map(id => this._charDisplayName(id)).join('、') + '。名字已经从队伍名册上划掉，不会再回来。';
@@ -23879,27 +25803,89 @@ _bindCameraControls() {
     const id = chapter && chapter.id;
     const field = w.field;
     const roomId = id === 'asaka.purchase' ? 'asaka_office'
-      : (id === 'asaka.firstnight' ? 'asaka_home'
-        : (id === 'asaka.yukino_route' ? 'asaka_bank' : null));
+      : (id === 'asaka.firstnight' ? 'asaka_home' : null);
     const room = roomId && field && field.getRoom ? field.getRoom(roomId) : null;
+    // ★ 数据驱动摆位：银行两章已经迁到 src/story/staging.js。
+    //   没有 staging 的章节仍走下面的兼容分支；下一轮再迁 factory_brief / firstnight。
+    const staging = getStaging(id);
+    const stageRoom = staging && field && field.getRoom ? field.getRoom(staging.location) : null;
+    const cityStage = !!(staging && staging.space === 'city' && field && field.mapId === 'asaka_city');
+    const inStageRoom = !!(stageRoom && p.body
+      && Math.abs(p.body.position.x - stageRoom.x) <= stageRoom.w / 2 + 2
+      && Math.abs(p.body.position.z - stageRoom.z) <= stageRoom.d / 2 + 2);
+    const roomStage = !!(staging && stageRoom && field && field.mapId === 'asaka_city'
+      && (field.currentRoom === staging.location || inStageRoom));
+    const canStage = cityStage || roomStage;
     let yaw = Number.isFinite(p.angle) ? p.angle : 0;
-    if (room) {
+    // 银行二楼剧情的地板高度（y=3.24）；为 null 表示不在二楼。
+    let bankFloorY = null;
+    let stagedActorPlaced = false;
+    if (!canStage) { w._stagedActorIds = null; w._stagingActorMap = null; }
+    w._storyShots = staging && Array.isArray(staging.shots) ? staging.shots : null;
+    if (canStage) {
+      const up = stageRoom && stageRoom.upper;
+      const sp = staging.player || {};
+      if (staging.space === 'city') {
+        // 街区地点（接头/废车场）用绝对坐标；不依赖 room。
+        p.body.position.x = Number.isFinite(sp.x) ? sp.x : p.body.position.x;
+        p.body.position.z = Number.isFinite(sp.z) ? sp.z : p.body.position.z;
+        p.body.position.y = (p.body.halfH || 0.9);
+      } else if (staging.floor === 'upper' && up) {
+        bankFloorY = up.y + (up.thickness || 0.24);
+        p.body.position.x = stageRoom.x + (sp.x || 0);
+        p.body.position.z = stageRoom.z + (sp.z || 0);
+        p.body.position.y = bankFloorY + (p.body.halfH || 0.9);
+      } else {
+        p.body.position.x = stageRoom.x + (sp.x || 0);
+        p.body.position.z = stageRoom.z + (sp.z || 0);
+      }
+      yaw = Number.isFinite(sp.yaw) ? sp.yaw : 0;
+    } else if (room) {
       // 关键章节固定在房间南侧、面朝屋内；不再用旧室内小地图的 0,7.0 坐标。
       p.body.position.x = room.x;
       p.body.position.z = room.z + room.d / 2 - 3.2;
       yaw = 0;
-    } else if (id === 'asaka.bank' && field && field.currentRoom === 'asaka_bank') {
+    } else if ((id === 'asaka.bank' || id === 'asaka.yukino_route') && field && field.currentRoom === 'asaka_bank') {
       const br = field.getRoom('asaka_bank');
-      p.body.position.x = br.x; p.body.position.z = br.z + 2.5; yaw = 0;
+      const up = br && br.upper;
+      if (up) {
+        // ★ Phase 2：雪乃在二楼总经理室。玩家也真的站在二楼，而不是在一楼
+        //   隔空和二楼的人说话。楼板/楼梯/金库都是同一套实体碰撞。
+        bankFloorY = up.y + (up.thickness || 0.24);
+        p.body.position.x = br.x + up.x - 2.4;
+        p.body.position.z = br.z + up.z + up.d / 2 - 1.3;
+        p.body.position.y = bankFloorY + (p.body.halfH || 0.9);
+      } else {
+        p.body.position.x = br.x; p.body.position.z = br.z + 2.5;
+      }
+      yaw = 0;
+    } else if ((id === 'asaka.bank' || id === 'asaka.yukino_route') && field && field.mapId === 'asaka_bank') {
+      // 剧情预览走的是室内单间图（没有二楼），退回柜台前，避免站到虚空。
+      p.body.position.x = 0; p.body.position.z = 4.5; yaw = 0;
     }
     p.body.velocity.x = 0; p.body.velocity.z = 0; p.body.wake();
     p.angle = yaw;
     const ctl = w.engine && w.engine.cameraCtl;
     if (ctl) {
       ctl.yaw = yaw;
-      ctl.pitch = -0.03;
+      ctl.pitch = staging && staging.camera && Number.isFinite(staging.camera.pitch) ? staging.camera.pitch : -0.03;
       const footY = p.body.position.y - (p.body.halfH || 0.9);
-      ctl.follow(p.body.position.x, footY + (p.camHeight || 1.55), p.body.position.z);
+      const camY = footY + (p.camHeight || 1.55);
+      ctl.follow(p.body.position.x, camY, p.body.position.z);
+      // 给 _animateStoryCast 一个基准位姿；剧情期间只做呼吸/推近，不改变构图意图。
+      // ★ 注意：_stageStoryCast 在 GameApp 上，_animateStoryCast 在 GameWorld 上。
+      //   基准位姿必须写到 w 上，否则相机永远读不到（旧版就是写在 App 上）。
+      w._storyCameraBase = {
+        x: p.body.position.x, y: camY, z: p.body.position.z,
+        yaw, pitch: ctl.pitch,
+        push: staging && staging.camera && Number.isFinite(staging.camera.push) ? staging.camera.push : 0.32,
+        breathe: !staging || !staging.camera || staging.camera.breathe !== false,
+      };
+      w._storyShots = staging && Array.isArray(staging.shots) ? staging.shots : null;
+      w._storyLookYaw = 0;
+      w._storyLookPitch = 0;
+      w._storyAppliedYaw = undefined;
+      w._storyAppliedPitch = undefined;
     }
     const fx = Math.sin(yaw), fz = -Math.cos(yaw);
     const rx = Math.cos(yaw), rz = Math.sin(yaw);
@@ -23909,44 +25895,71 @@ _bindCameraControls() {
       n.group.position.set(x, 0, z);
       n.group.rotation.y = Math.atan2(p.body.position.z - z, p.body.position.x - x);
     };
-    const placeEntity = (e, x, z) => {
+    const placeEntity = (e, x, z, y) => {
       if (!e || !e.body) return;
       e.body.position.x = x; e.body.position.z = z;
+      if (Number.isFinite(y)) e.body.position.y = y;
       e.body.velocity.x = 0; e.body.velocity.z = 0;
       e.body.wake();
       e.home = { x, z };
       e.angle = Math.atan2(p.body.position.z - z, p.body.position.x - x);
       e.state = 'idle';
     };
-    const placeActor = (n, x, z) => {
+    const placeActor = (n, x, z, y) => {
       if (!n) return;
-      if (n.body) placeEntity(n, x, z);
+      if (n.body) placeEntity(n, x, z, y);
       else placeStatic(n, x, z);
     };
     // 指定 NPC：买房=办事员，雪乃线=雪乃；它们是可被杀死/可站位的真实实体。
     let ent = null;
-    if (field && id === 'asaka.purchase') {
+    const stagedActors = staging ? (Array.isArray(staging.actors) ? staging.actors : (staging.actor ? [staging.actor] : [])) : [];
+    if (canStage && stagedActors.length) {
+      w._stagedActorIds = stagedActors.map(a => a.id);
+      w._stagingActorMap = {};
+      for (const a of stagedActors) if (a && a.id) w._stagingActorMap[a.id] = a.name;
+      for (const a of stagedActors) {
+        const baseX = stageRoom ? stageRoom.x : 0;
+        const baseZ = stageRoom ? stageRoom.z : 0;
+        const ax = baseX + (a.x || 0);
+        const az = baseZ + (a.z || 0);
+        const ay = bankFloorY !== null ? bankFloorY : 0;
+        const isPartyActor = ['kate', 'lingna', 'buwen', 'krona'].includes(a.id);
+        const makeNpc = () => (stageRoom && field.ensureRoomNpc) ? field.ensureRoomNpc(staging.location, a.name, {
+          pos: { x: ax, z: az, y: ay }, color: a.color, angle: a.angle !== undefined ? a.angle : Math.PI,
+        }) : null;
+        const makeActor = () => field.ensureStoryActor && field.ensureStoryActor(a.id, a.name, ax, az, { color: a.color, prazer: !!a.prazer });
+        // 队友优先复用真实队友实体；雪乃这类房间 NPC 优先复用 roomNpc（有身体/能被打）。
+        const npc = isPartyActor ? (makeActor() || makeNpc()) : (makeNpc() || makeActor());
+        if (npc) {
+          placeEntity(npc, ax, az, npc.body ? ay + (npc.body.halfH || 0.9) : undefined);
+          if (!ent) ent = npc;
+        }
+      }
+      stagedActorPlaced = true;
+    }
+    if (!canStage && field && id === 'asaka.purchase') {
       ent = field.ensureRoomNpc && field.ensureRoomNpc('asaka_office', '办事员', { pos: { x: p.body.position.x, z: p.body.position.z - 2.4 }, color: 0x55514a, angle: Math.PI / 2 });
       if (!ent) ent = field.ensureStoryActor && field.ensureStoryActor('clerk', '办事员', p.body.position.x, p.body.position.z - 2.4, { color: 0x55514a });
-    } else if (field && (id === 'asaka.yukino_route' || id === 'asaka.bank')) {
+    } else if (!canStage && field && (id === 'asaka.yukino_route' || id === 'asaka.bank')) {
       ent = field.ensureRoomNpc && field.ensureRoomNpc('asaka_bank', '二里缘雪乃', { pos: { x: p.body.position.x, z: p.body.position.z - 2.4 }, color: 0x4a5a6a, angle: Math.PI / 2 });
       if (!ent) ent = field.ensureStoryActor && field.ensureStoryActor('yukino', '二里缘雪乃', p.body.position.x, p.body.position.z - 2.4, { color: 0x4a5a6a, prazer: true });
     }
-    if (ent) {
+    if (ent && !stagedActorPlaced) {
       let nx = p.body.position.x + fx * 2.4;
       let nz = p.body.position.z + fz * 2.4;
-      if (w._pointBlocked(nx, 1.2, nz, 0.35)) { nx = p.body.position.x + fx * 1.8; nz = p.body.position.z + fz * 1.8; }
-      placeEntity(ent, nx, nz);
+      if (bankFloorY === null && w._pointBlocked(nx, 1.2, nz, 0.35)) { nx = p.body.position.x + fx * 1.8; nz = p.body.position.z + fz * 1.8; }
+      const ny = bankFloorY !== null && ent.body ? bankFloorY + (ent.body.halfH || 0.9) : undefined;
+      placeEntity(ent, nx, nz, ny);
     }
     // ★ 即便 field.npcs 为空、或旧档把队伍提前入队，也必须把本章演员摆到镜头前。
-    if (field && id === 'asaka.meet') {
+    if (!stagedActorPlaced && field && id === 'asaka.meet') {
       const base = p.body.position;
       const kate = field.ensureStoryActor && field.ensureStoryActor('kate', '凯特', base.x, base.z, { color: 0x8a3f38, prazer: true, tall: true });
       const lingna = field.ensureStoryActor && field.ensureStoryActor('lingna', '玲娜', base.x, base.z, { color: 0x3d6a6a, prazer: true, small: true });
       placeActor(kate, base.x + fx * 2.1 - rx * 1.35, base.z + fz * 2.1 - rz * 1.35);
       placeActor(lingna, base.x + fx * 2.1 + rx * 1.35, base.z + fz * 2.1 + rz * 1.35);
     }
-    if (field && (id === 'asaka.buwen' || id === 'asaka.krona')) {
+    if (!stagedActorPlaced && field && (id === 'asaka.buwen' || id === 'asaka.krona')) {
       const who = id === 'asaka.buwen' ? 'buwen' : 'krona';
       const nm = id === 'asaka.buwen' ? '布雯' : '黑奈契';
       const npc = field.ensureStoryActor && field.ensureStoryActor(who, nm, p.body.position.x, p.body.position.z, {
@@ -23956,7 +25969,7 @@ _bindCameraControls() {
       placeActor(npc, p.body.position.x + fx * 2.3, p.body.position.z + fz * 2.3);
     }
     // 据点章节：队友是真实实体；若因为旧档/生成失败没有实体，用静态演员补位。
-    if (field && (id === 'asaka.firstnight' || id === 'asaka.kate_route' || id === 'asaka.lingna_route' || id === 'asaka.buwen_route')) {
+    if (!stagedActorPlaced && field && (id === 'asaka.firstnight' || id === 'asaka.kate_route' || id === 'asaka.lingna_route' || id === 'asaka.buwen_route')) {
       const who = id === 'asaka.kate_route' ? ['kate', '凯特']
         : id === 'asaka.lingna_route' ? ['lingna', '玲娜']
           : id === 'asaka.buwen_route' ? ['buwen', '布雯']
@@ -23987,9 +26000,12 @@ _bindCameraControls() {
     if (!w || !p || !p.body || !w.peaceful || !Array.isArray(w.allies)) return;
     const fx = Math.sin(p.angle || 0), fz = -Math.cos(p.angle || 0);
     const rx = Math.cos(p.angle || 0), rz = Math.sin(p.angle || 0);
+    const footY = p.body.position.y - (p.body.halfH || 0.9);
     let i = 0;
     for (const a of w.allies) {
       if (!a || !a.alive || !a.body || a.isBetrayed) continue;
+      // ★ 数据化摆位已经指定了这名队友的位置，聚拢逻辑不要再把她拽回玩家面前。
+      if (w._stagedActorIds && w._stagedActorIds.includes(a.charId)) continue;
       if (a.status && typeof a.status.isDowned === 'function' && a.status.isDowned()) continue;
       const side = i % 2 ? 1 : -1;
       const row = Math.floor(i / 2);
@@ -23998,13 +26014,15 @@ _bindCameraControls() {
       let x = p.body.position.x + fx * fwd + rx * side * lat;
       let z = p.body.position.z + fz * fwd + rz * side * lat;
       // 落点被家具/墙挡住：退到更近的侧位；仍被挡就不硬塞。
-      if (w._pointBlocked(x, 1.2, z, 0.35)) {
+      if (w._pointBlocked(x, footY + 1.2, z, 0.35)) {
         x = p.body.position.x + fx * 1.15 + rx * side * 1.2;
         z = p.body.position.z + fz * 1.15 + rz * side * 1.2;
-        if (w._pointBlocked(x, 1.2, z, 0.35)) continue;
+        if (w._pointBlocked(x, footY + 1.2, z, 0.35)) continue;
       }
       a.body.position.x = x;
       a.body.position.z = z;
+      // ★ 二楼剧情：队友的脚也要落在同一层楼板上，不能站在一楼天花板下面。
+      a.body.position.y = footY + (a.body.halfH || 0.9);
       a.body.velocity.x = 0;
       a.body.velocity.z = 0;
       a.body.wake();
@@ -24143,7 +26161,7 @@ _bindCameraControls() {
     { key: 'world.squadProtect', name: '小队完整性保护', type: 'checkbox', def: false, group: 'gameplay' },
     { key: 'visual.bossMarkers', name: 'Boss 调试标记', type: 'checkbox', def: false, group: 'gameplay', dev: true },
     { key: 'world.asceDebug', name: '下一局必出 Assee 容器', type: 'checkbox', def: false, group: 'gameplay', dev: true },
-    { key: 'world.devMode', name: '战局内显示 DEV 按钮', type: 'checkbox', def: false, group: 'gameplay', dev: true },
+    { key: 'world.devMode', name: '训练场显示 DEV 按钮（不带到战局）', type: 'checkbox', def: false, group: 'gameplay', dev: true },
     // 体验性
     { key: 'input.adsToggle', name: '瞄准：点按切换', type: 'checkbox', def: false, group: 'experience' },
     { key: 'input.autoAdsOnFire', name: '开火自动开镜', type: 'checkbox', def: false, group: 'experience' },
@@ -24384,11 +26402,13 @@ _bindCameraControls() {
         e.preventDefault(); e.stopPropagation();
         this.engine.input.setActionState(actionKey, true);
         el.style.transform = 'scale(0.9)';
+        // ★ 所有“按住”按钮都捕获指针：手指滑出按钮后 pointerup 仍会回到按钮，
+        //   否则 fire/ads 这类持续动作会卡在 true，表现就是“自己一直开火”。
+        try { el.setPointerCapture(e.pointerId); } catch (_) {}
         if (m.rotate) {
           el._dragPointerId = e.pointerId;
           el._lastX = e.clientX;
           el._lastY = e.clientY;
-          try { el.setPointerCapture(e.pointerId); } catch (_) {}
         }
       });
       if (m.rotate) {
@@ -24408,6 +26428,7 @@ _bindCameraControls() {
   this.engine.input.setActionState(actionKey, false);
   el.style.transform = 'scale(1)';
   if (m.rotate) el._dragPointerId = null;
+  try { if (e.pointerId !== undefined && el.releasePointerCapture) el.releasePointerCapture(e.pointerId); } catch (_) {}
 };
 el.addEventListener('pointerup', release);
 el.addEventListener('pointercancel', release);

@@ -161,10 +161,10 @@ sr762: { name: 'content.weapon.sr762.name', desc: 'content.weapon.sr762.desc', w
    cap:      容器容量（仅背包/胸挂）
    ========================================================== */
 const HELMET_SHELL = {
-  lv2: { name: 'content.helmetShell.lv2.name', desc: 'content.helmetShell.lv2.desc', w: 2, h: 2, weight: 1.1, armorLv: 2, maxDur: 100, value: 450,  rarity: 'L1', stackLimit: 1 },
-  lv3: { name: 'content.helmetShell.lv3.name', desc: 'content.helmetShell.lv3.desc', w: 2, h: 2, weight: 1.35, armorLv: 3, maxDur: 100, value: 800,  rarity: 'L1', stackLimit: 1 },
-  lv4: { name: 'content.helmetShell.lv4.name', desc: 'content.helmetShell.lv4.desc', w: 2, h: 2, weight: 1.65, armorLv: 4, maxDur: 100, value: 1500, rarity: 'L2', stackLimit: 1 },
-  lv5: { name: 'content.helmetShell.lv5.name', desc: 'content.helmetShell.lv5.desc', w: 2, h: 2, weight: 2.1, armorLv: 5, maxDur: 100, value: 2800, rarity: 'L4', stackLimit: 1 },
+  lv2: { name: 'content.helmetShell.lv2.name', desc: 'content.helmetShell.lv2.desc', w: 2, h: 2, weight: 1.1, armorLv: 2, maxDur: 100, value: 450,  rarity: 'L1', stackLimit: 1, subSlots: ['helmetMount'] },
+  lv3: { name: 'content.helmetShell.lv3.name', desc: 'content.helmetShell.lv3.desc', w: 2, h: 2, weight: 1.35, armorLv: 3, maxDur: 100, value: 800,  rarity: 'L1', stackLimit: 1, subSlots: ['helmetMount'] },
+  lv4: { name: 'content.helmetShell.lv4.name', desc: 'content.helmetShell.lv4.desc', w: 2, h: 2, weight: 1.65, armorLv: 4, maxDur: 100, value: 1500, rarity: 'L2', stackLimit: 1, subSlots: ['helmetMount'] },
+  lv5: { name: 'content.helmetShell.lv5.name', desc: 'content.helmetShell.lv5.desc', w: 2, h: 2, weight: 2.1, armorLv: 5, maxDur: 100, value: 2800, rarity: 'L4', stackLimit: 1, subSlots: ['helmetMount'] },
 };
 c.registerAll('helmetShell', HELMET_SHELL);
 
@@ -180,6 +180,24 @@ const HELMET_EAR = {
   basic: { name: 'content.helmetEar.basic.name', desc: 'content.helmetEar.basic.desc', w: 1, h: 1, weight: 0.16, maxDur: 100, value: 400, rarity: 'L1', stackLimit: 1, electronics: true, empShielded: false },
 };
 c.registerAll('helmetEar', HELMET_EAR);
+
+/* ==========================================================
+   3.55 头盔硬点
+   ----------------------------------------------------------
+   头盔壳上的通用附件口：只接受带 mount: 'helmet' 的设备。
+   第一件是热成像仪；以后夜视、摄像机也走同一张表，不再
+   给每种设备各开一个装备槽。
+   ========================================================== */
+const HELMET_MOUNT = {
+  thermal_imager: {
+    name: '热成像仪 · 头盔硬点',
+    desc: '夹在头盔导轨上的小型热像仪，翻下来后以白热显示热源。烟与暗处里仍能看见人，但混凝土/金属墙会遮挡；电池耗尽后只剩一块黑镜。',
+    w: 2, h: 1, weight: 0.38, maxDur: 100, value: 2400, rarity: 'L4', stackLimit: 1, icon: '🌡',
+    electronics: true, empShielded: true, empShieldMax: 120,
+    mount: 'helmet', thermal: true,
+  },
+};
+c.registerAll('helmetMount', HELMET_MOUNT);
 
 const VEST_FIBER = {
   // ★ 插板只能装进护甲纤维的 plate 子槽，不能单独穿戴（现实中不存在只绑一块板）。
@@ -283,39 +301,47 @@ const LOADOUT_TIERS = {
     armorLv: [1, 2], plateChance: 0,
     bag: ['small', 'medium'], rig: ['small'],
     ammo: 60, sideAmmo: 30, meds: 2, nades: 1, attach: 1, sideAttach: 0, spareMags: 1, sideSpareMags: 0,
+    attachSlots: ['muzzle', 'grip', 'sight'],
+    attachRarity: 2,
     special: [],
   },
   standard: {
-    name: '标准', desc: '常规制式配装：突击步枪/冲锋枪、3~4 级护具、基础医疗与投掷物。适合大多数战局。',
+    name: '标准', desc: '常规制式配装：突击步枪/冲锋枪/霰弹枪、3~4 级护具、基础医疗与投掷物。适合大多数战局。',
     order: 2,
-    primary: ['ar556', 'ak762', 'smg9', 'smg45', 'sg12'],
+    primary: ['ar556', 'ak762', 'mk18', 'vss9', 'smg9', 'smg45', 'sg12'],
     sidearm: ['p9', 'p45'],
     dual: 0.15,
     armorLv: [3, 4], plateChance: 0.8,
     bag: ['medium', 'large'], rig: ['large'],
     ammo: 120, sideAmmo: 45, meds: 3, nades: 2, attach: 3, sideAttach: 1, spareMags: 2, sideSpareMags: 1,
+    attachSlots: ['sight', 'muzzle', 'grip', 'stock'],
+    attachRarity: 3,
     special: [],
   },
   heavy: {
     name: '重装', desc: '高防护配装：4~5 级护具、轻机枪/精确射手步枪、较多弹药与医疗。移动速度会明显下降。',
     order: 3,
-    primary: ['ar556', 'ak762', 'lmg556', 'dmr762'],
+    primary: ['ar556', 'ak762', 'mk18', 'lmg556', 'dmr762', 'sg12'],
     sidearm: ['p45', 'rev357'],
     dual: 0.35,
     armorLv: [4, 5], plateChance: 1,
     bag: ['large', 'heavy'], rig: ['large', 'heavy'],
     ammo: 180, sideAmmo: 60, meds: 4, nades: 3, attach: 4, sideAttach: 2, spareMags: 3, sideSpareMags: 1,
+    attachSlots: ['sight', 'muzzle', 'grip', 'stock', 'sideSight'],
+    attachRarity: 4,
     special: [{ table: 'medical', id: 'morphine' }],
   },
   special: {
     name: '特种', desc: '试验性配装：5 级护具、双主武器/狙击枪、满配弹药与特殊装备。价值高，风险也高。',
     order: 4,
-    primary: ['lmg556', 'dmr762', 'sr762', 'ar556', 'gl4'],
+    primary: ['lmg556', 'dmr762', 'sr762', 'mk18', 'vss9', 'gl4', 'ar556'],
     sidearm: ['rev357', 'p45'],
     dual: 0.8,
     armorLv: [5, 5], plateChance: 1,
     bag: ['heavy'], rig: ['heavy'],
     ammo: 240, sideAmmo: 90, meds: 5, nades: 4, attach: 5, sideAttach: 2, spareMags: 4, sideSpareMags: 2,
+    attachSlots: ['sight', 'muzzle', 'grip', 'stock', 'sideSight', 'sideTactical'],
+    attachRarity: 5,
     // ★ 特种配装不再硬塞一个没有玩法的野战电台占 3.2kg；
     //   换成真正能救命的血袋。电台仍作为可搜刮/可出售的电子战利品存在。
     special: [{ table: 'medical', id: 'quickclot' }, { table: 'medical', id: 'blood_pack' }],
@@ -716,7 +742,7 @@ const VALUABLES = {
   },
   sketchbook: {
     name: 'content.valuable.sketchbook.name', desc: 'content.valuable.sketchbook.desc',
-    w: 2, h: 2, weight: 0.42, value: 0, rarity: 'L1', stackLimit: 1, icon: '📓',
+    w: 2, h: 2, weight: 0.42, value: 0, rarity: 'L1', stackLimit: 1, icon: '📓', storyOnly: true,
   },
   cat_bell: {
     name: 'content.valuable.cat_bell.name', desc: 'content.valuable.cat_bell.desc',
@@ -730,8 +756,32 @@ const VALUABLES = {
     name: 'content.valuable.old_letter.name', desc: 'content.valuable.old_letter.desc',
     w: 1, h: 1, weight: 0.01, value: 450, rarity: 'L2', stackLimit: 1, icon: '✉️',
   },
+  bank_ledger: {
+    name: '第七区结算账本', desc: '大陆银行城北支行金库里的黑皮账本。每一页都只有编号、日期和金额，但编号和谢廖沙顿画册里的那一页对得上。',
+    w: 2, h: 1, weight: 0.35, value: 2400, rarity: 'L4', stackLimit: 1, icon: '📒', storyOnly: true,
+  },
 };
 c.registerAll('valuables', VALUABLES);
+
+/* ============================================================
+   门禁卡 / 钥匙卡
+   ------------------------------------------------------------
+   只做“开门凭证”，不当成可出售战利品。electronics=true 表示
+   会被 EMP 影响（与普通钥匙区分）；工厂卡是电磁加固的。
+   ========================================================== */
+const KEYCARDS = {
+  factory_master: {
+    name: 'NF-17C 门禁卡', desc: '尼珀斯尔工厂的灰色门禁卡，背面用记号笔写着「东侧卷帘门」。芯片有电磁加固层。',
+    w: 1, h: 1, weight: 0.02, value: 0, rarity: 'L3', stackLimit: 1, icon: '💳',
+    category: '门禁卡', electronics: true, empShielded: true, empShieldMax: 120, storyOnly: true,
+  },
+  bank_vault: {
+    name: '银行金库门禁卡', desc: '大陆银行城北支行的金库卡，磁条边缘有磨损。能开金库内门，但开不了总经理办公室。',
+    w: 1, h: 1, weight: 0.02, value: 0, rarity: 'L4', stackLimit: 1, icon: '💳',
+    category: '门禁卡', electronics: true, empShielded: true, empShieldMax: 160, storyOnly: true,
+  },
+};
+c.registerAll('keycards', KEYCARDS);
 
 /*
   医疗物品的 use 字段是“可使用”的唯一真相源：
@@ -925,6 +975,13 @@ const ATTACH = {
     slot: 'sight', name: '6 倍远程镜', desc: '为全威力弹狙击枪准备的远程镜。重量大、近距离几乎无法跟枪，但 300 米外仍是清晰的。',
     w: 2, h: 1, weight: 0.52, value: 2600, rarity: 'L4', stackLimit: 1, icon: '🎯',
     fits: ['sr762', 'dmr762'], stats: { adsSpreadMul: 0.34, spreadMul: 0.84, zoom: 6.0 },
+  },
+  thermal_scope: {
+    slot: 'sight', name: '热成像瞄具', desc: '带热成像管的中倍镜。开镜后只在镜片内以白热显示热源；烟、暗处可见，但混凝土/金属墙会遮挡。玻璃镜片仍会反光，电池也不是无限的。',
+    w: 2, h: 1, weight: 0.62, value: 4200, rarity: 'L4', stackLimit: 1, icon: '🌡',
+    maxDur: 100, electronics: true, empShielded: true, empShieldMax: 140,
+    fits: ['ar556', 'ak762', 'sr762', 'dmr762', 'lmg556', 'saw762'],
+    stats: { adsSpreadMul: 0.42, spreadMul: 0.86, zoom: 4.0, thermal: true, glintMul: 0.72 },
   },
 
   // ---------- 握把 / 下挂 ----------
@@ -2004,6 +2061,15 @@ c.registerAll('attach', ATTACH);
     boss: 'boss_nipsel_leader',
     layoutUrl: 'maps/factory.json',
   },
+  // ★ 主模式 NF-17C 垂直切片：只服务 asaka.factory_brief 之后的剧情 raid。
+  //   Boss 写在 enemySpawns 里（不在这里再注入），敌人不会刷在出生安全区 60m 内。
+  factory_slice: {
+    name: 'content.map.factory.name',
+    desc: 'content.map.factory.desc',
+    size: 200, obstacleCount: 0, enemyCount: 7,
+    layoutUrl: 'maps/factory_slice.json',
+    raid: true,
+  },
   desert: {
     name: 'content.map.desert.name',
     desc: 'content.map.desert.desc',
@@ -2421,15 +2487,18 @@ c.registerAll('effects', EFFECTS);
     hardcore: {
       name: 'profile.hardcore.name',
       desc: 'profile.hardcore.desc',
+      // ★ 硬核 ≠ 失明：关掉的是“读数”（血条/弹药数/伤害数字/小地图/敌人轮廓），
+      //   保留状态、警告、投掷警告、声纹、命中标记与技能。
+      //   难度来自战斗与资源，不来自“看不见自己在流血”。
       config: {
-        hud: { hpBar: false, cpBar: false, ammoCounter: false, taskList: true, statusIcons: false, warnings: false, warnNade: false, soundRadar: false },
-        visual: { damageNumbers: false, hitMarkers: false, minimap: false, enemyOutline: false, extractGuide: false, bossMarkers: false },
+        hud: { hpBar: false, cpBar: true, ammoCounter: false, taskList: true, statusIcons: true, warnings: true, warnNade: true, soundRadar: true },
+        visual: { damageNumbers: false, hitMarkers: true, minimap: false, enemyOutline: false, extractGuide: true, bossMarkers: false },
         combat: {
           limbDamage: true, armorLayerBreak: true, bulletDrop: true,
           headshotInstantKill: true, realisticRecoil: true, realisticReload: true,
           friendlyFire: true,
         },
-        skills: { enabled: false, cooldownReduction: 1.0 },
+        skills: { enabled: true, cooldownReduction: 1.0 },
       },
     },
     tactical: {

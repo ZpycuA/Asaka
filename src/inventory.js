@@ -27,6 +27,7 @@ const STACK_LIMITS = {
   helmetShell: 1,
   helmetVisor: 1,
   helmetEar: 1,
+  helmetMount: 1,
   vestFiber: 1,
   vestPlate: 1,
   backpack: 1,
@@ -37,14 +38,14 @@ const STACK_LIMITS = {
 
 const EQUIP_SLOTS = [
   'main', 'side', 'melee',
-  'helmetShell', 'helmetVisor', 'helmetEar',
+  'helmetShell', 'helmetVisor', 'helmetEar', 'helmetMount',
   'vestFiber', 'vestPlate',
   'backpack', 'chestRig',
 ];
 
 const EQUIP_TABLE = {
   main: 'weapons', side: 'weapons', melee: '__aux__',
-  helmetShell: 'helmetShell', helmetVisor: 'helmetVisor', helmetEar: 'helmetEar',
+  helmetShell: 'helmetShell', helmetVisor: 'helmetVisor', helmetEar: 'helmetEar', helmetMount: 'helmetMount',
   vestFiber: 'vestFiber', vestPlate: 'vestPlate',
   backpack: 'backpack', chestRig: 'chestRig',
 };
@@ -69,7 +70,7 @@ export const WEAPON_ATTACH_SLOTS = ['muzzle', 'muzzlePatch', 'sight', 'sideSight
 // 未显式配置重量时的兜底（单位：kg；弹药为单发重量）
 const DEFAULT_ITEM_WEIGHT = {
   weapons: 3.0, ammo: 0.012, melee: 0.5,
-  helmetShell: 1.3, helmetVisor: 0.7, helmetEar: 0.12,
+  helmetShell: 1.3, helmetVisor: 0.7, helmetEar: 0.12, helmetMount: 0.35,
   vestFiber: 3.0, vestPlate: 2.6,
   backpack: 1.5, chestRig: 0.9,
   nade: 0.6, cons: 0.1, attach: 0.3,
@@ -891,7 +892,7 @@ if (extras.loadedQueue && Array.isArray(extras.loadedQueue)) {
 
   getCarryWeight() {
     let w = 0;
-    const eqSlots = ['main', 'side', 'melee', 'helmetShell', 'helmetVisor', 'helmetEar', 'vestFiber', 'vestPlate', 'backpack', 'chestRig'];
+    const eqSlots = ['main', 'side', 'melee', 'helmetShell', 'helmetVisor', 'helmetEar', 'helmetMount', 'vestFiber', 'vestPlate', 'backpack', 'chestRig'];
     for (const slot of eqSlots) {
       const uid = this.equipped[slot];
       if (!uid) continue;
@@ -1068,6 +1069,9 @@ if (extras.loadedQueue && Array.isArray(extras.loadedQueue)) {
     const tryAt = (rot) => {
       const w = rot ? item.h : item.w;
       const h = rot ? item.w : item.h;
+      // ★ 物品本身大于容器时直接失败。旧版 container.w-w 为负，gx 被夹成 0，
+      //   循环又只检查 undefined 槽位，于是 3×3 背包能塞进 3×1 安全箱。
+      if (w > container.w || h > container.h) return null;
       let gx = Math.max(0, Math.min(container.w - w, Math.round(opts.x)));
       let gy = Math.max(0, Math.min(container.h - h, Math.round(opts.y)));
       if (gx < 0 || gy < 0) return null;
@@ -1082,6 +1086,10 @@ if (extras.loadedQueue && Array.isArray(extras.loadedQueue)) {
     slot = tryAt(!!opts.rotated) || tryAt(!opts.rotated);
     if (!slot) return { ok: false, reason: 'occupied' };
   }
+  const fitsW = item.w <= container.w;
+  const fitsH = item.h <= container.h;
+  const fitsRot = item.h <= container.w && item.w <= container.h;
+  if (!fitsW && !fitsH && !fitsRot) return { ok: false, reason: 'too_large' };
   if (!slot) slot = this._findSlot(container, item.w, item.h, opts.preferRotated || false);
   if (!slot) return { ok: false, reason: 'full' };
 
@@ -1554,7 +1562,7 @@ _rollbackTransferredTree(targetInv, newUid, srcUid) {
 
   // 汇总一件武器全部配件的乘算修正；调用方只读，不要缓存成武器 def 的平行字段。
   getAttachmentStats(weaponItem) {
-    const out = { spreadMul: 1, recoilMul: 1, adsSpreadMul: 1, rangeMul: 1, soundMul: 1, magMul: 1, reloadMul: 1, zoom: 1, glintMul: 1, laser: false, light: false, magCapacity: 0, count: 0, list: [] };
+    const out = { spreadMul: 1, recoilMul: 1, adsSpreadMul: 1, rangeMul: 1, soundMul: 1, magMul: 1, reloadMul: 1, zoom: 1, glintMul: 1, laser: false, light: false, thermal: false, magCapacity: 0, count: 0, list: [] };
     if (!weaponItem || !weaponItem.attachments) return out;
     for (const slot in weaponItem.attachments) {
       const uid = weaponItem.attachments[slot];
@@ -1572,6 +1580,7 @@ _rollbackTransferredTree(targetInv, newUid, srcUid) {
       if (typeof def.stats.zoom === 'number') out.zoom = Math.max(out.zoom, def.stats.zoom);
       if (def.stats.laser === true) out.laser = true;
       if (def.stats.light === true) out.light = true;
+      if (def.stats.thermal === true) out.thermal = true;
       // ★ 弹匣容量：插件式弹匣的标准字段；没有 capacity 的旧弹匣继续走 magMul。
       if (typeof def.capacity === 'number') out.magCapacity = def.capacity;
     }
@@ -1659,7 +1668,8 @@ _rollbackTransferredTree(targetInv, newUid, srcUid) {
     // 子槽既接受通用配件（attach），也接受护甲插板（vestPlate）与外骨骼电池（battery）。
     const isPlateSlot = (subSlot === 'plate' && attach.table === 'vestPlate');
     const isBatterySlot = (subSlot === 'battery' && attach.table === 'battery');
-    if (attach.table !== 'attach' && !isPlateSlot && !isBatterySlot) return { ok: false, reason: 'type_mismatch' };
+    const isHelmetMountSlot = (subSlot === 'helmetMount' && attach.table === 'helmetMount' && host.table === 'helmetShell');
+    if (attach.table !== 'attach' && !isPlateSlot && !isBatterySlot && !isHelmetMountSlot) return { ok: false, reason: 'type_mismatch' };
 
     if (!host.subSlots) {
       const subSlots = hostDef && hostDef.subSlots;
@@ -1669,7 +1679,11 @@ _rollbackTransferredTree(targetInv, newUid, srcUid) {
       host.subSlots = {};
       for (const s of subSlots) host.subSlots[s] = null;
     }
-    if (!(subSlot in host.subSlots)) return { ok: false, reason: 'bad_slot' };
+    if (!(subSlot in host.subSlots)) {
+      const subSlots = hostDef && hostDef.subSlots;
+      if (subSlots && subSlots.includes(subSlot)) host.subSlots[subSlot] = null;
+      else return { ok: false, reason: 'bad_slot' };
+    }
 
     if (this.wouldCreateCycle(attachUid, hostUid)) {
       return { ok: false, reason: 'cycle' };

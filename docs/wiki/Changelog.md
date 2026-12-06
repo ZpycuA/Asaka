@@ -5,6 +5,311 @@
 
 ---
 
+## 2026-12-06 · 第七轮：实机反馈修复（音游升层/热成像/队友换弹/剧情回顾等）
+
+**原因（用户实机反馈）**
+- 音游升层时新层音符突然出现，导致连续 miss。
+- 暴露提示太吵；激光没电还能开；AI 头顶状态机文字多余；热成像瞄具整屏、能透大部分墙。
+- 制式券武器池太窄、改装单调、4 档区分不明显；每把枪侧瞄设置不独立。
+- 热成像仪安装入口在装备栏单开一格，不直观。
+- 队友打空一匣后不换弹/不压弹，站着只放技能。
+- 训练场 DEV 带到战局/主模式。
+- 剧情第一人称拖动抖动；没有剧情回顾。
+- EMP 在 1km 外引爆仍全屏白。
+- 跳跃翻不过差一点的障碍；主模式死亡缺少“回到上一个存档点”。
+
+**新行为**
+- 音游：升层时把新层 2 秒内到判定线的音符标为 skipped，不再出现即 miss。
+- 暴露 chip 删除；激光/战术灯电量耗尽不能开、自动关；AI 头顶状态牌不再生成。
+- 热成像瞄具只在 ADS 镜片内白热；头盔热成像仍全屏；每 0.12s 做物理 LOS，墙会挡住热源轮廓。
+- 制式券四档重做武器池/护甲/双主武器/配件数量与硬点；`_rollAttachmentsFor` 支持档位槽过滤。
+- 每把枪侧瞄设置写入 `item.sideSightOn`，切枪独立恢复。
+- 热成像仪改为 `helmetShell.subSlots.helmetMount`；背包详情显示“已安装头盔配件”，可拖入/拖出；旧槽自动迁移。
+- 队友主/副武器补影子备弹；`_allyPrep`/低弹报点/换弹都读 `reserve + _aiReserve`。
+- 训练场 `world.devMode` 只服务训练场；正式战局/主菜单只有 `?dev=1` 才显示 DEV；`_asceForce` 不再被 profile 调试开关带进正式局。
+- 剧情相机把拖动增量累加成 look offset，不再每帧硬覆盖；新增“回顾”按钮（`L`）显示台词与选择。
+- EMP/震撼弹白屏按距离衰减，EMP 有墙时再乘 0.12。
+- 普通人攀爬高度 1.05→1.65m；1.5m 以下自动跨，1.5–1.65m 需跳跃。
+- 主模式战败结果页新增“回到上一个存档点”，直接恢复 checkpoint 并续玩。
+
+**影响文件**
+`src/story/rhythm.js`、`src/game.js`、`src/ai.js`、`src/hud.js`、`src/story.js`、`src/story/staging.js`、`src/content.js`、`src/inventory.js`、`src/bagUI.js`、`index.html`、`tests/inventory.test.mjs`、`docs/target/15-实机反馈修复-第二轮.md`（新）、`docs/target/README.md`。
+
+**验证**
+- 全部 `src/**/*.js` esprima module 解析：0 parse error。
+- `python3 tools/verify_static.py`：18/18 staging，rhythm 静态标记全 true。
+- **未实机**；Node 在 guest 可 `--version` 但 `node -e`/`node --test` 会挂起，完整测试未跑成。
+
+---
+
+## 2026-12-05 · 第六轮：夜间地板/出战冻结/走火/音游验收/审计补课
+
+**原因（用户实机反馈）**
+- Straight 测试 raid 图夜里地板/网格像夜光；主模式反而更暗更像烘焙。
+- 主模式出战卡在插入点，不能动不能操作，互动键还显示“开门”；加载很久；没有转场。
+- 武器不受控制地自己开火/攻击。
+- 音游（代 NSFW）是否完成？需要一个验证点。
+- 审计/总裁决的剧情演出、体验、游戏性问题没有进入 Phase 0–3 设计。
+
+**新行为**
+- **夜间亮度**：世界地面记录 `baseColor`，按亮度 `0.16 + 0.84*light` 压暗；网格线不透明度降到 `0.02 + 0.46*light`，亮度 <0.22 时隐藏；现场换地面材质时同步基准色。
+- **出战**：`_beginFieldCombat` 恢复 `world.resume()`；新增 0.6s「进入城北战区」转场；战斗态隐藏和平现场站点（开门/进住所/仓库）。
+- **走火**：`InputSystem.releaseAll()` 在 pause/resume/blur 调用；所有按住按钮 `setPointerCapture`；交互键右移消除与开火键重叠。
+- **音游**：v3 全屏 Canvas：6 轨、BPM 谱面、WebAudio 合成鼓/贝斯/铺底；固定音符速度；三层自适应难度（核心拍/八分/十六分与和弦）；氛围/默契/FEVER；命中震屏/闪屏/金青绿环/红色虚线 Miss；长按按轨道透视画不等宽四边形、按住脉冲；Q 版桌宠会呼吸/眨眼/跟拍/抬手/脸红/主动说话；设置含判定偏移/判定线/音符大小/音量/镜像/自适应。个人线 75s，DEV 90s。
+- **剧情摆位**：`staging.js` 18 个剧本章节全迁，支持房间二楼与街区绝对坐标；`game.js` 旧分支只做旧档/预览兜底；`_gatherPartyForStory` 跳过已摆位的队友。
+- **剧情演出**：`staging.js` 的 `shots` 已接进 `_animateStoryCast`，按 wide/close/two 切镜头；相机基准/分镜写到 `GameWorld`（不是 `GameApp`），否则读不到。
+- **审计补课**：新增 `docs/target/13-审计缺口与阶段设计.md`；`06-重构路线图.md` 增加 Phase 1.5 体验层、1.6 持久世界、2.5 演出层/游戏性循环、Phase 3 审计回归。
+
+**影响文件**
+`src/game.js`、`src/engine.js`、`src/asaka/field.js`、`src/story.js`、`src/story/rhythm.js`、`src/story/rhythm-chart.js`（新）、`src/story/rhythm-audio.js`（新）、`src/story/staging.js`（新）、`src/story/asaka.prologue.js`、`tests/rhythm-chart.test.mjs`（新）、`tests/staging.test.mjs`（新）、`tools/verify_static.py`（新）、`docs/target/13-审计缺口与阶段设计.md`（新）、`docs/target/14-体验修复与音游验收.md`（新）、`docs/target/06-重构路线图.md`、`docs/target/README.md`。
+
+**验证**
+- esprima 解析全部 `src/**/*.js` 与地图 JSON：0 parse error。
+- 音游验证：`?dev=1` → DEV 控制台 → `rhythm kate`。
+- **未实机**；完整 `node --test` 仍因 bash guest QGA 通道失步无法运行。
+
+---
+
+## 2026-12-05 · 第五轮：门禁/破门、世界时钟、热成像、出战并入持久城市、Phase 2 银行账本
+
+**原因（用户实机反馈）**
+- 主模式 raid 里“破门没了”；拿到门禁卡后在读卡器前点使用没反应；门后还有缝。
+- 需要时间系统：天空盒/照明随钟点变；据点床休息快速推进到指定钟点；枪灯真正有用；AI 视野考虑亮度、枪灯会暴露；高倍镜反光按亮度算；加热成像瞄具 + 头盔硬点热成像仪。
+- 上一轮遗留：出战仍是“切一场战斗”，没有并进和平城市持久世界。
+- Phase 2 需要大步推进（银行二楼/金库）。
+
+**新行为**
+- **门禁卡**：`hasKeycard` / `_hasKeycardOnPerson` 不再把 `c:pocket` 当成“不在身上”；只排除仓库与搜刮网格。捡到卡后读卡门会出现「刷门禁卡」，银行金库卡同样修复。
+- **破门/缝隙**：正门补 3.2→6.8m 门楣；破门不再绑定 `breach` 阶段，任何前段路线走到门口都能破；东侧读卡器移到门外；西侧改为排水闸门（排水路线可交互升起，其他路线焊死）。
+- **世界时钟**：新增 `src/worldclock.js`；存档 `clock {day,minutes}`；天空/雾/环境光/太阳光/曝光/亮度因子随时段插值；左上角显示时间。
+- **休息**：据点床铺选择 00/05/06/08/12/18/21/23 点，跨天推进、同步世界光照与 HUD、再处理伤势。
+- **枪灯/AI/反光**：夜里 AI 发现距离缩短；开战术灯/激光会拉长发现距离并加宽视野锥；战术灯亮度随环境变暗而增强；`#exposure-chip` 显示暴露渠道；镜片反光强度/距离/触发频率按亮度缩放，深夜基本不反光。
+- **热成像**：新增 `attach.thermal_scope` 与 `helmetMount.thermal_imager`；头盔硬点装备槽、背包 UI、市场、掉落池全部接入；F6/设备面板切换；白热轮廓 + 屏幕滤镜，能穿烟/薄墙，有电池消耗。
+- **出战持久世界**：`startAsakaDeployment` 在和平城北时走 `_beginFieldCombat`，同一个 `GameWorld` 就地切成战斗态，不再 destroy/重建；失败才回退旧路径。
+- **Phase 2**：银行雪乃站点/生成/剧情摆位搬到二楼；金库账本写入 `bank_ledger_taken` 并接可选章节 `asaka.bank_ledger`。
+
+**影响文件**
+`src/worldclock.js`（新）、`src/game.js`、`src/asaka/raid.js`、`src/ai.js`、`src/engine.js`、`src/home.js`、`src/inventory.js`、`src/content.js`、`src/bagUI.js`、`src/market.js`、`src/asakaSave.js`、`src/asaka/field.js`、`src/title.js`、`src/story/asaka.prologue.js`、`tests/raid.test.mjs`、`tests/worldclock.test.mjs`（新）、`docs/target/12-世界时间与热成像-实施记录.md`（新）。
+
+**验证**
+- 见 `docs/target/12-世界时间与热成像-实施记录.md` §2。
+- 语法/单测结果写入该文档；**未实机**，所有门/热像/二楼/出战切换都需要手机复测。
+
+---
+
+## 2026-12-05 · 第四轮 bug 修复：死亡/仓库/地图/门/搜索/医疗/AI/安全箱/烟雾
+
+**原因（用户实机反馈）**
+- 战死不回标题；读存档点后出击前物资丢失；据点仓库打开的是背包。
+- 状态提示挡视野；出战落地变成白地板空白地图；小地图白底、无人机抢地图、战局地图不能缩放/标点。
+- 区域互动只传送、没有门；住所锁/解锁没有身份识别。
+- 双击不能左右转仓、主模式不能丢地上；搜索要逐件点；医疗可一个止血带封十几级、取消仍生效/消失；队友刷在墙外、AI 不翻越、脚底光环；任务页被终端压住；主模式有安全箱且 Straight 能塞 3×3；烟雾稀薄。
+
+**新行为**
+- **死亡/存档**：主模式战死整份恢复出击前 `checkpoint`（含当时随身库存），结算页只提供「返回标题」；标题「继续游戏」= 读该存档点。退出标题时不再把死亡状态同步回存档。
+- **仓库**：`BagUI.openStash()` 在右侧显示 `stash`，左侧随身，双击在背包/仓库间转移；据点大箱子调用它。
+- **状态提示**：左下、横排、透明背景，最多 4 条，超出显示「…」。
+- **地图**：小地图深色；删除“点小地图接管无人机”；大地图支持拖动/滚轮/双指缩放；城市地图与大地图点击可放/清用户标点，小地图同步显示。
+- **门**：城市房间真实门板（碰撞 + 旋转开启动画），互动只开门不再传送；住所未买房显示“身份识别未通过”，买房后通过。办公室/银行/神庙同样开门。
+- **搜索**：打开容器/尸体自动按顺序搜索（含装备栏）；当前项显示转圈；点击其他“?”项抢占当前，完成后继续原顺序。
+- **医疗**：`sealBleeding` 不再用 1 级预算封完整处大伤口；血包按 ml、绷带按封堵级数部分消耗；取消立即停止效果与消耗，剩余量留在物品上（卡片显示 ml/耗材）；用完才消失。
+- **AI/队友**：队友出生点做空位检测；AI 被低矮可翻越障碍卡住时尝试抬腿上台阶；删除人物脚底光圈；任务页挂到 body，z-index 高于据点终端。
+- **安全箱/门卡**：主模式禁用安全箱（旧物品迁仓）；`addToContainer` 精确落点路径增加容器边界校验，3×3 不能进 3×1；工厂东侧卷帘门在任何路线都存在，排水路线改走西侧缺口。
+- **烟雾**：三层壳体不透明度提高；玩家在烟内时加屏幕级烟雾覆盖（HUD 之下），离开淡出。
+- **出战**：主模式出战挂载同一张 `asaka_city` 的城市视觉层（道路/房间/门，不挂平民与剧情），不再出现白地板空白地图；安全区不索敌；战术板注明“插入区=出生点、阵型=站位、战术=AI、目标=只标记不占领”。
+
+**影响文件**
+`src/game.js`、`src/ai.js`、`src/bagUI.js`、`src/engine.js`、`src/inventory.js`、`src/missions.js`、`src/hud.js`、`src/asaka/field.js`、`src/asaka/raid.js`、`src/asakaSave.js`、`src/asaka/deploy.js`、`maps/factory_slice.json`、`index.html`、`tests/inventory.test.mjs`、`tests/asaka-save.test.mjs`。
+
+**验证**
+- `node --check`：`game/ai/bagUI/engine/inventory/missions/field/raid/asakaSave/deploy/hud` 全过。
+- `node --test tests/*.test.mjs`：21 pass / 0 fail。
+- **未实机**：所有门板/碰撞、出战城市视觉层、银行楼梯、AI 抬腿、自动搜索、医疗部分消耗、烟雾覆盖、返回标题流程都需要手机复测。
+
+---
+
+## 2026-12-05 · 门禁卡 / 银行两层 / 烟雾体积 / 平民实体
+
+**原因**
+- 切片里主厂房东侧本来就有一个 4.4m 缺口，破门没意义；用户要求“封死或做门卡系统”。
+- 烟雾只有 9 个不封闭的球，站在烟里能从球缝看到外面；撤离点附近的栏门板/半透明体又让烟看起来“透过去”。
+- 城市街面还有大量“胶囊 + 球”的装饰平民，不能被命中；用户要求变成能打的人。
+- Phase 2 的第一项是“银行两层”，需要开始落地可走的银行二楼与金库。
+
+**新行为**
+- **门禁卡系统**
+  - 新增 `keycards` 物品表：`factory_master`（NF-17C）、`bank_vault`（银行金库）。
+  - 切片东侧卷帘门变成读卡门：没卡时靠近提示「门禁卡 · 需要门禁卡」；有卡可「刷卡开门」，开门后不触发警报，也不要求先破正门。
+  - 门禁卡放在院子货箱上（有金色 POI）；取卡动作 1.1s，进随身容器；卡在仓库里不算“带着”。
+  - 西侧侧门永久焊死；排水路线仍直接走东侧缺口，不生成读卡门。
+- **烟雾**
+  - 烟幕改为三层 DoubleSide 封闭壳体 + 9 个外层烟团，从烟内、烟外都会命中壳面；`depthTest:true`，实心栏门板会正常挡住烟。
+  - AI 视线遮挡本来就是双向的（`_smokeBlocksLine` 对线段两端都生效），这次主要修玩家看到的“空心烟”。
+- **城市平民**
+  - 删除装饰胶囊平民的生成；街面与地标门口全部改为真实 `civilian` 实体：人形网格、有血量、可被流弹/玩家命中。
+  - 城市平民数量控制在 ~23 个（12 个街面锚点 + 11 个补充点），避免手机端为一个和平街区跑太多 AI。
+- **Phase 2 开头：银行两层**
+  - `CITY_ROOMS.asaka_bank` 高度 5.8→7.8，加入真实二楼楼板、10 级实心楼梯、栏杆、档案桌、文件柜和二楼标牌；用现有翻越/攀爬逻辑走上去，不是传送。
+  - 一楼新增金库笼：金属隔墙 + 金库读卡门；二楼档案桌拿 `bank_vault` 卡，回一楼刷开金库，拿到新的 `bank_ledger`（第七区结算账本）。
+  - 站点新增 `minY/maxY` 高度过滤：站在一楼不能隔层按到二楼档案桌。
+  - 新增 `fieldAction('bank.records')` / `fieldAction('bank.vault')`；金库门打开后从世界碰撞中移除。
+- **测试**
+  - `raid.test.mjs` 新增门禁卡回归：无卡不出交互、有卡显示「刷卡开门」、开门后门体移除。
+
+**影响文件**
+`src/content.js`、`src/game.js`、`src/asaka/raid.js`、`src/asaka/field.js`、`maps/factory_slice.json`、`tests/raid.test.mjs`。
+
+**验证**
+- `node --check`：`game / content / raid / field / asakaSave / engine / bagUI` 全过。
+- `node --test tests/content.test.mjs tests/raid.test.mjs tests/raid-dom.test.mjs tests/asaka-save.test.mjs`：15 pass / 0 fail。
+- **未实机**：银行楼梯是否能走上去、二楼碰撞、烟雾内视角、门禁卡拾取/刷卡提示都只经过静态检查与单元测试，需要在手机上复测。
+
+---
+
+## 2026-12-05 · 据点不可进 / 天空变黑 / 战死回据点 / 状态提示 / 切片侧门
+
+**原因**
+- **据点不可进、没有门、没有交互**：`engine.renderer` 是 `Renderer3D` 包装层，但 `field.js` 与 `startMatch` 一直按原生 `WebGLRenderer` 调 `setClearColor / getClearColor`。包装层没有转发，`field.attach()` 在 `getClearColor` 处直接抛错，`_attachCity()` 根本没执行：
+  - `field.stations` 为空 → 门口没有「互动」；
+  - `_attachCityRooms()` 没跑 → 住所/银行/管理部没有门洞和墙；
+  - `startMatch` 的“每局天空/雾复位”第一行就抛错，之后被 catch 吞掉 → 上一次室内/战场的天空色和雾留到下一局，表现就是“天空突然黑了”。
+- **背包里反复 new WebGLRenderer**：`_renderCharPreview()` 每次 refresh 都 `dispose()` + `new` 一个上下文；手机浏览器上下文数量有限，容易被主 3D 上下文顶掉。
+- **战死仍回据点、装备保留**：主模式 `_onMatchEnd` 失败时不走 `_clearRaidInventory`，还把当前库存写回存档；结果页只有一个“回据点”。
+- **破门没意义、增援凭空出现**：`factory_slice` 主厂房东西两侧各有一个 4.4m 缺口（z≈-18），玩家绕过正门就能进；`_alarm()` 在 `(-6,14)/(6,14)` 直接刷两个突击兵，正好在破门玩家旁边。
+
+**新行为**
+- `Renderer3D` 转发 `setClearColor / getClearColor / setClearAlpha / getClearAlpha`，并监听 `webglcontextlost/restored`，恢复时重新应用最近一次天空色。`startMatch`、现场天空/室内雾、退出恢复重新生效。
+- 背包角色预览：手机端不再新建 WebGL 上下文，改 2D 卡片；桌面端复用同一个 renderer/scene，只有换角色才重建。Praze 核心预览同样在手机端降级为静态光晕。
+- 主模式出击前写 `asakaSave.checkpoint`（`saveCheckpoint`）。战死时：
+  - `_clearRaidInventory` 清空随身武器/护甲/胸挂/背包，安全箱与仓库保留；
+  - 失败不发放信用点；
+  - 结算页按钮改为「读取上一个存档点」，`restoreCheckpoint({ keepInventory: true })` 回滚进度/队友/任务，但保留“已丢失”的库存；死亡记录不被回滚；
+  - 读档走 `continueAsaka()`，回到据点/上次现场，不再进“不知道是哪的地图”。
+- 新增 `#status-toasts`：获得/升级状态时在准星下方弹一条图标 + 名称（正/负分色），2.6s 自动消失，最多 4 条；开局 1s 内灌档的旧状态不弹。
+- 切片侧门：`raid.sideDoors` 数据驱动。西侧永久封死；东侧只有 `factory_route === 'drain'` 保留，其它路线同样封死，破门重新成为正门唯一入口。
+- 增援改为 `raid.reinforcements` 数据驱动：从南门岗哨/西南角进入，向厂房推进；警报与日志写明入口和距离，不再在玩家身边刷新。
+- 切片增加 5 处掩体/货箱与 3 个容器；地图尺寸仍为 200×200（与 Straight `factory.json` 相同），但仍然是灰盒。
+
+**影响文件**
+`src/engine.js`、`src/bagUI.js`、`src/game.js`、`src/asakaSave.js`、`src/asaka/raid.js`、`maps/factory_slice.json`、`index.html`、`tests/asaka-save.test.mjs`（新增）。
+
+**验证**
+- `node --input-type=module --check`：`engine/bagUI/game/asakaSave/raid/field/hud` 全部通过。
+- `node --test tests/content.test.mjs tests/raid.test.mjs tests/raid-dom.test.mjs tests/asaka-save.test.mjs`：15 pass / 0 fail（含新增的存档点回滚测试）。
+- **未实机**：本会话没有浏览器/真机。据点门禁、天空恢复、背包上下文、状态提示、切片侧门与增援入口都需要在手机上复测。
+
+---
+
+## 2026-12-05 · 切片热修：过场不播 / 三份目标 HUD / 手机交互 / 大地图关不掉
+
+**原因**
+- 用户实机（手机）反馈：用 dev `raid` 进切片没有过场；屏幕上叠了三份「破开厂房大门」且距离不随移动更新；靠近大门没有任何交互；城北大地图点开后巨大、拖不动也关不掉；到住所门口进不了门。
+- 根因 1：`RaidDirector._startCinematic()` 调用了不存在的 `this._updateCinematic(0)`（真实方法名是 `updateCinematic`）。异常被 `startAsakaRaid` 的 catch 吞掉，`world.raidDirector` 被置空：
+  - 过场只挂了一个空壳层就抛错，所以“没有过场”；
+  - `#raid-objective` 已经建好但再也没人更新 → 距离冻结；
+  - 断电/破门/取货运单的交互全部失效；
+  - catch 只把引用置空、没有 destroy 旧导演，重试一次就多留一份 HUD → 多次进入后叠成三份。
+- 根因 2：移动端只有一颗通用「交互」键，提示文案只写 `Tab / 互动`；城北大地图 `#field-map` 是 96vw 固定大卡片，没有拖动/缩放，关闭按钮在滚动区底部，点遮罩又常被卡片本体吃掉。
+- 根因 3：地图入口是独立的「地图 / 引路」按钮，小地图本身不可点。
+
+**新行为**
+- `RaidDirector.start()` 单实例接管：新导演先 `destroy()` 旧导演，并清掉所有 `#raid-objective / #raid-prompt / #raid-cinema` 孤儿节点；同一导演重复 `start()` 幂等。
+- 修复过场方法调用。跳过改为“按下事件”而不是每帧轮询：键盘 Space/Tab/Esc、点击屏幕任意处、右上「跳过」按钮；起手 0.45s 保护期，避免“点出击按钮那一下”直接跳过。
+- 目标距离由 `_hudModel()` 单一数据源计算，每 0.2s 刷新；`#raid-prompt` 改成可点击，文案改为「互动 · 破门」。
+- `startAsakaRaid` 增加启动 token + 世界身份校验；catch 中销毁半成品导演并解锁撤离点；地图缺 `raid` 段时给出明确提示，不再静默。
+- 移动端「互动」键显示当前对象（进住所/破门/取货运单/交谈…）并在可交互时点亮；现场底部提示条整条可点。
+- 小地图点击 = 展开大地图：街区走可拖动/缩放的城北街区图；切片/战区/训练场走新 `#bigmap` 战术图（目标、撤离点、队友、已标记敌人），ESC/右上角/点遮罩关闭。无人机操控中保留“点小地图接管/退出”。
+- 移除独立「地图 / 引路」按钮，PC 仍可按 F3；小地图 `title` 提示“点击展开战术地图”。
+- 城北大地图重做：常驻右上角关闭按钮、点遮罩/ESC 关闭、单指拖动平移、双指/滚轮以手指为中心缩放、＋/−/全图按钮；手机端地图占 52vh、地点列表两列可滚。
+- 住所门口交互半径 6→8m（室内 3.4→4.2m），手机上不用贴着门缝找判定点。
+
+**影响文件**
+`src/asaka/raid.js`、`src/game.js`、`src/asaka/field.js`、`src/hud.js`、`index.html`（`#bigmap` 样式）、`tests/raid.test.mjs`、`tests/raid-dom.test.mjs`（新增）。
+
+**验证**
+- `node --check`：`raid.js / field.js / game.js / hud.js` 全部通过。
+- `node --test tests/raid.test.mjs`：5 pass（新增“距离随移动变化”与“重复 start 不叠 HUD”）。
+- `node --test tests/raid-dom.test.mjs`：3 pass。假 DOM 回归会直接抓到 `_startCinematic` 抛错、过场不推进、HUD 叠层和距离冻结。
+- **未实机**：本会话没有浏览器/真机。手机端过场点击跳过、破门进度条、地图拖动/双指缩放、住所门口交互的实际触摸手感仍需真机确认。
+
+---
+
+## 2026-12-05 · 靶场人偶不再对激光/反光/爆炸起反应
+
+**原因**
+- 用户反馈：训练场假人被激光照到就开始跑/跳。
+- 根因不是激光本身，而是人偶在 `AISystem.update` 里的“dummy 早退”排在 `_glintDodgeUntil` 之后；一旦反光/爆炸/击倒写入这些状态，人偶会先走闪避/击退分支，绕过 dummy 逻辑。默认 `dummyMoveMode` 又是 `patrol`，看起来就像被激光“激活”。
+
+**新行为**
+- `AISystem.update` 第一行处理 `trainingDummy`：清掉 `_glintDodgeUntil / _knockdownUntil / _hitFlinch / isCrouching / targetEntity / targetPos / awareness`，然后只走 `_trainingDummyMove`，不再进入感知/战斗/闪避。
+- `_damageEnemy` 对 dummy 跳过击退、击倒、受击后仰、受击语音；仍然掉血、仍显示命中/伤害数字，方便测护具。
+- `_laserSpotted` 与两处反光检测跳过 dummy。
+- 靶场默认 `dummyMoveMode = 'still'`，人偶默认站桩；要巡逻/随机走需在靶场设置里手动选。
+
+**影响文件**
+`src/ai.js`、`src/game.js`、`tests/training-dummy.test.mjs`、`docs/wiki/Changelog.md`。
+
+**验证**
+- `node --test tests/training-dummy.test.mjs tests/content.test.mjs`：6 pass / 0 fail。
+- 需实机：训练场默认站桩；开激光照人偶，人偶不移动；用手雷炸人偶，人偶不被击飞；人偶仍可掉血/死亡/复位。
+
+---
+
+## 2026-12-05 · Phase 1：NF-17C 垂直切片（第一版可玩骨架）
+
+**原因**
+- Phase 0 已把反馈/预设/性能止血，但主模式工厂 raid 仍是“进图→杀光→撤离”的通用战斗，没有目标、门、过场和剧情闭环。
+- 需要一个 15 分钟、能从出击走到剧情钩子的垂直切片，证明方向。
+
+**新行为**
+- **切片地图**：新增 `maps/factory_slice.json`，只服务主模式剧情 raid；Straight 仍用 `maps/factory.json`。玩家从南门出生，厂房有可破坏正门、办公室隔断/保险柜、变电站。
+- **RaidDirector**：新增 `src/asaka/raid.js`。阶段：断电 → 破门/东侧缺口 → Boss → 货运单 → 撤离；三条路线由 `factory_route` 决定；撤离点在取货前锁定。
+- **目标 HUD/交互**：左上角 `#raid-objective` 显示阶段/距离；靠近目标显示 `Tab / 互动 · …`；小地图金色目标点；破门/断电/取货走 `ActionProcess`。
+- **开场过场**：3 个镜头（远景/侧后景/大门），黑边+字幕，7.6s，Space/Tab 跳过；过场期间隐藏 HUD、锁输入、不推进战斗时间。
+- **入口**：`startAsakaRaid('factory')` 进入 `factory_slice`；成功写 `factory_done` 并接 `asaka.factory_after`。DEV 控制台新增 `raid` 命令（需主模式存档）。
+
+**影响文件**
+`maps/factory_slice.json`、`src/asaka/raid.js`、`src/game.js`、`src/content.js`、`tests/raid.test.mjs`、`tests/content.test.mjs`、`docs/target/10-Phase1-实施记录.md`、`docs/wiki/Changelog.md`。
+
+**验证**
+- `node --input-type=module --check`（raid/game/content）通过。
+- `node --test tests/content.test.mjs tests/raid.test.mjs`：8 pass（含 3 条路线阶段推进、切片地图/Boss 布置）。
+- 需实机：正常/断电/排水三条路线；门体、Boss 位置、撤离锁定、过场跳过。
+- 未验证：美术、音频、真机、帧率。
+
+**兼容性**
+不改 `factory.json` 与 Straight；旧档 `factory_lead` 仍走原入口。`factory_slice` 只在新 raid 入口使用。
+
+---
+
+## 2026-12-05 · Phase 0：反馈三件套 / 硬核预设 / 性能
+
+**原因**
+- 审计确认：命中反馈只有 150ms 白 X + 材质闪；投掷警告只有一个 💣，预览圈固定 0.85m，破片不检查墙；硬核预设把状态/警告/命中/技能全关，导致“仿真=失明”；武器栏每帧重建 DOM，点击会丢。
+- 目标不是加系统，是先把“打中了/被炸了/在流血”做成立。
+
+**新行为**
+- **硬核预设**：关的是血条/弹药数/伤害数字/小地图/敌人轮廓；保留状态、警告、投掷警告、声纹、命中标记、技能与耦合条。旧硬核档做一次性迁移（`feedbackMigration`），不恢复血条/弹药/小地图。
+- **命中反馈**：枪械/近战命中喷血点；敌人短促后仰/侧倾；新增 `hit_flesh / hit_fiber / hit_plate / hit_helmet` 四类合成音；爆头从“重叠双 X”改为金色菱形圈 + 金色 X，显示时间 280ms。
+- **投掷物**：警告改为按类型图标 + 引信/距离 + 地面真实半径圈（玩家在圈内实线、圈外虚线）；玩家投掷预览使用真实 `def.radius`，同样按“在爆区内/外”切实线/虚线；破片/高爆/温压对每个目标做爆心射线遮挡，墙越近伤害/破片数越低。
+- **状态感官**：流血定时滴血声 + 屏幕边缘血色；腿部/手臂骨折走路时跛脚声 + 轻微镜头顿挫。
+- **性能**：武器栏只在槽位/当前武器/投掷物/语言变化时重建，不再每帧 `innerHTML` + 重绑 `pointerdown`。
+- **交接**：新增根目录 `AGENTS.md`、`PROMPT.md`，以及 `docs/target/` 审计文档；后续 AI 先读这些。
+
+**影响文件**
+`src/game.js`、`src/hud.js`、`src/content.js`、`src/asakaSave.js`、`src/locale/zh-CN.js`、`index.html`、`AGENTS.md`、`PROMPT.md`、`docs/wiki/Changelog.md`。
+
+**验证**
+- `node --input-type=module --check < src/game.js`（以及 `hud/content/asakaSave`）通过。
+- `node --test tests/content.test.mjs`：4 pass / 0 fail（硬核/战术预设、投掷物半径/引信、预设不加血）。
+- 需实机：硬核档进战局看状态/投掷警告；墙后 1m 与空地 1m 各炸一枚破片雷对比；连续点武器栏 20 次；中弹/爆头/骨折/流血各看一次。
+- 未验证：音频听感、移动端触控、真实帧率；均标“需实机”。
+
+**兼容性**
+旧硬核档第一次读档时迁移 `lockedGameplay` 的反馈键；不改血条/弹药/小地图。旧档的 `feedbackMigration` 缺省为 0。
+
+---
+
 ## 2026-11-29 · 第二十三轮：门能进了 / 演员必须在场 / 地图引路 / 剧情回廊
 
 **原因**

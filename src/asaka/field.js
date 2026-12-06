@@ -198,16 +198,15 @@ export const CITY_ROOMS = {
     ],
   },
   asaka_bank: {
-    id: 'asaka_bank', landmark: 'bank', x: 172, z: 21.3, w: 14, d: 18, h: 5.8,
+    id: 'asaka_bank', landmark: 'bank', x: 172, z: 21.3, w: 14, d: 18, h: 7.8,
     floor: '#4a3f2e', door: { side: 'south', width: 3.4 }, lockedUntilHome: false,
     pieces: [
       wall(-4.35, 9, 5.3, 0.4), wall(4.35, 9, 5.3, 0.4),
       wall(0, -9, 14, 0.4), wall(-7, 0, 0.4, 18), wall(7, 0, 0.4, 18),
-      prop('counter', 0, -3, 10, 1.2, 1.15, { solid: true, label: '柜台' }),
+      prop('counter', 0.8, -3, 7.5, 1.2, 1.15, { solid: true, label: '柜台' }),
       prop('desk', 0, -5.8, 5, 1.2, 0.8, { solid: true }),
       prop('desk', 0, -7.6, 3.2, 1.2, 0.8, { solid: true, label: '总经理桌' }),
       prop('file', -5.5, -7, 1.6, 1.0, 1.8, { solid: true }),
-      prop('file', 5.5, -7, 1.6, 1.0, 1.8, { solid: true }),
       prop('bench', -4.5, 5, 3.2, 1.1, 0.85, { solid: true }),
       prop('bench', 4.5, 5, 3.2, 1.1, 0.85, { solid: true }),
       prop('plant', -6, 7.5, 0.8, 0.8, 1.5, { solid: true }),
@@ -215,6 +214,16 @@ export const CITY_ROOMS = {
       prop('signboard', 0, -8.6, 7, 0.2, 1.5, { y: 2.4, text: '总经理室 · 二里缘雪乃', color: '#e0b45c' }),
       prop('lamp', -4, 0, 0.3, 0.3, 2.4), prop('lamp', 4, 0, 0.3, 0.3, 2.4),
     ],
+    // Phase 2 · 银行两层：二楼档案室 + 楼梯；一楼金库笼与读卡门。
+    upper: {
+      x: 0, z: -6, w: 12, d: 6, y: 3.0, thickness: 0.24,
+      stairs: { x: -5.0, z0: 1.8, z1: -2.95, w: 1.7, steps: 10, yTop: 3.24 },
+      card: { x: -2.0, z: -6.4, y: 3.9 },
+    },
+    vault: {
+      x: 4.15, z: -6.6, w: 3.7, d: 4.8, wallH: 2.85,
+      door: { x: 2.7, z: -6.6, w: 0.22, d: 2.2 },
+    },
   },
   asaka_temple: {
     id: 'asaka_temple', landmark: 'temple', x: -150, z: -20, w: 26, d: 28, h: 5.4,
@@ -312,6 +321,7 @@ export class FieldSystem {
     st.id = 'field-style';
     st.textContent = `
 body.field-mode #crosshair{opacity:.65}
+body.field-mode.field-combat #crosshair{opacity:1}
 body.field-mode #crosshair.pet{opacity:1;transform:translate(-50%,-50%) scale(1.1)}
 body.field-mode #crosshair.pet:after{content:'✋';position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:22px;color:#ffd98a;text-shadow:0 0 10px rgba(0,0,0,.9)}
 body.field-mode #crosshair.pet .ch-dot{display:none}
@@ -344,41 +354,68 @@ body.field-mode #minimap-container{opacity:.92}
 #field-objective .fo-main{display:flex;align-items:center;gap:10px;justify-content:center}
 #field-objective .fo-arrow{display:inline-block;font-size:16px;color:#ffd36b;text-shadow:0 0 10px rgba(255,196,80,.8);transition:transform .12s linear;transform-origin:50% 50%}
 #field-objective .fo-actions{display:flex;gap:6px;justify-content:center;margin-top:6px}
-#field-objective .fo-actions button,#field-map-btn{pointer-events:auto;padding:4px 10px;border-radius:5px;border:1px solid rgba(216,170,80,.42);background:rgba(60,44,20,.72);color:#ffe3a6;font-family:inherit;font-size:10px;letter-spacing:1px;cursor:pointer}
-#field-objective .fo-actions button:hover,#field-map-btn:hover{background:rgba(120,84,30,.82);border-color:rgba(255,216,130,.8)}
-#field-map-btn{position:absolute;right:66px;top:14px;z-index:70;display:none;padding:7px 13px;font-size:11px}
-body.field-mode #field-map-btn{display:block}
-#field-map{position:fixed;inset:0;z-index:152;display:none;align-items:center;justify-content:center;background:rgba(3,5,9,.78);backdrop-filter:blur(5px);pointer-events:auto;font-family:${FONT}}
+#field-objective .fo-actions button{pointer-events:auto;padding:4px 10px;border-radius:5px;border:1px solid rgba(216,170,80,.42);background:rgba(60,44,20,.72);color:#ffe3a6;font-family:inherit;font-size:10px;letter-spacing:1px;cursor:pointer}
+#field-objective .fo-actions button:hover{background:rgba(120,84,30,.82);border-color:rgba(255,216,130,.8)}
+/* 小地图 = 地图入口：点一下展开大地图 */
+body.field-mode #minimap-container{cursor:pointer;pointer-events:auto}
+body.field-mode #minimap-container::after{content:'点开地图';position:absolute;left:0;right:0;bottom:0;padding:2px 0;text-align:center;font:9px/1.4 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif;letter-spacing:1px;color:#e8f2ff;background:rgba(15,30,48,.72);pointer-events:none}
+#field-map{position:fixed;inset:0;z-index:152;display:none;align-items:center;justify-content:center;padding:max(10px,env(safe-area-inset-top)) 10px max(10px,env(safe-area-inset-bottom));background:rgba(3,5,9,.78);backdrop-filter:blur(5px);pointer-events:auto;font-family:${FONT}}
 #field-map.on{display:flex}
-#field-map .fm-card{width:min(980px,96vw);max-height:92vh;overflow:auto;display:grid;grid-template-columns:minmax(280px,1fr) 300px;gap:16px;padding:16px;border-radius:14px;border:1px solid rgba(216,170,80,.38);background:linear-gradient(180deg,rgba(20,18,14,.98),rgba(6,8,11,.98));box-shadow:0 30px 110px rgba(0,0,0,.8);color:#e8eef6}
+#field-map .fm-card{width:min(980px,96vw);max-height:92vh;max-height:92dvh;min-height:0;display:flex;flex-direction:column;gap:10px;padding:14px;border-radius:14px;border:1px solid rgba(216,170,80,.38);background:linear-gradient(180deg,rgba(20,18,14,.98),rgba(6,8,11,.98));box-shadow:0 30px 110px rgba(0,0,0,.8);color:#e8eef6;overflow:hidden}
+#field-map .fm-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;flex:0 0 auto}
 #field-map h3{margin:0 0 2px;font-size:17px;letter-spacing:4px;color:#ffe0a0}
-#field-map .fm-sub{font-size:9px;letter-spacing:2px;color:#8fa3b6}
-#field-map canvas{width:100%;height:auto;border-radius:9px;border:1px solid rgba(150,190,230,.2);background:#0d1117}
-#field-map .fm-side{display:flex;flex-direction:column;gap:6px;min-width:0}
-#field-map .fm-dest{text-align:left;padding:8px 10px;border-radius:6px;border:1px solid rgba(150,190,230,.2);background:rgba(24,36,50,.55);color:#d9e8f5;font-family:inherit;font-size:11px;cursor:pointer;line-height:1.4}
+#field-map .fm-sub{font-size:9px;letter-spacing:1.5px;line-height:1.5;color:#8fa3b6}
+#field-map .fm-close{flex:none;min-height:38px;padding:6px 14px;border-radius:8px;border:1px solid rgba(255,204,120,.45);background:rgba(60,44,20,.7);color:#ffe3a6;font-family:inherit;font-size:12px;letter-spacing:1px;cursor:pointer;touch-action:manipulation}
+#field-map .fm-close:hover{background:rgba(120,84,30,.82)}
+#field-map .fm-canvas-wrap{position:relative;flex:0 0 auto;min-height:0;width:min(100%,640px,58vh);margin:0 auto;aspect-ratio:1}
+#field-map canvas{display:block;width:100%;height:100%;border-radius:9px;border:1px solid rgba(150,190,230,.2);background:#0d1117;touch-action:none;cursor:grab}
+#field-map canvas:active{cursor:grabbing}
+#field-map .fm-tools{position:absolute;right:8px;top:8px;display:flex;gap:6px}
+#field-map .fm-tools button{min-width:34px;min-height:34px;padding:4px 9px;border-radius:7px;border:1px solid rgba(150,190,230,.35);background:rgba(10,16,24,.82);color:#d9e8f5;font-family:inherit;font-size:13px;cursor:pointer;touch-action:manipulation}
+#field-map .fm-tools button:hover{border-color:rgba(255,210,120,.6);color:#ffecc4}
+#field-map .fm-side{flex:0 1 auto;min-height:0;display:flex;flex-direction:column;gap:6px;overflow:hidden}
+#field-map #field-map-dests{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:6px;overflow-y:auto;min-height:0;padding-right:2px;touch-action:pan-y}
+#field-map .fm-dest{text-align:left;padding:8px 10px;border-radius:6px;border:1px solid rgba(150,190,230,.2);background:rgba(24,36,50,.55);color:#d9e8f5;font-family:inherit;font-size:11px;cursor:pointer;line-height:1.4;touch-action:manipulation}
 #field-map .fm-dest:hover{border-color:rgba(255,210,120,.55);color:#ffecc4;background:rgba(70,52,22,.45)}
 #field-map .fm-dest b{display:block;color:#ffe0a0;font-weight:700}
 #field-map .fm-dest small{color:#8fa3b6;font-size:9px}
-#field-map .fm-close{padding:8px 14px;border-radius:6px;border:1px solid rgba(160,180,200,.3);background:rgba(30,40,50,.5);color:#cfdae6;font-family:inherit;font-size:11px;cursor:pointer;margin-top:4px}
 #field-fade{position:fixed;inset:0;z-index:9998;background:#000;opacity:0;pointer-events:none;transition:opacity .26s ease}
 #field-fade.on{opacity:1}
-@media (max-width:720px){#field-map .fm-card{grid-template-columns:1fr;padding:12px}#field-map .fm-side{max-height:34vh;overflow-y:auto}}
+@media (max-width:720px){
+  #field-map{padding:6px}
+  #field-map .fm-card{width:100%;height:100%;max-height:none;padding:10px}
+  #field-map .fm-title .fm-sub{font-size:8px;letter-spacing:1px}
+  #field-map h3{font-size:15px;letter-spacing:3px}
+  #field-map .fm-canvas-wrap{flex:0 0 auto;width:min(100%,52vh);max-width:none}
+  #field-map .fm-side{flex:1 1 auto;overflow:hidden}
+  #field-map #field-map-dests{grid-template-columns:1fr 1fr;gap:5px}
+  #field-map .fm-dest{padding:7px 8px;font-size:10px}
+  #field-map .fm-dest small{font-size:8px}
+}
+@media (max-width:900px){
+  #field-prompt{bottom:19vh;max-width:92vw}
+  #field-prompt .fp-key{display:none}
+  #field-prompt button{padding:10px 18px;font-size:13px;min-height:42px}
+}
 `;
     document.head.appendChild(st);
   }
 
   // ===================== 挂载 / 卸载 =====================
-  attach(world) {
+  attach(world, opts = {}) {
     if (!world) return;
     this.detach();
     this._pausedForChoice = false;
     this.world = world;
     this.mapId = world.mapId;
     world.field = this;
-    world.peaceful = true;
+    this._combat = !!opts.combat;
+    if (!this._combat) world.peaceful = true;
     this._buildUI();
-    if (this.elMapBtn) this.elMapBtn.style.display = this.mapId === 'asaka_city' ? 'block' : 'none';
+    this.cityDoors = {};
+    // ★ 地图入口就是右上角小地图本身；不再有独立“地图 / 引路”按钮。
     document.body.classList.add('field-mode');
+    document.body.classList.toggle('field-combat', !!this._combat);
     this._saveFog = world.engine.renderer.scene.fog;
     this._saveClear = world.engine.renderer.getClearColor(new THREE.Color()).getHex();
     const interior = INTERIORS[this.mapId];
@@ -388,21 +425,27 @@ body.field-mode #field-map-btn{display:block}
     } else {
       this._attachCity(world.layout && world.layout.city);
     }
-    // 本次现场已经建立，立刻按当前任务刷新一次目标。
-    if (this.app && this.app.refreshFieldObjective) {
+    // 战斗态（出战）：城市视觉/房间保留，但不挂剧情目标/任务箭头。
+    if (!this._combat && this.app && this.app.refreshFieldObjective) {
       try { this.app.refreshFieldObjective(); } catch (e) { console.warn('[Field] objective', e); }
     }
+    if (this._combat && this.elObjective) this.elObjective.classList.remove('on');
   }
 
   detach() {
     document.body.classList.remove('field-mode');
+    document.body.classList.remove('field-combat');
     if (this.elMap) this.elMap.classList.remove('on');
     if (this.elFade) this.elFade.classList.remove('on');
     this._mapPaused = false;
     if (this.world && this.world.player && this.world.player.mesh) this.world.player.mesh.visible = false;
     if (this.el && this.el.parentNode) this.el.parentNode.removeChild(this.el);
     this.el = null; this.elPrompt = null; this.elObjective = null; this.elChoice = null;
-    this.elMap = null; this.elMapCanvas = null; this.elMapDests = null; this.elMapBtn = null; this.elArrow = null; this.elFade = null;
+    this.elMap = null; this.elMapCanvas = null; this.elMapDests = null; this.elArrow = null; this.elFade = null;
+    this._mapView = null; this._mapDrag = null;
+    this._combat = false;
+    this.bankVaultDoor = null; this.bankRecordCard = null; this.bankRecordGlow = null;
+    this.cityDoors = {};
     this.stations = []; this.npcs = []; this.civilians = [];
     this.nearestStation = null;
     this.currentRoom = null; this.roomDoors = {}; this.roomNpcs = {}; this._lastRoomId = null;
@@ -441,26 +484,42 @@ body.field-mode #field-map-btn{display:block}
         <div id="field-objective">
           <div class="fo-k">当前目标</div>
           <div class="fo-main"><span class="fo-arrow">➤</span><div><div class="fo-t"></div><div class="fo-d"></div></div></div>
-          <div class="fo-actions"><button type="button" data-fo="map">地图 F3</button><button type="button" data-fo="guide">引路 F7</button></div>
+          <div class="fo-actions"><button type="button" data-fo="guide">引路 F7</button></div>
         </div>
-        <button type="button" id="field-map-btn">地图 / 引路 · F3</button>
-        <div id="field-prompt"><div class="fp-ico">◈</div><div><div class="fp-label"></div><div class="fp-key">Tab / 点击按钮</div></div><button type="button" id="field-action-btn">互动</button></div>
+        <div id="field-prompt"><div class="fp-ico">◈</div><div><div class="fp-label"></div><div class="fp-key">点这里 / Tab</div></div><button type="button" id="field-action-btn">互动</button></div>
         <div id="field-choice"><div class="fc-card"><div class="fc-k">ASAKA · FIELD</div><h3></h3><p></p><div class="fc-opts"></div><div class="fc-foot"></div></div></div>
-        <div id="field-map"><div class="fm-card">
-          <div>
-            <h3>城北街区</h3>
-            <div class="fm-sub">ASAKA · CITY MAP　金色为目标，青色是队友</div>
-            <canvas id="field-map-canvas" width="640" height="640"></canvas>
+        <div id="field-map" aria-label="城北街区地图">
+          <div class="fm-card">
+            <div class="fm-head">
+              <div class="fm-title">
+                <h3>城北街区</h3>
+                <div class="fm-sub">按住拖动 · 滚轮/双指缩放 · 金色为目标，青色是队友</div>
+              </div>
+              <button type="button" class="fm-close" id="field-map-close" aria-label="关闭地图">✕ 关闭</button>
+            </div>
+            <div class="fm-canvas-wrap">
+              <canvas id="field-map-canvas" width="640" height="640"></canvas>
+              <div class="fm-tools" role="group" aria-label="地图缩放">
+                <button type="button" data-fm-view="in" aria-label="放大地图">＋</button>
+                <button type="button" data-fm-view="out" aria-label="缩小地图">−</button>
+                <button type="button" data-fm-view="fit" aria-label="回到全图">全图</button>
+              </div>
+            </div>
+            <div class="fm-side">
+              <div class="fm-sub">点地点即可引路到门口/附近（剧情点会落在门外）</div>
+              <div id="field-map-dests"></div>
+            </div>
           </div>
-          <div class="fm-side">
-            <div class="fm-sub" style="margin-bottom:2px">选择地点后可直接前往附近（剧情点会落在门外）</div>
-            <div id="field-map-dests"></div>
-            <button type="button" class="fm-close" id="field-map-close">关闭地图</button>
-          </div>
-        </div></div>
+        </div>
         <div id="field-fade"></div>`;
       document.body.appendChild(root);
       root.querySelector('#field-action-btn')?.addEventListener('click', (ev) => {
+        ev.preventDefault(); ev.stopPropagation();
+        if (this.world && this.world._interactNearest) this.world._interactNearest();
+      });
+      // ★ 移动端没有 Tab：整条提示条都可以点。
+      root.querySelector('#field-prompt')?.addEventListener('pointerdown', (ev) => {
+        if (ev.target && ev.target.closest && ev.target.closest('#field-action-btn')) return;
         ev.preventDefault(); ev.stopPropagation();
         if (this.world && this.world._interactNearest) this.world._interactNearest();
       });
@@ -470,25 +529,27 @@ body.field-mode #field-map-btn{display:block}
       root.querySelector('#field-map-close')?.addEventListener('click', (ev) => {
         ev.preventDefault(); ev.stopPropagation(); this.closeMap();
       });
+      // 点遮罩关闭：卡片四周留了 padding，手机上也能一键退出。
       root.querySelector('#field-map')?.addEventListener('pointerdown', (ev) => {
         if (ev.target && ev.target.id === 'field-map') this.closeMap();
       });
       for (const btn of root.querySelectorAll('[data-fo]')) {
         btn.addEventListener('click', (ev) => {
           ev.preventDefault(); ev.stopPropagation();
-          if (btn.dataset.fo === 'map') this.openMap();
           if (btn.dataset.fo === 'guide') this.guideToObjective();
         });
       }
-      root.querySelector('#field-map-btn')?.addEventListener('click', (ev) => {
-        ev.preventDefault(); ev.stopPropagation();
-        this.openMap();
-      });
-      // ★ PC 在指针锁定状态下点不到 HUD：F3 是地图/引路的键盘入口。
+      this._bindMapGestures(root);
+      // ★ PC 在指针锁定状态下点不到 HUD：F3 是地图的键盘入口（手机直接点小地图）。
       if (!this._boundMapKey) {
         this._boundMapKey = true;
         window.addEventListener('keydown', (ev) => {
           if (!ev) return;
+          if (ev.key === 'Escape' && this.elMap && this.elMap.classList.contains('on')) {
+            ev.preventDefault(); ev.stopPropagation();
+            this.closeMap();
+            return;
+          }
           if (ev.key === 'F7') {
             if (!this.isActive() || !this.world || this.world._storyPlaying) return;
             ev.preventDefault(); ev.stopPropagation();
@@ -511,7 +572,6 @@ body.field-mode #field-map-btn{display:block}
     this.elMap = root.querySelector('#field-map');
     this.elMapCanvas = root.querySelector('#field-map-canvas');
     this.elMapDests = root.querySelector('#field-map-dests');
-    this.elMapBtn = root.querySelector('#field-map-btn');
     this.elArrow = root.querySelector('.fo-arrow');
     this.elFade = root.querySelector('#field-fade');
   }
@@ -571,10 +631,180 @@ body.field-mode #field-map-btn{display:block}
     return out;
   }
 
-  _mapPoint(x, z, size, pad) {
+  _mapViewState() {
+    if (!this._mapView) this._mapView = { zoom: 1, panX: 0, panY: 0 };
+    return this._mapView;
+  }
+
+  _mapScale(size, pad) {
     const mapSize = this.world && this.world.mapSpec ? (this.world.mapSpec.size || 480) : 480;
-    const s = (size - pad * 2) / mapSize;
-    return { x: size / 2 + x * s, y: size / 2 + z * s, s };
+    return ((size - pad * 2) / mapSize) * this._mapViewState().zoom;
+  }
+
+  _mapPoint(x, z, size, pad) {
+    const v = this._mapViewState();
+    const s = this._mapScale(size, pad);
+    return { x: size / 2 + v.panX + x * s, y: size / 2 + v.panY + z * s, s };
+  }
+
+  _clampMapPan() {
+    const cv = this.elMapCanvas;
+    if (!cv) return;
+    const v = this._mapViewState();
+    const size = cv.width || 640;
+    const pad = 16;
+    const lim = Math.max(0, (size / 2 - pad) * (v.zoom - 1));
+    v.panX = Math.max(-lim, Math.min(lim, v.panX));
+    v.panY = Math.max(-lim, Math.min(lim, v.panY));
+  }
+
+  _setMapZoom(next, ax, ay) {
+    const v = this._mapViewState();
+    const z0 = v.zoom;
+    v.zoom = Math.max(1, Math.min(4, Number(next) || 1));
+    const cv = this.elMapCanvas;
+    if (cv && Number.isFinite(ax) && Number.isFinite(ay)) {
+      // 以手指/鼠标位置为缩放中心：先按旧比例求该点世界坐标，再反推新 pan。
+      const size = cv.width || 640;
+      const pad = 16;
+      const mapSize = this.world && this.world.mapSpec ? (this.world.mapSpec.size || 480) : 480;
+      const s0 = (size - pad * 2) / mapSize * z0;
+      const wx = (ax - size / 2 - v.panX) / s0;
+      const wy = (ay - size / 2 - v.panY) / s0;
+      const s1 = (size - pad * 2) / mapSize * v.zoom;
+      v.panX = ax - size / 2 - wx * s1;
+      v.panY = ay - size / 2 - wy * s1;
+    }
+    this._clampMapPan();
+    this._drawMap();
+  }
+
+  _mapWorldAt(clientX, clientY) {
+    const cv = this.elMapCanvas;
+    if (!cv) return null;
+    const rect = cv.getBoundingClientRect();
+    const x = (clientX - rect.left) * (cv.width / (rect.width || 1));
+    const y = (clientY - rect.top) * (cv.height / (rect.height || 1));
+    const size = cv.width;
+    const pad = 16;
+    const mapSize = (this.world && this.world.mapSpec && this.world.mapSpec.size) || 480;
+    const v = this._mapViewState();
+    const s = (size - pad * 2) / mapSize * v.zoom;
+    return { x: (x - size / 2 - v.panX) / s, z: (y - size / 2 - v.panY) / s };
+  }
+
+  _bindMapGestures(root) {
+    const cv = root.querySelector('#field-map-canvas');
+    if (!cv || cv._fmGestures) return;
+    cv._fmGestures = true;
+    const pointers = new Map();
+    let drag = null;
+    let pinch = null;
+
+    const toCanvas = (dx, dy) => {
+      const rect = cv.getBoundingClientRect();
+      const kx = rect && rect.width ? cv.width / rect.width : 1;
+      const ky = rect && rect.height ? cv.height / rect.height : 1;
+      return { dx: dx * kx, dy: dy * ky, kx, ky };
+    };
+
+    cv.addEventListener('pointerdown', (ev) => {
+      ev.preventDefault(); ev.stopPropagation();
+      try { cv.setPointerCapture(ev.pointerId); } catch (_) {}
+      pointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+      if (pointers.size === 1) {
+        const v = this._mapViewState();
+        drag = { id: ev.pointerId, x: ev.clientX, y: ev.clientY, panX: v.panX, panY: v.panY, moved: 0 };
+        pinch = null;
+      } else if (pointers.size === 2) {
+        drag = null;
+        const [a, b] = [...pointers.values()];
+        const v = this._mapViewState();
+        pinch = {
+          d: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)),
+          zoom: v.zoom,
+          cx: (a.x + b.x) / 2,
+          cy: (a.y + b.y) / 2,
+        };
+      }
+    });
+
+    cv.addEventListener('pointermove', (ev) => {
+      if (!pointers.has(ev.pointerId)) return;
+      ev.preventDefault();
+      pointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+      const v = this._mapViewState();
+      if (pointers.size >= 2 && pinch) {
+        const [a, b] = [...pointers.values()];
+        const d = Math.max(1, Math.hypot(a.x - b.x, a.y - b.y));
+        const rect = cv.getBoundingClientRect();
+        const cx = ((a.x + b.x) / 2 - rect.left) * (cv.width / (rect.width || 1));
+        const cy = ((a.y + b.y) / 2 - rect.top) * (cv.height / (rect.height || 1));
+        this._setMapZoom(pinch.zoom * (d / pinch.d), cx, cy);
+        return;
+      }
+      if (drag && drag.id === ev.pointerId) {
+        const p = toCanvas(ev.clientX - drag.x, ev.clientY - drag.y);
+        v.panX = drag.panX + p.dx;
+        v.panY = drag.panY + p.dy;
+        drag.moved = Math.max(drag.moved || 0, Math.abs(p.dx) + Math.abs(p.dy));
+        this._clampMapPan();
+        this._drawMap();
+      }
+    });
+
+    const release = (ev) => {
+      const wasDrag = drag && drag.id === ev.pointerId ? drag : null;
+      pointers.delete(ev.pointerId);
+      if (pointers.size === 0) {
+        drag = null; pinch = null;
+        // 轻点地图 = 放/清标点；拖动/双指不触发。
+        if (wasDrag && (wasDrag.moved || 0) < 6 && this.world) {
+          const p = this._mapWorldAt(ev.clientX, ev.clientY);
+          if (p) {
+            const old = this.world._userWaypoint;
+            if (old && Math.hypot(old.x - p.x, old.z - p.z) < 2) this.world._userWaypoint = null;
+            else this.world._userWaypoint = { x: p.x, z: p.z };
+            this._drawMap();
+          }
+        }
+      } else if (pointers.size === 1) {
+        const [id, pt] = [...pointers.entries()][0];
+        const v = this._mapViewState();
+        drag = { id, x: pt.x, y: pt.y, panX: v.panX, panY: v.panY, moved: 0 };
+        pinch = null;
+      }
+    };
+    cv.addEventListener('pointerup', release);
+    cv.addEventListener('pointercancel', release);
+
+    cv.addEventListener('wheel', (ev) => {
+      ev.preventDefault(); ev.stopPropagation();
+      const rect = cv.getBoundingClientRect();
+      const cx = (ev.clientX - rect.left) * (cv.width / (rect.width || 1));
+      const cy = (ev.clientY - rect.top) * (cv.height / (rect.height || 1));
+      this._setMapZoom(this._mapViewState().zoom * (ev.deltaY < 0 ? 1.18 : 0.85), cx, cy);
+    }, { passive: false });
+
+    // 缩放按钮
+    const tools = root.querySelector('.fm-tools');
+    if (tools) {
+      tools.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+      tools.querySelectorAll('button').forEach(btn => {
+        btn.addEventListener('click', (ev) => {
+          ev.preventDefault(); ev.stopPropagation();
+          const act = btn.dataset.fmView;
+          if (act === 'fit') {
+            this._mapView = { zoom: 1, panX: 0, panY: 0 };
+            this._drawMap();
+          } else {
+            const cv2 = this.elMapCanvas;
+            const cx = cv2 ? cv2.width / 2 : 0;
+            this._setMapZoom(this._mapViewState().zoom * (act === 'in' ? 1.3 : 0.77), cx, cx);
+          }
+        });
+      });
+    }
   }
 
   _drawMap() {
@@ -585,10 +815,15 @@ body.field-mode #field-map-btn{display:block}
     const size = canvas.width;
     const pad = 16;
     const mapSize = w.mapSpec ? (w.mapSpec.size || 480) : 480;
-    const scale = (size - pad * 2) / mapSize;
+    const scale = this._mapScale(size, pad);
+    // 地图外面压暗，缩放到 2x 以上时明确“这是放大后的局部”。
     ctx.clearRect(0, 0, size, size);
-    ctx.fillStyle = '#0d1117';
+    ctx.fillStyle = '#07090c';
     ctx.fillRect(0, 0, size, size);
+    const v = this._mapViewState();
+    const origin = this._mapPoint(-mapSize / 2, -mapSize / 2, size, pad);
+    ctx.fillStyle = '#0d1117';
+    ctx.fillRect(origin.x, origin.y, mapSize * scale, mapSize * scale);
     // 网格
     ctx.strokeStyle = 'rgba(120,150,180,.08)';
     ctx.lineWidth = 1;
@@ -676,6 +911,15 @@ body.field-mode #field-map-btn{display:block}
       ctx.strokeStyle = 'rgba(0,0,0,.85)'; ctx.lineWidth = 1.4; ctx.stroke();
       ctx.restore();
     }
+    // 用户标点
+    if (w._userWaypoint) {
+      const q = this._mapPoint(w._userWaypoint.x, w._userWaypoint.z, size, pad);
+      ctx.strokeStyle = '#ffe08a'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(q.x, q.y, 9, 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(q.x, q.y - 14); ctx.lineTo(q.x, q.y + 14);
+      ctx.moveTo(q.x - 14, q.y); ctx.lineTo(q.x + 14, q.y); ctx.stroke();
+    }
+
     // 北
     ctx.fillStyle = '#8fa3b6';
     ctx.font = '12px ui-monospace,monospace';
@@ -704,6 +948,7 @@ body.field-mode #field-map-btn{display:block}
 
   openMap() {
     if (!this.world || !this.elMap) return false;
+    if (this._combat) return false; // 战斗态走 HUD 战术地图
     if (this.world._storyPlaying) return false;
     if (this.mapId !== 'asaka_city') {
       if (this.world._hint) this.world._hint('这间屋子里没有街区地图。出去再看。', 'y');
@@ -712,15 +957,18 @@ body.field-mode #field-map-btn{display:block}
     if (this.world.running && !this.world.paused) {
       try { this.world.pause(); this._mapPaused = true; } catch (_) { this._mapPaused = false; }
     }
+    // 每次打开回到全图：缩小/拖动状态不跨次保留，避免“打开就是一张糊脸的大图”。
+    this._mapView = { zoom: 1, panX: 0, panY: 0 };
     this._renderMapDestinations();
-    this._drawMap();
     this.elMap.classList.add('on');
+    this._drawMap();
     if (document.pointerLockElement) { try { document.exitPointerLock(); } catch (_) {} }
     return true;
   }
 
   closeMap() {
     if (this.elMap) this.elMap.classList.remove('on');
+    this._mapDrag = null;
     if (this._mapPaused && this.world) {
       this._mapPaused = false;
       try { this.world.resume(); } catch (_) {}
@@ -969,21 +1217,24 @@ body.field-mode #field-map-btn{display:block}
     // 装饰平民
     safe('街面平民', () => {
       const anchors = (city && city.civilians) || [];
+      // ★ 全部用真实可命中的平民实体，不再放“胶囊+球”的装饰人。
       for (const a of anchors) {
-        try { this._spawnCivilian(a.x, a.z); } catch (e) { console.warn('[Field] 平民跳过', e); }
+        try { this._spawnCivilianEntity('路人', a.x, a.z); } catch (e) { console.warn('[Field] 平民跳过', e); }
       }
     });
     // 剧情 NPC 与交互站点：必须比装饰更早、更独立地建立。
     safe('交互站点', () => this._cityStations());
-    safe('剧情NPC', () => this._cityNpcs());
+    if (!this._combat) safe('剧情NPC', () => this._cityNpcs());
     // ★ 大地图内嵌房间：拆掉地标整块盒子，换成可走进去的外墙 + 门洞 + 家具。
     safe('房间', () => this._attachCityRooms(city));
     // 房间里的常驻 NPC / 平民
-    safe('室内NPC', () => this._spawnRoomNpcs());
-    safe('城市人群', () => this._spawnCityCrowd(city));
+    if (!this._combat) {
+      safe('室内NPC', () => this._spawnRoomNpcs());
+      safe('城市人群', () => this._spawnCityCrowd(city));
+    }
     safe('住所门锁', () => this.syncCityDoor('asaka_home'));
     // 最后再兜一次底：任何条件下，接头/后续剧情需要的演员都必须存在。
-    safe('剧情演员兜底', () => this._ensureStoryNpcs());
+    if (!this._combat) safe('剧情演员兜底', () => this._ensureStoryNpcs());
   }
 
   // ★ 演员兜底：旧存档可能“队伍已入队但剧情没看完”或“房子已买但接头未完成”。
@@ -1027,6 +1278,9 @@ body.field-mode #field-map-btn{display:block}
       if (o.isGridHelper || o.type === 'GridHelper') o.visible = false;
       if (o.isMesh && o.geometry && o.geometry.type === 'PlaneGeometry' && o.rotation.x < -1.4) {
         if (o.material && o.material.color) o.material.color.set(groundColor);
+        // ★ 世界时钟会用 baseColor 重新乘亮度；现场换地面材质时必须同步基准色，
+        //   否则时钟会拿“默认灰地板”的旧基准把沥青压暗成另一种颜色。
+        if (o.userData) o.userData.baseColor = new THREE.Color(groundColor);
         if (o.material) { o.material.roughness = 0.95; o.material.metalness = 0.02; }
       }
     });
@@ -1092,18 +1346,19 @@ body.field-mode #field-map-btn{display:block}
 
   _cityStations() {
     const st = [];
-    st.push({ id: 'city_office', x: ASAKA_SITES.officeDoor.x, z: ASAKA_SITES.officeDoor.z, r: 6, label: '进入 · Asaka 土地管理部', icon: '🚪', action: 'city.office' });
-    st.push({ id: 'city_temple', x: ASAKA_SITES.templeDoor.x, z: ASAKA_SITES.templeDoor.z, r: 6, label: '进入 · Asaka 神庙', icon: '⛩', action: 'city.temple' });
-    st.push({ id: 'city_bank', x: ASAKA_SITES.bankDoor.x, z: ASAKA_SITES.bankDoor.z, r: 5.6, label: '进入 · 大陆银行 城北支行', icon: '🏦', action: 'city.bank' });
+    st.push({ id: 'city_office', x: ASAKA_SITES.officeDoor.x, z: ASAKA_SITES.officeDoor.z, r: 6, label: '开门 · Asaka 土地管理部', icon: '🚪', action: 'city.office' });
+    st.push({ id: 'city_temple', x: ASAKA_SITES.templeDoor.x, z: ASAKA_SITES.templeDoor.z, r: 6, label: '开门 · Asaka 神庙', icon: '⛩', action: 'city.temple' });
+    st.push({ id: 'city_bank', x: ASAKA_SITES.bankDoor.x, z: ASAKA_SITES.bankDoor.z, r: 5.6, label: '开门 · 大陆银行 城北支行', icon: '🏦', action: 'city.bank' });
     st.push({ id: 'city_buwen', x: ASAKA_SITES.buwenYard.x, z: ASAKA_SITES.buwenYard.z, r: 5, label: '城东废车场', icon: '🔧', action: 'city.buwen' });
     // ★ 住所是地图里的一栋建筑，不是大厅菜单项：没买房时门锁着，买了就能进。
-    st.push({ id: 'city_home', x: ASAKA_SITES.homeDoor.x, z: ASAKA_SITES.homeDoor.z, r: 6, label: '住所大门', icon: '🚪', action: 'city.home' });
+    //   半径给到 8m：手机端不需要贴着门缝找 6m 判定点。
+    st.push({ id: 'city_home', x: ASAKA_SITES.homeDoor.x, z: ASAKA_SITES.homeDoor.z, r: 8, label: '开门 · 城北旧仓库住所', icon: '🚪', action: 'city.home' });
     // 城南检查线：可读的告示，给玩家一个“这是主世界”的锚点
     st.push({ id: 'city_gate', x: 0, z: 214, r: 4, label: '城南检查线告示', icon: '📜', action: 'city.notice' });
     // ★ 室内设施站点：直接挂到大地图房间的世界坐标，不再靠传送进小地图。
     const R = CITY_ROOMS;
     const home = R.asaka_home;
-    st.push({ id: 'home_door', x: home.x, z: home.z + home.d / 2 - 0.6, r: 3.4, label: '大门 · 已反锁', icon: '🚪', action: 'home.door' });
+    st.push({ id: 'home_door', x: home.x, z: home.z + home.d / 2 - 0.6, r: 4.2, label: '大门 · 已反锁', icon: '🚪', action: 'home.door' });
     st.push({ id: 'home_stash', x: home.x - 8, z: home.z + 7, r: 2.6, label: '大箱子 · 仓库', icon: '🧰', action: 'home.stash' });
     st.push({ id: 'home_terminal', x: home.x + 7, z: home.z - 5.6, r: 2.6, label: '终端', icon: '💻', action: 'home.terminal' });
     st.push({ id: 'home_crew', x: home.x + 9.5, z: home.z + 5, r: 2.6, label: '战术板 · 队伍', icon: '📋', action: 'home.crew' });
@@ -1111,10 +1366,29 @@ body.field-mode #field-map-btn{display:block}
     const office = R.asaka_office;
     st.push({ id: 'office_clerk', x: office.x, z: office.z - 3.6, r: 3.2, label: '办事窗口', icon: '🖋', action: 'office.clerk' });
     const bank = R.asaka_bank;
-    st.push({ id: 'bank_teller', x: bank.x, z: bank.z - 1.2, r: 2.8, label: '柜台 · 业务', icon: '💰', action: 'bank.teller' });
-    st.push({ id: 'bank_yukino', x: bank.x, z: bank.z - 7.6, r: 2.8, label: '总经理 · 二里缘雪乃', icon: '👤', action: 'bank.yukino' });
+    st.push({ id: 'bank_teller', x: bank.x, z: bank.z - 1.2, r: 2.8, maxY: 2.8, label: '柜台 · 业务', icon: '💰', action: 'bank.teller' });
+    st.push({ id: 'bank_yukino', x: bank.x + 2.0, z: bank.z - 6.2, r: 3.0, minY: 2.7, label: '二楼 · 总经理 · 二里缘雪乃', icon: '👤', action: 'bank.yukino' });
+    // Phase 2 · 银行二楼档案室 / 一楼金库读卡门。
+    st.push({
+      id: 'bank_records', x: bank.x + bank.upper.card.x, z: bank.z + bank.upper.card.z,
+      r: 2.9, minY: 2.7, label: '二楼 · 档案桌', icon: '🗄', action: 'bank.records',
+    });
+    st.push({
+      id: 'bank_vault', x: bank.x + bank.vault.door.x, z: bank.z + bank.vault.door.z,
+      r: 2.8, maxY: 2.6, label: '金库门 · 读卡器', icon: '🔐', action: 'bank.vault',
+    });
     const temple = R.asaka_temple;
     st.push({ id: 'temple_altar', x: temple.x, z: temple.z - 6.4, r: 3.2, label: '供坛 · 献上 Assee', icon: '🕯', action: 'temple.altar' });
+    // ★ 据点占领：三个可争夺控制点。清空守军后站在圈内自动占领。
+    const caps = (this.app && this.app.asakaSave && this.app.asakaSave.data && this.app.asakaSave.data.outposts) || {};
+    for (const o of (ASAKA_SITES.outposts || [])) {
+      const owned = caps[o.id] === 'player';
+      st.push({
+        id: 'outpost_' + o.id, x: o.x, z: o.z, r: 5.2,
+        label: owned ? ('已占领 · ' + o.label) : ('争夺据点 · ' + o.label),
+        icon: owned ? '🏴' : '⚑', action: 'outpost.' + o.id,
+      });
+    }
     this.stations = st;
   }
 
@@ -1366,6 +1640,9 @@ body.field-mode #field-map-btn{display:block}
       }
     }
     if (collision.length) w._buildFromLayout({ obstacles: collision });
+    // Phase 2：银行二楼 + 一楼金库笼。
+    if (room.upper) { try { this._buildRoomUpper(room); } catch (e) { console.error('[Field] 银行二楼构建失败', e); } }
+    if (room.vault) { try { this._buildRoomVault(room); } catch (e) { console.error('[Field] 银行金库构建失败', e); } }
     // 顶灯：室内必须有暖光，否则走进去像掉进黑盒
     const lamp = new THREE.PointLight(room.id === 'asaka_temple' ? 0xffb56a : 0xffd9a0, 26, Math.max(room.w, room.d) * 1.1, 2);
     lamp.position.set(room.x, room.h - 0.7, room.z);
@@ -1374,6 +1651,219 @@ body.field-mode #field-map-btn{display:block}
     this.roomDoors[room.id] = Object.assign(this.roomDoors[room.id] || {}, this._doorGeom(room));
     // ★ 门框/门楣/门牌：开口不等于“门”，玩家需要看见一扇真的门。
     this._buildDoorFrame(room);
+    // ★ 真实门板：关闭时挡路，互动后旋转打开；不是传送。
+    try { this._buildRoomDoor(room); } catch (e) { console.error('[Field] 门板构建失败', room.id, e); }
+  }
+
+  _buildRoomDoor(room) {
+    const w = this.world;
+    if (!w) return;
+    const dg = this.roomDoors[room.id] || this._doorGeom(room);
+    const isEast = room.door.side === 'east';
+    const width = Math.max(2.2, room.door.width || 3);
+    const group = new THREE.Group();
+    let hingeX, hingeZ, panelW, panelD;
+    if (isEast) {
+      hingeX = dg.x; hingeZ = dg.z - width / 2;
+      panelW = 0.14; panelD = width;
+    } else {
+      hingeX = dg.x - width / 2; hingeZ = dg.z;
+      panelW = width; panelD = 0.14;
+    }
+    group.position.set(hingeX, 0, hingeZ);
+    const panel = new THREE.Mesh(
+      new THREE.BoxGeometry(panelW, 2.55, panelD),
+      new THREE.MeshStandardMaterial({ color: room.id === 'asaka_home' ? 0x4a3a2c : 0x3f3a33, roughness: 0.82, metalness: 0.08 })
+    );
+    panel.position.set(isEast ? 0 : width / 2, 1.275, isEast ? width / 2 : 0);
+    group.add(panel);
+    // 门把手/横杆
+    const handle = new THREE.Mesh(
+      new THREE.BoxGeometry(isEast ? 0.08 : 0.5, 0.08, isEast ? 0.5 : 0.08),
+      new THREE.MeshStandardMaterial({ color: 0xc9a45c, roughness: 0.4, metalness: 0.8 })
+    );
+    handle.position.set(
+      isEast ? 0.08 : width * 0.82,
+      1.15,
+      isEast ? width * 0.82 : 0.08
+    );
+    group.add(handle);
+    w.engine.renderer.scene.add(group);
+    const before = w.obstacles.length;
+    const block = isEast
+      ? { x: dg.x, z: dg.z, w: 0.24, d: width, yMin: 0, yMax: 2.55 }
+      : { x: dg.x, z: dg.z, w: width, d: 0.24, yMin: 0, yMax: 2.55 };
+    w._buildFromLayout({ obstacles: [Object.assign(block, { type: 'building', noMesh: true, noPoi: true })] });
+    const obs = w.obstacles[before] || null;
+    this.cityDoors[room.id] = {
+      group, panel, obs,
+      open: false,
+      target: 0,
+      openAngle: isEast ? -Math.PI / 2 : Math.PI / 2,
+      locked: false,
+      room,
+    };
+  }
+
+  // 由 fieldAction 调用：开门/身份识别失败。返回 true 表示门已经开。
+  openRoomDoor(roomId) {
+    const d = this.cityDoors && this.cityDoors[roomId];
+    if (!d) return false;
+    if (d.open) return true;
+    if (d.locked) {
+      if (this.world && this.world._hint) this.world._hint('身份识别未通过。', 'r');
+      return false;
+    }
+    d.open = true;
+    d.target = d.openAngle;
+    try {
+      if (d.obs) {
+        if (d.obs.body) this.world.physics.remove(d.obs.body);
+        this.world.obstacles = this.world.obstacles.filter(o => o !== d.obs);
+        d.obs = null;
+      }
+    } catch (_) {}
+    if (this.world && this.world._log) this.world._log('门开了。', 'y');
+    return true;
+  }
+
+
+  // Phase 2 · 银行二楼：楼板 + 楼梯 + 档案桌 + 栏杆。
+  // 楼梯是真实阶梯（0.32m/级），玩家用现有翻越/攀爬逻辑走上去，不是传送。
+  _buildRoomUpper(room) {
+    const w = this.world;
+    const scene = w.engine.renderer.scene;
+    const u = room.upper;
+    const top = u.y + u.thickness;
+    const slabMat = new THREE.MeshStandardMaterial({ color: 0x4b3d2d, roughness: 0.9 });
+    const trimMat = new THREE.MeshStandardMaterial({ color: 0x2a2420, roughness: 0.85 });
+    const slab = new THREE.Mesh(new THREE.BoxGeometry(u.w, u.thickness, u.d), slabMat);
+    slab.position.set(room.x + u.x, u.y + u.thickness / 2, room.z + u.z);
+    scene.add(slab);
+    const collision = [{
+      x: room.x + u.x, z: room.z + u.z, w: u.w, d: u.d,
+      yMin: u.y, yMax: top, type: 'platform', noMesh: true, noPoi: true,
+    }];
+    // 楼梯：从 z0 到 z1，每级一块实心台阶，顶面从 0 升到 yTop。
+    const st = u.stairs;
+    const steps = Math.max(4, st.steps || 10);
+    const dz = (st.z1 - st.z0) / steps;
+    const rise = (st.yTop || top) / steps;
+    for (let i = 0; i < steps; i++) {
+      const h = rise * (i + 1);
+      const z = room.z + st.z0 + dz * (i + 0.5);
+      const x = room.x + st.x;
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(st.w, h, Math.abs(dz) + 0.02), slabMat);
+      mesh.position.set(x, h / 2, z);
+      scene.add(mesh);
+      collision.push({ x, z, w: st.w, d: Math.abs(dz) + 0.02, yMin: 0, yMax: h, type: 'step', noMesh: true, noPoi: true });
+    }
+    // 栏杆：只在楼板南缘，楼梯口留开。
+    const railY = top + 0.5;
+    for (const r of [
+      { x: 1.0, z: -3.0, w: 10.0 },
+      { x: -5.95, z: -3.0, w: 0.12 },
+    ]) {
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(r.w, 1.0, 0.12), trimMat);
+      mesh.position.set(room.x + r.x, railY, room.z + r.z);
+      scene.add(mesh);
+      collision.push({ x: room.x + r.x, z: room.z + r.z, w: r.w, d: 0.12, yMin: top, yMax: top + 1.0, type: 'lowWall', noMesh: true, noPoi: true });
+    }
+    // 档案桌 + 文件柜（真实碰撞，避免“看得见穿得过”）。
+    const deskY = top + 0.4;
+    const desk = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.8, 1.3), slabMat);
+    desk.position.set(room.x + u.card.x, deskY, room.z + u.card.z);
+    scene.add(desk);
+    collision.push({ x: room.x + u.card.x, z: room.z + u.card.z, w: 2.6, d: 1.3, yMin: top, yMax: top + 0.8, type: 'furniture', noMesh: true, noPoi: true });
+    const file = new THREE.Mesh(new THREE.BoxGeometry(1.2, 2.0, 0.8), trimMat);
+    file.position.set(room.x + 4.6, top + 1.0, room.z - 8.2);
+    scene.add(file);
+    collision.push({ x: room.x + 4.6, z: room.z - 8.2, w: 1.2, d: 0.8, yMin: top, yMax: top + 2.0, type: 'furniture', noMesh: true, noPoi: true });
+    // 档案桌上的金库卡：有实体、有光，一眼能看见；已取走就不再摆。
+    const flags = (this.app && this.app.asakaSave && this.app.asakaSave.data.flags) || {};
+    if (!flags.bank_vault_card_taken) {
+      const card = new THREE.Mesh(
+        new THREE.BoxGeometry(0.34, 0.04, 0.22),
+        new THREE.MeshBasicMaterial({ color: 0x8fe0ff })
+      );
+      card.position.set(room.x + u.card.x, top + 0.86, room.z + u.card.z);
+      scene.add(card);
+      this.bankRecordCard = card;
+      const glow = this._textSprite('金库卡', { color: '#bfefff', bg: 'rgba(8,16,24,.72)', size: 40 });
+      glow.position.set(room.x + u.card.x, top + 1.35, room.z + u.card.z);
+      glow.scale.set(1.8, 0.5, 1);
+      scene.add(glow);
+      this.bankRecordGlow = glow;
+    }
+    w._buildFromLayout({ obstacles: collision });
+    const lamp = new THREE.PointLight(0xffd9a0, 18, 12, 2);
+    lamp.position.set(room.x + u.x, top + 2.2, room.z + u.z);
+    scene.add(lamp);
+    // 二楼标牌
+    const sign = this._textSprite('二楼 · 档案室', { color: '#ffe0a0', bg: 'rgba(12,14,17,.82)', size: 44 });
+    sign.position.set(room.x, top + 2.8, room.z - 8.6);
+    sign.scale.set(3.6, 0.9, 1);
+    scene.add(sign);
+  }
+
+  // Phase 2 · 银行一楼金库笼：三面金属墙 + 读卡门；门体存到 field.bankVaultDoor。
+  _buildRoomVault(room) {
+    const w = this.world;
+    const scene = w.engine.renderer.scene;
+    const v = room.vault;
+    const wx = room.x + v.x;
+    const wz = room.z + v.z;
+    const west = wx - v.w / 2;
+    const collision = [];
+    const wallMat = new THREE.MeshStandardMaterial({ color: 0x34383d, roughness: 0.72, metalness: 0.45 });
+    const addWall = (x, z, ww, dd) => {
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(ww, v.wallH, dd), wallMat);
+      mesh.position.set(x, v.wallH / 2, z);
+      scene.add(mesh);
+      collision.push({ x, z, w: ww, d: dd, yMin: 0, yMax: v.wallH, type: 'wall', noMesh: true, noPoi: true });
+    };
+    // 西侧隔墙：门洞在 z=-6.6 附近，留 2.2m 口。
+    const seg = (v.d - 2.2) / 2;
+    addWall(west, room.z + v.z - (1.1 + seg / 2), 0.22, seg);
+    addWall(west, room.z + v.z + (1.1 + seg / 2), 0.22, seg);
+    // 南侧隔墙（北侧借用银行外墙 z=-9）
+    addWall(wx, room.z + v.z + v.d / 2, v.w, 0.22);
+    w._buildFromLayout({ obstacles: collision });
+    // 金库门：实体 + 碰撞；已经开过的存档不再生成门。
+    const vaultFlags = (this.app && this.app.asakaSave && this.app.asakaSave.data.flags) || {};
+    const doorX = room.x + v.door.x;
+    const doorZ = room.z + v.door.z;
+    if (!vaultFlags.bank_vault_open) {
+      const doorMesh = new THREE.Mesh(new THREE.BoxGeometry(v.door.w, 2.6, v.door.d), new THREE.MeshStandardMaterial({ color: 0x20252a, roughness: 0.55, metalness: 0.7 }));
+      doorMesh.position.set(doorX, 1.3, doorZ);
+      scene.add(doorMesh);
+      const before = w.obstacles.length;
+      w._buildFromLayout({ obstacles: [{
+        x: doorX, z: doorZ, w: v.door.w, d: v.door.d,
+        yMin: 0, yMax: 2.6, type: 'building', noMesh: true, noPoi: true,
+      }] });
+      const doorObs = w.obstacles[before] || null;
+      // 读卡器：门边的绿色小盒 + 灯。
+      const reader = new THREE.Mesh(new THREE.BoxGeometry(0.18, 1.0, 0.16), new THREE.MeshStandardMaterial({ color: 0x2d6a5a, roughness: 0.7 }));
+      reader.position.set(doorX - 0.55, 1.25, doorZ);
+      scene.add(reader);
+      const led = new THREE.Mesh(new THREE.SphereGeometry(0.07, 8, 6), new THREE.MeshBasicMaterial({ color: 0x8fe0ff }));
+      led.position.set(doorX - 0.55, 1.8, doorZ);
+      scene.add(led);
+      this.bankVaultDoor = { mesh: doorMesh, obs: doorObs, x: doorX, z: doorZ };
+    } else {
+      this.bankVaultDoor = null;
+    }
+    // 金库里的账本桌
+    const table = new THREE.Mesh(new THREE.BoxGeometry(2.0, 0.8, 1.2), new THREE.MeshStandardMaterial({ color: 0x2a2420, roughness: 0.9 }));
+    table.position.set(wx + 0.4, 0.4, room.z - 7.6);
+    scene.add(table);
+    const ledger = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.08, 0.4), new THREE.MeshBasicMaterial({ color: 0xd8b26a }));
+    ledger.position.set(wx + 0.4, 0.86, room.z - 7.6);
+    scene.add(ledger);
+    const lamp = new THREE.PointLight(0x9fd8ff, 10, 7, 2);
+    lamp.position.set(wx, 2.4, wz);
+    scene.add(lamp);
   }
 
   syncCityDoor(roomId) {
@@ -1382,27 +1872,13 @@ body.field-mode #field-map-btn{display:block}
     const d = this.app && this.app.asakaSave ? this.app.asakaSave.data : null;
     const owned = !!(d && d.home && d.home.purchased);
     const locked = !!room.lockedUntilHome && !owned;
-    const info = this.roomDoors[roomId] || (this.roomDoors[roomId] = this._doorGeom(room));
+    // ★ 身份识别：没买房时住所门板锁死，互动只给“未通过”，不传送也不开锁。
+    const cd = this.cityDoors && this.cityDoors[roomId];
+    if (cd) cd.locked = locked;
     const st = this.stations.find(s => s.id === 'home_door');
-    if (st) st.label = locked ? '大门 · 已反锁' : '大门 · 可进入';
-    // 街区里的住所门口也要随着房契状态改提示，不能永远写着“住所”。
+    if (st) st.label = locked ? '大门 · 身份识别未通过' : '大门 · 开门';
     const citySt = this.stations.find(s => s.id === 'city_home');
-    if (citySt) citySt.label = locked ? '住所大门 · 锁着（先去土地管理部）' : '进入 · 城北旧仓库住所';
-    if (locked && !info.body) {
-      const before = this.world.obstacles.length;
-      const block = info.rot ? { x: info.x, z: info.z, w: 0.4, d: info.width } : { x: info.x, z: info.z, w: info.width, d: 0.4 };
-      this.world._buildFromLayout({ obstacles: [Object.assign(block, { yMin: 0, yMax: 3, type: 'wall', noMesh: true, noPoi: true })] });
-      info.body = this.world.obstacles[before] ? this.world.obstacles[before].body : null;
-      info.slab = this._propMesh('door', { x: info.x, z: info.z, w: info.width, d: 0.24, h: 2.9, rot: info.rot, color: '#3a2f24' });
-      this.world.engine.renderer.scene.add(info.slab);
-    } else if (!locked && (info.body || info.slab)) {
-      if (info.slab) { try { this.world.engine.renderer.scene.remove(info.slab); } catch (_) {} }
-      if (info.body) {
-        try { this.world.physics.remove(info.body); } catch (_) {}
-        this.world.obstacles = this.world.obstacles.filter(o => o.body !== info.body);
-      }
-      info.body = null; info.slab = null;
-    }
+    if (citySt) citySt.label = locked ? '住所大门 · 身份识别未通过' : '开门 · 城北旧仓库住所';
   }
 
   roomAt(x, z) {
@@ -1417,10 +1893,21 @@ body.field-mode #field-map-btn{display:block}
   stationAvailable(st) {
     if (!st) return false;
     const id = st.id || '';
+    // ★ 二楼/高架站点按玩家脚底高度过滤：站在一楼不能隔层按到二楼档案桌。
+    if (st.minY !== undefined || st.maxY !== undefined) {
+      const p = this.world && this.world.player;
+      const foot = p && p.body ? (p.body.position.y - (p.body.halfH || 0.9)) : 0;
+      if (st.minY !== undefined && foot < st.minY) return false;
+      if (st.maxY !== undefined && foot > st.maxY) return false;
+    }
     if (id.startsWith('home_')) return this.currentRoom === 'asaka_home' || this.mapId === 'asaka_home';
     if (id.startsWith('office_')) return this.currentRoom === 'asaka_office' || this.mapId === 'asaka_office';
     if (id.startsWith('bank_')) return this.currentRoom === 'asaka_bank' || this.mapId === 'asaka_bank';
     if (id.startsWith('temple_')) return this.currentRoom === 'asaka_temple' || this.mapId === 'asaka_temple';
+    // 据点只在战斗态的主模式城北出现；和平街区不显示“争夺据点”。
+    if (id.startsWith('outpost_')) {
+      return !!(this.world && this.world.modeId === 'asaka' && this.world.running && !this.world.peaceful);
+    }
     return true;
   }
   roomCenter(id) { const r = CITY_ROOMS[id]; return r ? { x: r.x, z: r.z } : null; }
@@ -1466,6 +1953,10 @@ body.field-mode #field-map-btn{display:block}
     this.world._spawnEnemy(spec, pos.x, pos.z, 1, { faction: 'civilian', squad: 'civilian', angle: opts.angle !== undefined ? opts.angle : 0 });
     const e = this.world.enemies[this.world.enemies.length - 1];
     if (!e) return null;
+    // ★ 二楼 NPC：pos.y 是脚底楼层高度；碰撞体中心要加上半高。
+    if (e.body && Number.isFinite(Number(pos.y))) {
+      e.body.position.y = Number(pos.y) + (e.body.halfH || 0.9);
+    }
     e.isCivilian = true;
     e._roomNpcName = name;
     e._roomId = roomId;
@@ -1483,7 +1974,7 @@ body.field-mode #field-map-btn{display:block}
     const want = [
       ['asaka_office', '办事员', { pos: { x: office.x, z: office.z - 6.1 }, color: 0x55514a, angle: Math.PI / 2 }],
       ['asaka_bank', '柜员', { pos: { x: bank.x - 2.4, z: bank.z - 4.4 }, color: 0x55514a, angle: Math.PI / 2 }],
-      ['asaka_bank', '二里缘雪乃', { pos: { x: bank.x + 2.4, z: bank.z - 7.3 }, color: 0x4a5a6a, angle: Math.PI / 2 }],
+      ['asaka_bank', '二里缘雪乃', { pos: { x: bank.x + 2.0, z: bank.z - 6.2, y: bank.upper.y + bank.upper.thickness }, color: 0x4a5a6a, angle: Math.PI / 2 }],
       ['asaka_temple', '祭司', { pos: { x: temple.x + 2.2, z: temple.z - 6.4 }, color: 0x6b4f3a, angle: Math.PI / 2 }],
     ];
     for (const [roomId, name, opts] of want) {
@@ -1505,12 +1996,11 @@ body.field-mode #field-map-btn{display:block}
       { x: -138, z: -8 }, { x: -142, z: -32 }, { x: 62, z: -18 },
       { x: 76, z: -22 }, { x: -38, z: 120 }, { x: -54, z: 132 },
     ];
-    for (const s of spots) {
-      try { this._spawnCivilian(s.x, s.z); } catch (_) {}
-    }
-    // ★ 其中一部分是真实平民实体：有身体、有血量，可以被流弹/玩家打死。
-    for (const s of spots.slice(0, 8)) {
-      try { this._spawnCivilianEntity('路人', s.x + 2.2, s.z + 1.4); } catch (_) {}
+    // ★ 街面上的每一个人都是真实平民实体：有人形、有血量，可以被流弹/玩家打死。
+    //   人数控制在 ~11 个，避免手机端为一个和平街区跑三十多套 AI。
+    for (let i = 0; i < spots.length; i += 2) {
+      const s = spots[i];
+      try { this._spawnCivilianEntity('路人', s.x, s.z); } catch (_) {}
     }
   }
 
@@ -1655,6 +2145,7 @@ body.field-mode #field-map-btn{display:block}
       if (o.isGridHelper || o.type === 'GridHelper') o.visible = false;
       if (o.isMesh && o.geometry && o.geometry.type === 'PlaneGeometry' && o.rotation.x < -1.4) {
         if (o.material && o.material.color) o.material.color.set(spec.floor || '#3b332b');
+        if (o.userData) o.userData.baseColor = new THREE.Color(spec.floor || '#3b332b');
         if (o.material) { o.material.roughness = 0.92; o.material.metalness = 0.03; }
       }
     });
@@ -1709,7 +2200,8 @@ body.field-mode #field-map-btn{display:block}
   _interiorStations(spec) {
     const st = [];
     if (spec.id === 'asaka_home') {
-      st.push({ id: 'home_door', x: 0, z: 14.6, r: 3.4, label: '大门 · 已反锁', icon: '🚪', action: 'home.door' });      st.push({ id: 'home_stash', x: -14, z: 7.6, r: 2.6, label: '大箱子 · 仓库', icon: '🧰', action: 'home.stash' });
+      st.push({ id: 'home_door', x: 0, z: 14.6, r: 4.2, label: '大门 · 已反锁', icon: '🚪', action: 'home.door' });
+      st.push({ id: 'home_stash', x: -14, z: 7.6, r: 2.6, label: '大箱子 · 仓库', icon: '🧰', action: 'home.stash' });
       st.push({ id: 'home_terminal', x: 11, z: -6.6, r: 2.6, label: '终端', icon: '💻', action: 'home.terminal' });
       st.push({ id: 'home_crew', x: 15.6, z: 8, r: 2.6, label: '战术板 · 队伍', icon: '📋', action: 'home.crew' });
       st.push({ id: 'home_bed', x: -14, z: -7.2, r: 2.6, label: '床 · 休息', icon: '🛏', action: 'home.rest' });
@@ -2008,6 +2500,15 @@ body.field-mode #field-map-btn{display:block}
     if (!w || !p || !p.body) return;
     this._t += dt;
     const px = p.body.position.x, pz = p.body.position.z;
+    // ★ 真实门板：开/关是旋转动画，不是瞬移。
+    if (this.cityDoors) {
+      for (const d of Object.values(this.cityDoors)) {
+        if (!d || !d.group) continue;
+        const cur = d.group.rotation.y;
+        const tgt = d.target || 0;
+        if (Math.abs(cur - tgt) > 0.005) d.group.rotation.y = cur + (tgt - cur) * Math.min(1, dt * 7);
+      }
+    }
     // ★ 房间感知：进门/出门只切 currentRoom，不切地图、不传送。
     const room = this.roomAt(px, pz);
     const roomId = room ? room.id : null;
@@ -2077,7 +2578,7 @@ body.field-mode #field-map-btn{display:block}
       else n.body.position.y = 1.02 + Math.sin(this._t * 1.4 + n.x) * 0.012;
     }
     // 接头自动触发：走进市场口范围就通知 GameApp（是否播章节由它判断）。
-    if (this.mapId === 'asaka_city') {
+    if (this.mapId === 'asaka_city' && !this._combat) {
       const md = Math.hypot(px - ASAKA_SITES.meet.x, pz - ASAKA_SITES.meet.z);
       if (md < (ASAKA_SITES.meet.r || 12)) {
         if (!this._meetBeat) { this._meetBeat = true; this.onProximityBeat('meet'); }

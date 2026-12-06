@@ -13,6 +13,22 @@
 export const AISystem = {
   update(world, enemy, dt){
     if (!enemy.alive) return;
+    // ★ 训练人偶：只做靶场移动，不进入感知/战斗/闪避/击退状态。
+    //   放在最前面，确保激光、狙击镜反光、爆炸击倒都不能让它“跑跑跳跳”。
+    if (enemy.trainingDummy) {
+      enemy._glintDodgeUntil = 0;
+      enemy._knockdownUntil = 0;
+      enemy._hitFlinch = 0;
+      enemy.isCrouching = false;
+      enemy.targetEntity = null;
+      enemy.targetPos = null;
+      enemy.awareness = 0;
+      enemy.state = 'patrol';
+      if (enemy.prone) this._setProne(enemy, false);
+      if (enemy.status && enemy.status.isDowned()) return;
+      this._trainingDummyMove(world, enemy, dt);
+      return;
+    }
     // ★ 被爆炸/重击击倒：倒地期间不能行动，起身后才重新进入 AI。
     if (enemy._knockdownUntil && world.time < enemy._knockdownUntil) {
       this._setProne(enemy, true);
@@ -40,12 +56,6 @@ export const AISystem = {
       //   不再走会散开探索/趴下据枪的战斗 AI。她们要跟着队长去买房、去接头。
       if (world.peaceful) this._updateFieldCompanion(world, enemy, dt);
       else this._updateAlly(world, enemy, dt);
-      return;
-    }
-    if (enemy.trainingDummy) {
-      if (enemy.isDownedState || (enemy.status && enemy.status.isDowned())) return;
-      const moveMode = world.training && (world.training.dummyMoveMode || (world.training.dummyMove ? 'patrol' : 'still'));
-      if (moveMode && moveMode !== 'still') this._trainingDummyMove(world, enemy, dt);
       return;
     }
 
@@ -366,7 +376,7 @@ export const AISystem = {
   },
 
   _trainingDummyMove(world, enemy, dt) {
-    const mode = (world.training && world.training.dummyMoveMode) || 'still';
+    const mode = (world.training && (world.training.dummyMoveMode || (world.training.dummyMove ? 'patrol' : 'still'))) || 'still';
     if (!enemy._dummyHome) {
       const h = enemy.home || { x: enemy.body.position.x, z: enemy.body.position.z };
       enemy._dummyHome = { x: h.x, z: h.z };
@@ -801,6 +811,17 @@ export const AISystem = {
       // 视野距离：基础感知 + 武器有效射程。狙击手不会明明拿着 350m 枪却只看到 40m。
       const weaponRange = (enemy.weapon && enemy.weapon.def && enemy.weapon.def.range) || 0;
       let maxDist = Math.min(140, Math.max(18 + ai.perception * 28, weaponRange * 0.8));
+      // ★ 环境亮度：夜里没灯时，人眼看不远；室内灯下比野外亮。
+      //   这条同时适用于玩家/队友/敌人——AI 不会在深夜隔着 60m 看见人。
+      const ambientLight = (world.getAmbientLightFactor ? world.getAmbientLightFactor() : 1);
+      maxDist *= 0.22 + 0.78 * Math.max(0, Math.min(1, ambientLight));
+      // ★ 战术灯/激光：光源本身就是暴露渠道。开灯的人会被更远地看见，
+      //   而且不再完全依赖“正面视野锥”——光会拐进侧面的眼角。
+      let lightExposure = 0;
+      if (c === world.player && world.getPlayerLightExposure) {
+        lightExposure = world.getPlayerLightExposure();
+        if (lightExposure > 0) maxDist *= 1 + 0.95 * lightExposure;
+      }
       // 低姿态不仅缩小命中框，也应降低被发现的概率：趴下最不明显，蹲伏次之。
       if (c === world.player) {
         if (c.prone) maxDist *= 0.5;
@@ -814,10 +835,15 @@ export const AISystem = {
       // ★ 贴脸识别：4m 内不再用视野锥卡人。人都站到脸上了还“没看见”，
       //   在仿真上说不通，也会让玩家觉得 AI 反应慢得诡异。
       if (dist > 4.0) {
-        const fov = (Math.PI / 2) + (ai.perception * (Math.PI / 3)) + (dist < 9 ? Math.PI / 4 : 0);
+        let fov = (Math.PI / 2) + (ai.perception * (Math.PI / 3)) + (dist < 9 ? Math.PI / 4 : 0);
+        if (lightExposure > 0) fov += 0.5 * lightExposure;
         if (angleDiff > fov / 2) continue;
       }
 
+      // ★ 安全区/平民区：玩家在里面时不索敌，敌人不会从敌对区一路追进来。
+      if (world.isInSafeZone && c.body
+          && world.isInSafeZone(c.body.position.x, c.body.position.z)
+          && !world.isInSafeZone(enemy.body.position.x, enemy.body.position.z)) continue;
       if (!this._checkLOS(world, enemy, c)) continue;
 
       if (dist < bestDist) {
@@ -858,7 +884,24 @@ export const AISystem = {
     const vx = enemy.body.velocity.x;
     const vz = enemy.body.velocity.z;
     const sp = Math.hypot(vx, vz);
-    if (sp < 0.05) { enemy._stuckT = 0; return; }
+    if (sp < 0.05) {
+      // 已经贴着障碍停住时，速度为零也要尝试抬腿上台阶，否则永远卡在坎前。
+      if ((enemy._blockedT || 0) > 0.35) {
+        enemy._stepTryT = (enemy._stepTryT || 0) - dt;
+        if (enemy._stepTryT <= 0) {
+          enemy._stepTryT = 0.55;
+          const ax = Math.cos(enemy.angle || 0), az = Math.sin(enemy.angle || 0);
+          if (world._aiTryStepUp && world._aiTryStepUp(enemy, ax, az)) {
+            enemy._blockedT = 0;
+            enemy._stuckT = 0;
+            enemy._navPath = null;
+            return;
+          }
+        }
+      }
+      enemy._stuckT = 0;
+      return;
+    }
     const ux = vx / sp, uz = vz / sp;
     const px = enemy.body.position.x;
     const py = enemy.body.position.y;
@@ -898,6 +941,17 @@ export const AISystem = {
 
     // ★ 前方被挡：绕行方向必须保持一段时间，否则每帧都会在左右两侧之间抖动。
     enemy._blockedT = (enemy._blockedT || 0) + dt;
+    // 先试“抬腿上台阶/箱子”，成功就直接越过，不再左右磨。
+    enemy._stepTryT = (enemy._stepTryT || 0) - dt;
+    if (enemy._stepTryT <= 0) {
+      enemy._stepTryT = 0.55;
+      if (world._aiTryStepUp && world._aiTryStepUp(enemy, ux, uz)) {
+        enemy._blockedT = 0;
+        enemy._stuckT = 0;
+        enemy._navPath = null;
+        return;
+      }
+    }
     if (enemy._blockedT > 1.6) {
       // 侧滑超过 1.6 秒仍在同一面墙前：强制给一个明确的绕行点，不让它在墙边磨。
       const side0 = enemy._avoidSide || 1;
@@ -3085,7 +3139,7 @@ export const AISystem = {
     if (w && w.loaded && w.magCap && w.loaded.qty <= Math.max(2, Math.floor(w.magCap * 0.2))
         && now > (enemy._allyAmmoCd || 0)) {
       enemy._allyAmmoCd = now + 14;
-      world._squadSay(enemy.allyName, world._dlg(w.reserve > 0 ? 'ally.ammoLow' : 'ally.ammoOut'));
+      world._squadSay(enemy.allyName, world._dlg(Math.max(w.reserve || 0, w._aiReserve || 0) > 0 ? 'ally.ammoLow' : 'ally.ammoOut'));
     }
     if (enemy.allyIndex === 0 && now > (enemy._allyPlanCd || 0)) {
       enemy._allyPlanCd = now + 32 + Math.random() * 16;
@@ -3100,16 +3154,20 @@ export const AISystem = {
     if (!ally._prepUntil) ally._prepUntil = world.time + 6;
     // ★ 整备阶段先把弹匣补满：不会带着半空弹匣进入第一轮接敌。
     const w = ally.weapon;
-    if (w && w.loaded && w.magCap && w.loaded.qty < w.magCap && (w.reserve || 0) > 0) {
-      const need = Math.min(w.magCap - w.loaded.qty, w.reserve);
+    const prepReserve = w ? Math.max(w.reserve || 0, w._aiReserve || 0) : 0;
+    if (w && w.loaded && w.magCap && w.loaded.qty < w.magCap && prepReserve > 0) {
+      const need = Math.min(w.magCap - w.loaded.qty, prepReserve);
       if (Array.isArray(w.loaded.queue)) {
         for (let i = 0; i < need; i++) w.loaded.queue.push(w.def.ammoType);
         w.loaded.qty = w.loaded.queue.length;
       } else {
         w.loaded.qty += need;
       }
-      if (typeof w.consumeReserve === 'function') w.consumeReserve(need);
-      else w.reserve = Math.max(0, (w.reserve || 0) - need);
+      const invReserve = Math.max(0, w.reserve || 0);
+      const fromInv = Math.min(need, invReserve);
+      if (typeof w.consumeReserve === 'function' && fromInv > 0) w.consumeReserve(fromInv);
+      else if (fromInv > 0) w.reserve = Math.max(0, (w.reserve || 0) - fromInv);
+      if (w._aiReserve !== undefined) w._aiReserve = Math.max(0, (w._aiReserve || 0) - (need - fromInv));
     }
     const yaw = p.angle || 0;
     const side = (ally.allyIndex % 2 === 0 ? -1 : 1);

@@ -293,7 +293,7 @@ export default {
   'ui.menu.section_profile': '玩法预设',
   'ui.menu.profile_hint': '仿真 ↔ 游戏性',
   'profile.hardcore.name': '硬核',
-  'profile.hardcore.desc': '只看战场。没有血条、弹药数与提示，活下来全靠眼睛',
+  'profile.hardcore.desc': '没有血条与弹药数；靠状态、声音和伤口判断。战斗规则全仿真。',
   'profile.tactical.name': '战术',
   'profile.tactical.desc': '标准视野。保留状态、警报与投掷物提示，平衡推荐',
   'profile.arcade.name': '常规',

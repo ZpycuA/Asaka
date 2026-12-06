@@ -72,7 +72,7 @@ export class MissionSystem {
       page = document.createElement('div');
       page.id = 'mission-page';
       page.innerHTML = '<div class="mission-sheet"><div class="mission-sheet-head"><div><h2>任务</h2><div class="sub">MISSIONS · 计划与主线</div></div><button class="mission-close" type="button">关闭</button></div><div class="mission-sheet-body"><div class="mission-list"></div><div class="mission-detail"></div></div></div>';
-      document.getElementById('game-screen')?.appendChild(page) || document.body.appendChild(page);
+      document.body.appendChild(page);
       page.querySelector('.mission-close')?.addEventListener('click', () => this.close());
       page.addEventListener('pointerdown', (ev) => { if (ev.target === page) this.close(); });
     }

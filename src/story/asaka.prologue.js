@@ -2371,7 +2371,7 @@ export const STORY_CHAPTERS = {
       kr10_rhythm: {
         speaker: '凯特',
         text: '（门在身后关上，街灯被窗帘挡住。她没说话，只是把呼吸放慢，跟着你。）',
-        rhythm: { character: 'kate', title: '个人献礼 · 凯特', duration: 30, requires: { affectionMin: { kate: 20 } } },
+        rhythm: { character: 'kate', title: '个人献礼 · 凯特', duration: 75, requires: { affectionMin: { kate: 20 } } },
         next: 'kr11',
       },
       kr11: {
@@ -2525,7 +2525,7 @@ export const STORY_CHAPTERS = {
       ln10_rhythm: {
         speaker: '玲娜',
         text: '（门轻轻关上。她把额头抵着你的额头，呼吸和你落进同一个节奏。）',
-        rhythm: { character: 'lingna', title: '个人献礼 · 玲娜', duration: 30, requires: { affectionMin: { lingna: 20 } } },
+        rhythm: { character: 'lingna', title: '个人献礼 · 玲娜', duration: 75, requires: { affectionMin: { lingna: 20 } } },
         next: 'ln11',
       },
       ln11: {
@@ -2738,7 +2738,7 @@ export const STORY_CHAPTERS = {
       yr09_rhythm: {
         speaker: '二里缘雪乃',
         text: '她站起来，把窗帘拉上，动作不紧不慢，像在做一件做过很多次的事。\n接下来，请客人专心。\n我按秒计费。',
-        rhythm: { character: 'yukino', title: '付费的演出', duration: 30, requires: { flags: { yukino_paid: true } } },
+        rhythm: { character: 'yukino', title: '付费的演出', duration: 75, requires: { flags: { yukino_paid: true } } },
         next: 'yr10',
       },
       yr10: {
@@ -2892,7 +2892,7 @@ export const STORY_CHAPTERS = {
       bw10_rhythm: {
         speaker: '布雯·叶',
         text: '（进门前，她小声问）那个……甲，要脱吗？',
-        rhythm: { character: 'buwen', title: '个人献礼 · 布雯', duration: 30, requires: { affectionMin: { buwen: 20 } } },
+        rhythm: { character: 'buwen', title: '个人献礼 · 布雯', duration: 75, requires: { affectionMin: { buwen: 20 } } },
         next: 'bw11',
       },
       bw11: {
@@ -3023,6 +3023,91 @@ export const STORY_CHAPTERS = {
         nextNode: 'first_deployment',
         effects: { flags: { krona_route_done: true }, affection: { krona: 2 } },
         summaryText: '黑奈契线告一段落。她不归顺，也不原谅。',
+      },
+    },
+  },
+
+  /* ==========================================================
+     七半 · 第七区结算账本（金库可选线索）
+     ----------------------------------------------------------
+     Phase 2：银行金库不是又一个“贵重品箱子”。账本把银行、
+     第七区结算处和沙城的补给线接起来；不改变主线顺序，只补
+     一条可以在终端回看的证据链。
+     ========================================================== */
+  'asaka.bank_ledger': {
+    id: 'asaka.bank_ledger',
+    title: '第二章 · 第七区结算账本',
+    start: 'l01',
+    requires: { flags: { bank_ledger_taken: true } },
+    summary: {
+      title: '账本',
+      text: '金库里的黑皮账本记的不是存款，是补给。第七区结算处每个月把枪、药和钱拆成十几条线，最后都汇到同一个地名：沙城。',
+    },
+    nodes: {
+      l01: {
+        text: '金库的灯是冷的。黑皮账本摊在桌上，纸页边缘被翻得发毛。\n第一页不是账户，是一张路线表：城北、银行、第七区、沙城。\n每个地名后面都跟着同一个缩写：N-17。',
+        next: 'l02',
+      },
+      l02: {
+        speaker: '队长',
+        text: '谢廖沙顿的工厂在给这条线供货。\n银行不是在洗钱，是在结算。\n每一批枪、每一箱药，最后都有人签字。',
+        next: 'l03',
+      },
+      l03: {
+        speaker: '玲娜',
+        text: '（她翻到最后一页，手指停住）\n这不是三个月的账。这是三年的。\n沙城那边每个月都收同样的东西——弹药、血浆、裹尸袋。\n裹尸袋的数量比血浆多。',
+        next: 'l04',
+      },
+      l04: {
+        speaker: '凯特',
+        text: '（靠在金库门框上）\n所以银行上面那位“主人”，一直在给沙城养一支不打旗帜的兵。\n我们查工厂，查银行，最后查到一支军队的账上。',
+        next: 'q_ledger',
+      },
+      q_ledger: {
+        prompt: '账本怎么处理？',
+        timeLimit: 14,
+        timeoutNext: 'l05_take',
+        timeoutEffects: { flags: { ledger_choice: 'take' } },
+        choices: [
+          {
+            text: '带走。这是证据，也是下一步的地图。',
+            next: 'l05_take',
+            tone: '带走',
+            effects: { flags: { ledger_choice: 'take', ledger_evidence: true } },
+          },
+          {
+            text: '只记下编号，把账本留在原处。',
+            next: 'l05_copy',
+            tone: '谨慎',
+            effects: { flags: { ledger_choice: 'copy', ledger_evidence: true, bank_ledger_left: true } },
+          },
+          {
+            text: '烧掉。让这条线自己断。',
+            next: 'l05_burn',
+            tone: '断线',
+            effects: { flags: { ledger_choice: 'burn', ledger_burned: true }, affection: { kate: -1 } },
+          },
+        ],
+      },
+      l05_take: {
+        text: '你把账本塞进内袋。纸页贴着胸口，比枪还沉。\n出门的时候，二楼传来一声很轻的笑。你没有回头。',
+        next: 'l06',
+      },
+      l05_copy: {
+        text: '你把关键的几页编号抄在手臂内侧，又把账本放回原处。\n如果有人来查，它还会在这里；如果没有人来，至少你带走了该带的东西。',
+        next: 'l06',
+      },
+      l05_burn: {
+        text: '火从最后一页烧起来，金库的烟味盖过了纸味。\n凯特看着你，什么也没说。\n证据没了，但“裹尸袋比血浆多”这句话还在你脑子里。',
+        next: 'l06',
+      },
+      l06: {
+        speaker: '玲娜',
+        text: '沙城。\n她把路线表折好，放进自己的本子。\n不管银行上面是谁，这条线的终点在西北。我们早晚要去。',
+        end: true,
+        nextNode: 'first_deployment',
+        effects: { flags: { bank_ledger_read: true }, affection: { lingna: 1 } },
+        summaryText: '第七区结算账本已经读过。银行、工厂和沙城被同一条补给线连在一起。',
       },
     },
   },

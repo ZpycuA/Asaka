@@ -236,6 +236,7 @@ export class TitleScreen {
       ['asaka.factory_brief', '第一章 · 工厂简报'],
       ['asaka.factory_after', '第一章 · 画册'],
       ['asaka.bank', '第二章 · 银行'],
+      ['asaka.bank_ledger', '第二章 · 金库账本'],
       ['asaka.buwen', '第二章 · 废车场'],
       ['asaka.krona', '第二章 · 陲延镇'],
       ['asaka.before_sandcity', '第三章 · 沙城之前'],

@@ -19,6 +19,11 @@ export class HUDSystem {
     this._cache = {};
     this._els = null;
     this._protectBtns = null;
+    // 旧版本 AI 头顶状态牌已废弃：新 HUD 创建时清掉旧层，避免热更新残留。
+    if (typeof document !== 'undefined') {
+      document.getElementById('ai-status-layer')?.remove();
+      document.getElementById('exposure-chip')?.remove();
+    }
   }
 
   _initEls(){
@@ -90,7 +95,6 @@ export class HUDSystem {
   this._renderHazardOverlay(p);
   this._renderTacticalState(p);
   this._renderDamageIndicator();
-  this._renderAIStatus();
   this._renderSoundRadar();
     
   // 数值更新
@@ -241,7 +245,7 @@ if (dp) {
     dp.innerHTML = '🛸 侦察无人机<br>电量 ' + Math.max(0, Math.round(d.battery)) + '% · 耐久 ' + Math.round(d.durability) + '/' + d.maxDurability +
       (wld.player && wld.player._controllingDrone
         ? '<br><span style="color:#7bf5a8">操控中 · ' + (isTouch ? '点「升 / 降 / 退出」' : '空格升 / C 降 / Y 退出') + '</span>'
-        : '<br><span style="color:#8fb0c8">' + (isTouch ? '点小地图或「无人机」接管' : 'Y / 再按技能进入操控') + '</span>');
+        : '<br><span style="color:#8fb0c8">' + (isTouch ? '点「无人机」按钮接管' : 'Y / 再按技能进入操控') + '</span>');
     const dh = document.getElementById('drone-hud');
     if (dh) {
       const on = !!(wld.player && wld.player._controllingDrone);
@@ -518,8 +522,12 @@ _renderMinimap(){
   const ctx = canvas.getContext('2d');
   const w = canvas.width, h = canvas.height;
   ctx.clearRect(0, 0, w, h);
-ctx.fillStyle = 'rgba(220,228,238,0.95)';
+ctx.fillStyle = 'rgba(7,10,15,0.94)';
 ctx.fillRect(0, 0, w, h);
+// 深色网格：与大地图统一
+ctx.strokeStyle = 'rgba(120,150,180,.10)';
+ctx.lineWidth = 1;
+for (let g = 0; g <= w; g += 30) { ctx.beginPath(); ctx.moveTo(g,0); ctx.lineTo(g,h); ctx.stroke(); ctx.beginPath(); ctx.moveTo(0,g); ctx.lineTo(w,g); ctx.stroke(); }
 
   const p = this.world.player;
   if (!p) return;
@@ -532,15 +540,32 @@ ctx.fillRect(0, 0, w, h);
   const center = controlling ? drone.mesh.position : p.body.position;
   const px = center.x, pz = center.z;
 
-  // 小地图点击：有无人机时接管/退出操控
-  if (!canvas._droneBound) {
-    canvas._droneBound = true;
+  // ★ 小地图就是地图入口：街区里点一下直接展开城北大地图，不再额外放一枚“地图/引路”按钮。
+  //   小地图 canvas 是 index.html 里的常驻节点，跨局共享：
+  //   旧版用 `canvas._droneBound` 永远只绑第一局的处理器，第二局点小地图会操作旧世界。
+  //   这里按 HUDSystem 实例重绑，并移除上一局的处理器。
+  if (canvas._asakaMapHud !== this) {
+    canvas._asakaMapHud = this;
+    if (canvas._asakaMapHandler) {
+      try { canvas.removeEventListener('pointerdown', canvas._asakaMapHandler); } catch (_) {}
+    }
     canvas.style.pointerEvents = 'auto';
-    canvas.addEventListener('pointerdown', (ev) => {
+    canvas.title = '点击展开战术地图';
+    const handler = (ev) => {
       ev.preventDefault(); ev.stopPropagation();
       const w2 = this.world;
-      if (w2 && w2._toggleDroneControl) w2._toggleDroneControl();
-    });
+      const app = w2 && w2.engine && w2.engine.app;
+      const field = app && app.field;
+      if (field && field.isActive && field.isActive() && field.mapId === 'asaka_city'
+          && !field._combat
+          && w2 && !w2._storyPlaying && !w2.paused) {
+        try { if (field.openMap()) return; } catch (e) { console.warn('[Map] open from minimap failed', e); }
+      }
+      // ★ 小地图只负责“看地图”，不再抢无人机操控；无人机走技能/按钮。
+      this.toggleBigMap();
+    };
+    canvas._asakaMapHandler = handler;
+    canvas.addEventListener('pointerdown', handler);
   }
 
   // ★ 渲染所有兴趣点 (POI)
@@ -699,6 +724,19 @@ ctx.fillRect(0, 0, w, h);
         ctx.moveTo(sx + 3, sy - 3); ctx.lineTo(sx - 3, sy + 3);
         ctx.stroke();
       }
+    }
+  }
+
+  // 用户标点
+  const uw = this.world._userWaypoint;
+  if (uw) {
+    const sx = cx + (uw.x - px) * scale;
+    const sy = cy + (uw.z - pz) * scale;
+    if (sx > -12 && sx < w + 12 && sy > -12 && sy < h + 12) {
+      ctx.strokeStyle = '#ffe08a';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath(); ctx.arc(sx, sy, 5, 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(sx, sy - 8); ctx.lineTo(sx, sy + 8); ctx.moveTo(sx - 8, sy); ctx.lineTo(sx + 8, sy); ctx.stroke();
     }
   }
 
@@ -879,6 +917,316 @@ _updateCouplingFX(p) {
   }
 }
 
+  // ★ 小地图点开的大地图：切片/训练/Straight 都能用。
+  //   街区仍走 field 的详细城市地图（可拖动缩放）；这里给工厂/战区一张能看清
+  //   目标、撤离点、队友与已标记敌人的整图，不额外造第二套导航系统。
+  _ensureBigMap() {
+    let root = document.getElementById('bigmap');
+    // 跨局时 #bigmap 还在，但旧 HUD 的按钮/ESC 处理器已经指向旧世界：重建并重绑。
+    if (root && root._asakaHud !== this) {
+      try { root.remove(); } catch (_) {}
+      root = null;
+    }
+    if (root) return root;
+    root = document.createElement('div');
+    root.id = 'bigmap';
+    root._asakaHud = this;
+    root.innerHTML = '<div class="bm-card">'
+      + '<div class="bm-head"><div><h3>战术地图</h3><div class="bm-sub" id="bigmap-sub"></div></div>'
+      + '<button type="button" class="bm-close" id="bigmap-close">✕ 关闭</button></div>'
+      + '<canvas id="bigmap-canvas" width="720" height="720"></canvas>'
+      + '<div class="bm-foot">拖动 / 滚轮 · 双指缩放 · 点击标点　白：你 · 青：队友 · 金：目标 · 蓝：撤离点 · 红：已标记敌人</div>'
+      + '</div>';
+    document.body.appendChild(root);
+    root.querySelector('#bigmap-close')?.addEventListener('click', (ev) => {
+      ev.preventDefault(); ev.stopPropagation(); this.toggleBigMap(false);
+    });
+    root.addEventListener('pointerdown', (ev) => {
+      if (ev.target === root) { ev.preventDefault(); this.toggleBigMap(false); }
+    });
+    this._bigmapKey = (ev) => {
+      if (!ev || ev.key !== 'Escape') return;
+      if (!root.classList.contains('on')) return;
+      ev.preventDefault(); ev.stopPropagation();
+      this.toggleBigMap(false);
+    };
+    // 每局一个 HUDSystem；旧局的 ESC 监听必须解掉，避免多局叠加。
+    try {
+      if (window.__asakaBigMapKey) window.removeEventListener('keydown', window.__asakaBigMapKey, true);
+      window.__asakaBigMapKey = this._bigmapKey;
+    } catch (_) {}
+    window.addEventListener('keydown', this._bigmapKey, true);
+    this._bindBigMapGestures(root);
+    return root;
+  }
+
+  _bigmapViewState() {
+    if (!this._bigmapView) this._bigmapView = { zoom: 1, panX: 0, panY: 0 };
+    return this._bigmapView;
+  }
+
+  _bindBigMapGestures(root) {
+    const cv = root.querySelector('#bigmap-canvas');
+    if (!cv || cv._boundBigMapHud === this) return;
+    cv._boundBigMapHud = this;
+    const pointers = new Map();
+    let drag = null;
+    let pinch = null;
+    const rectScale = () => {
+      const r = cv.getBoundingClientRect();
+      return { kx: cv.width / (r.width || 1), ky: cv.height / (r.height || 1), rect: r };
+    };
+    const worldAt = (clientX, clientY) => {
+      const { kx, ky, rect } = rectScale();
+      const x = (clientX - rect.left) * kx;
+      const y = (clientY - rect.top) * ky;
+      const v = this._bigmapViewState();
+      const size = cv.width;
+      const pad = 26;
+      const mapSize = (this.world && this.world.mapSpec && this.world.mapSpec.size) || 480;
+      const scale = (size - pad * 2) / mapSize * v.zoom;
+      return {
+        x: (x - size / 2 - v.panX) / scale,
+        z: (y - size / 2 - v.panY) / scale,
+      };
+    };
+    const clampPan = () => {
+      const v = this._bigmapViewState();
+      const lim = Math.max(0, (cv.width / 2 - 26) * (v.zoom - 1));
+      v.panX = Math.max(-lim, Math.min(lim, v.panX));
+      v.panY = Math.max(-lim, Math.min(lim, v.panY));
+    };
+    cv.addEventListener('pointerdown', (ev) => {
+      ev.preventDefault(); ev.stopPropagation();
+      try { cv.setPointerCapture(ev.pointerId); } catch (_) {}
+      pointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+      if (pointers.size === 1) {
+        const v = this._bigmapViewState();
+        drag = { id: ev.pointerId, x: ev.clientX, y: ev.clientY, panX: v.panX, panY: v.panY, moved: 0 };
+        pinch = null;
+      } else if (pointers.size === 2) {
+        drag = null;
+        const [a, b] = [...pointers.values()];
+        pinch = { d: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)), zoom: this._bigmapViewState().zoom };
+      }
+    });
+    cv.addEventListener('pointermove', (ev) => {
+      if (!pointers.has(ev.pointerId)) return;
+      ev.preventDefault();
+      pointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+      const v = this._bigmapViewState();
+      if (pointers.size >= 2 && pinch) {
+        const [a, b] = [...pointers.values()];
+        const d = Math.max(1, Math.hypot(a.x - b.x, a.y - b.y));
+        v.zoom = Math.max(1, Math.min(5, pinch.zoom * (d / pinch.d)));
+        clampPan();
+        this._drawBigMap();
+        return;
+      }
+      if (drag && drag.id === ev.pointerId) {
+        const { kx, ky } = rectScale();
+        const dx = (ev.clientX - drag.x) * kx;
+        const dy = (ev.clientY - drag.y) * ky;
+        drag.moved = Math.max(drag.moved, Math.abs(dx) + Math.abs(dy));
+        v.panX = drag.panX + dx;
+        v.panY = drag.panY + dy;
+        clampPan();
+        this._drawBigMap();
+      }
+    });
+    const release = (ev) => {
+      const wasDrag = drag && drag.id === ev.pointerId ? drag : null;
+      pointers.delete(ev.pointerId);
+      if (pointers.size === 0) {
+        drag = null; pinch = null;
+        if (wasDrag && wasDrag.moved < 6 && this.world) {
+          const p = worldAt(ev.clientX, ev.clientY);
+          const old = this.world._userWaypoint;
+          if (old && Math.hypot(old.x - p.x, old.z - p.z) < 2) this.world._userWaypoint = null;
+          else this.world._userWaypoint = { x: p.x, z: p.z };
+          this._drawBigMap();
+        }
+      } else if (pointers.size === 1) {
+        const [id, pt] = [...pointers.entries()][0];
+        const v = this._bigmapViewState();
+        drag = { id, x: pt.x, y: pt.y, panX: v.panX, panY: v.panY, moved: 0 };
+        pinch = null;
+      }
+    };
+    cv.addEventListener('pointerup', release);
+    cv.addEventListener('pointercancel', release);
+    cv.addEventListener('wheel', (ev) => {
+      ev.preventDefault(); ev.stopPropagation();
+      const v = this._bigmapViewState();
+      v.zoom = Math.max(1, Math.min(5, v.zoom * (ev.deltaY < 0 ? 1.18 : 0.85)));
+      clampPan();
+      this._drawBigMap();
+    }, { passive: false });
+  }
+
+  toggleBigMap(open) {
+    const root = this._ensureBigMap();
+    const want = (open === undefined) ? !root.classList.contains('on') : !!open;
+    if (!want) {
+      root.classList.remove('on');
+      if (this._bigmapPaused && this.world) {
+        this._bigmapPaused = false;
+        try { this.world.resume(); } catch (_) {}
+      }
+      // PC：关图后把鼠标交回视角（手机不需要）。
+      const app = this.engine && this.engine.app;
+      if (this.world && !this.world.paused && !this.world._storyPlaying
+          && (!app || app.platform !== 'mobile')) {
+        try { this.world.engine.input.requestPointerLock?.(); } catch (_) {}
+      }
+      return false;
+    }
+    if (!this.world || !this.world.player) return false;
+    if (this.world._storyPlaying) return false;
+    if (this.world.running && !this.world.paused) {
+      try { this.world.pause(); this._bigmapPaused = true; } catch (_) { this._bigmapPaused = false; }
+    }
+    const sub = document.getElementById('bigmap-sub');
+    if (sub) {
+      const ms = this.world.mapSpec || {};
+      let name = ms.name || ms.id || '';
+      try { if (ms.name) name = this.engine.i18n.t(ms.name); } catch (_) {}
+      sub.textContent = name + ' · 目标 / 撤离点 / 队友';
+    }
+    root.classList.add('on');
+    this._drawBigMap();
+    if (document.pointerLockElement) { try { document.exitPointerLock(); } catch (_) {} }
+    return true;
+  }
+
+  _drawBigMap() {
+    const canvas = document.getElementById('bigmap-canvas');
+    const w = this.world;
+    if (!canvas || !w) return;
+    const ctx = canvas.getContext('2d');
+    const size = canvas.width;
+    const pad = 26;
+    const mapSize = (w.mapSpec && w.mapSpec.size) || 480;
+    const view = this._bigmapViewState();
+    const scale = (size - pad * 2) / mapSize * view.zoom;
+    const mw = mapSize * scale;
+    const ox = size / 2 - mw / 2 + view.panX;
+    const oy = size / 2 - mw / 2 + view.panY;
+    const P = (x, z) => ({ x: ox + (x + mapSize / 2) * scale, y: oy + (z + mapSize / 2) * scale });
+
+    ctx.clearRect(0, 0, size, size);
+    ctx.fillStyle = '#070a0e';
+    ctx.fillRect(0, 0, size, size);
+    ctx.fillStyle = '#0d1117';
+    ctx.fillRect(ox, oy, mw, mw);
+    ctx.strokeStyle = 'rgba(150,190,230,.25)';
+    ctx.strokeRect(ox, oy, mw, mw);
+
+    // 网格：每 20m 一条
+    ctx.strokeStyle = 'rgba(120,150,180,.10)';
+    ctx.lineWidth = 1;
+    for (let g = -mapSize / 2; g <= mapSize / 2; g += 20) {
+      const a = P(g, -mapSize / 2), b = P(g, mapSize / 2);
+      ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+      const c = P(-mapSize / 2, g), d = P(mapSize / 2, g);
+      ctx.beginPath(); ctx.moveTo(c.x, c.y); ctx.lineTo(d.x, d.y); ctx.stroke();
+    }
+
+    // 障碍/墙
+    ctx.fillStyle = 'rgba(150,165,182,.34)';
+    for (const o of (w.obstacles || [])) {
+      const b = o && o.body;
+      if (!b || !b.position) continue;
+      const hw = b.halfW || 0, hd = b.halfD || 0;
+      if (hw <= 0 || hd <= 0) continue;
+      const q = P(b.position.x - hw, b.position.z - hd);
+      ctx.fillRect(q.x, q.y, hw * 2 * scale, hd * 2 * scale);
+    }
+
+    // POI
+    for (const poi of (w.pois || [])) {
+      if (!poi) continue;
+      const q = P(poi.x, poi.z);
+      if (poi.type === 'mission') {
+        ctx.save(); ctx.translate(q.x, q.y); ctx.rotate(Math.PI / 4);
+        ctx.fillStyle = 'rgba(255,211,107,.95)';
+        ctx.fillRect(-7, -7, 14, 14);
+        ctx.strokeStyle = '#fff1c0'; ctx.lineWidth = 1.5;
+        ctx.strokeRect(-7, -7, 14, 14);
+        ctx.restore();
+      } else if (poi.type === 'container') {
+        ctx.fillStyle = poi.color || 'rgba(212,184,120,.8)';
+        ctx.fillRect(q.x - 3, q.y - 3, 6, 6);
+      }
+    }
+
+    // 撤离点
+    for (const ex of (w.extracts || [])) {
+      if (!ex) continue;
+      const q = P(ex.x, ex.z);
+      ctx.beginPath(); ctx.arc(q.x, q.y, 11, 0, Math.PI * 2);
+      ctx.strokeStyle = ex.locked ? 'rgba(255,110,110,.85)' : 'rgba(90,210,255,.95)';
+      ctx.lineWidth = 2.4; ctx.stroke();
+      ctx.fillStyle = ex.locked ? 'rgba(255,110,110,.18)' : 'rgba(90,210,255,.22)';
+      ctx.fill();
+      ctx.fillStyle = '#bfe8ff';
+      ctx.font = '11px -apple-system,"PingFang SC","Microsoft YaHei",sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(ex.locked ? '撤离点 · 未解锁' : '撤离点', q.x, q.y - 17);
+    }
+
+    // 已标记敌人（与 HUD 小地图同一规则：没标记就不显示）
+    for (const e of (w.enemies || [])) {
+      if (!e || !e.alive || !e.body) continue;
+      if (!(e.markedUntil && w.time < e.markedUntil)) continue;
+      const q = P(e.body.position.x, e.body.position.z);
+      const fdef = this.engine.content.get('factions', e.spec && e.spec.faction);
+      ctx.fillStyle = (fdef && fdef.css) || '#ff3b3b';
+      ctx.beginPath(); ctx.arc(q.x, q.y, 5, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = 'rgba(255,255,255,.85)'; ctx.lineWidth = 1; ctx.stroke();
+    }
+
+    // 队友
+    for (const a of (w.allies || [])) {
+      if (!a || !a.alive || !a.body) continue;
+      const q = P(a.body.position.x, a.body.position.z);
+      const downed = a.status && a.status.isDowned && a.status.isDowned();
+      ctx.fillStyle = (downed || a.isBetrayed) ? '#ff6b6b' : '#51e08a';
+      ctx.beginPath(); ctx.arc(q.x, q.y, 6, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = 'rgba(220,255,240,.9)'; ctx.lineWidth = 1.2; ctx.stroke();
+    }
+
+    // 玩家
+    const p = w.player;
+    if (p && p.body) {
+      const q = P(p.body.position.x, p.body.position.z);
+      ctx.save();
+      ctx.translate(q.x, q.y);
+      ctx.rotate(p.angle || 0);
+      ctx.beginPath();
+      ctx.moveTo(0, -13); ctx.lineTo(8, 10); ctx.lineTo(0, 5); ctx.lineTo(-8, 10);
+      ctx.closePath();
+      ctx.fillStyle = '#ffffff'; ctx.fill();
+      ctx.strokeStyle = 'rgba(0,0,0,.9)'; ctx.lineWidth = 1.6; ctx.stroke();
+      ctx.restore();
+    }
+
+    // 用户标点
+    if (w._userWaypoint) {
+      const q = P(w._userWaypoint.x, w._userWaypoint.z);
+      ctx.strokeStyle = '#ffe08a'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(q.x, q.y, 9, 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(q.x, q.y - 14); ctx.lineTo(q.x, q.y + 14);
+      ctx.moveTo(q.x - 14, q.y); ctx.lineTo(q.x + 14, q.y); ctx.stroke();
+    }
+
+    // 指北
+    ctx.fillStyle = '#8fa3b6';
+    ctx.font = '13px ui-monospace,monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText('N', size / 2, 18);
+  }
+
   _setDisplay(key, show){
     const cacheKey = 'display:' + key;
     if (this._cache[cacheKey] === show) return;
@@ -979,9 +1327,15 @@ _updateCouplingFX(p) {
     }
     const burning = !!(p && p.status && p.status.hasEffect('burning'));
     const fiber = !!(p && p.status && p.status.hasEffect('fiber_acute'));
+    const bleedEff = (p && p.status && p.status.effects) ? p.status.effects.get('bleeding') : null;
+    const bleeding = !!bleedEff;
+    const bleedLv = bleeding ? Math.max(1, Math.min(4, bleedEff.strength || 1)) : 0;
     el.classList.toggle('burning', burning);
-    el.classList.toggle('fiber', !burning && fiber);
-    el.style.opacity = burning ? '0.82' : (fiber ? '0.55' : '0');
+    el.classList.toggle('bleeding', !burning && bleeding);
+    el.classList.toggle('fiber', !burning && !bleeding && fiber);
+    el.style.opacity = burning ? '0.82'
+      : (bleeding ? String(Math.min(0.62, 0.24 + bleedLv * 0.1))
+        : (fiber ? '0.55' : '0'));
   }
 
   _renderTacticalState(p) {
@@ -1208,7 +1562,7 @@ _updateCouplingFX(p) {
   const el = document.getElementById('weapon-bar');
   if (!el) return;
   const p = this.world.player;
-  if (!p || !p.weapons) { el.innerHTML = ''; return; }
+  if (!p || !p.weapons) { el.innerHTML = ''; this._weaponBarSig = ''; return; }
 
   const i18n = this.engine.i18n;
   const slots = [
@@ -1217,6 +1571,21 @@ _updateCouplingFX(p) {
     { id: 'melee',     label: i18n.t('ui.weaponbar.melee'),     key: '3' },
     { id: 'fist',      label: i18n.t('ui.weaponbar.fist'),      key: '0' },
   ];
+
+  // ★ 旧版每帧重建 innerHTML + 重绑 pointerdown：60fps 下每秒 60 次 DOM 替换，
+  //   点击瞬间节点被换掉会“点了没反应”。这里只在槽位/当前武器/投掷物/语言变化时重建。
+  if (!el.firstChild) this._weaponBarSig = '';
+  const sig = [
+    i18n.currentCode || 'zh-CN',
+    p.activeSlot || '',
+    p.activeThrowable || '',
+    ...slots.map(s => {
+      const w = s.id === 'fist' ? p.fist : p.weapons[s.id];
+      return s.id + ':' + (w && w.def ? w.def.id : '');
+    }),
+  ].join('|');
+  if (sig === this._weaponBarSig) return;
+  this._weaponBarSig = sig;
 
   let html = '';
   for (const s of slots) {
@@ -1324,78 +1693,11 @@ _updateCouplingFX(p) {
      让玩家一眼看懂“他为什么站着不动”：换弹、没弹、救治、包扎、
      眩晕、倒地、投掷、整备、敌对。只显示 24m 内，避免满屏字。
      ======================================================== */
+  // ★ 已取消 AI 头顶状态机文字：玩家通过动作/枪声/姿态判断 AI，
+  //   不再在单位头顶挂“换弹/搜索/救治”等调试牌。
   _renderAIStatus(){
-    const w = this.world;
-    const p = w && w.player;
-    if (!p || !p.body) return;
-    // ★ 主模式（Asaka）不加头顶状态牌：队友是长期角色，不是调试单位。
-    //   只有 Straight 战局才显示，帮助玩家看懂 AI 为什么不动。
-    if (w.modeId === 'asaka') {
-      const old = document.getElementById('ai-status-layer');
-      if (old) old.style.display = 'none';
-      return;
-    }
-    let layer = document.getElementById('ai-status-layer');
-    if (!layer) {
-      layer = document.createElement('div');
-      layer.id = 'ai-status-layer';
-      layer.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:23;overflow:hidden';
-      (document.getElementById('hud') || document.getElementById('game-screen') || document.body).appendChild(layer);
-    }
-    layer.style.display = 'block';
-    if (!this._aiStatusEls) this._aiStatusEls = new Map();
-    if (!this._aiStatusSeq) this._aiStatusSeq = 0;
-    const now = w.time || 0;
-    const seen = new Set();
-    const cam = w.engine && w.engine.renderer ? w.engine.renderer.camera : null;
-    const list = (w.enemies || []).slice();
-    for (const e of list) {
-      if (!e || !e.alive || !e.body || e === p) continue;
-      // 队友不挂状态牌：她们的状态在队伍面板里；战场标签只解释敌人。
-      if (e.isAlly) continue;
-      const d = Math.hypot(e.body.position.x - p.body.position.x, e.body.position.z - p.body.position.z);
-      if (d > 24) continue;
-      let text = '';
-      const st = e.status;
-      if (st && typeof st.isDowned === 'function' && st.isDowned()) text = '倒地';
-      else if (e.stunnedUntil && now < e.stunnedUntil) text = '眩晕';
-      else if (e.state === 'aid' || e._allyAidFor || e._aidTarget) text = '救治';
-      else if (e.state === 'selfaid') text = '包扎';
-      else if (e._isReloading) text = '换弹';
-      else if (e.state === 'nade') text = '投掷';
-      else if (e.state === 'investigate') text = '搜索';
-      else if (e.state === 'flee') text = '转移';
-      else if (e.state === 'retreat') text = '后撤';
-      else if (e.weapon && e.weapon.loaded && e.weapon.loaded.qty <= 0) {
-        const left = (e.weapon.reserve || 0) + (e.weapon._aiReserve || 0);
-        if (left <= 0) text = '没弹';
-      }
-      if (!text && e.state === 'prep') text = '整备';
-      if (!text && e.isBetrayed) text = '敌对';
-      if (!text) continue;
-      if (!e._statusUid) e._statusUid = ++this._aiStatusSeq;
-      seen.add(e._statusUid);
-      let el = this._aiStatusEls.get(e._statusUid);
-      if (!el) {
-        el = document.createElement('div');
-        el.style.cssText = 'position:absolute;left:0;top:0;transform:translate(-50%,-100%);padding:2px 6px;border-radius:4px;background:rgba(6,9,13,.82);border:1px solid rgba(255,255,255,.18);font-size:9px;letter-spacing:1px;white-space:nowrap;color:#ffd98a;font-family:-apple-system,"PingFang SC",sans-serif;text-shadow:0 1px 3px #000;will-change:transform';
-        layer.appendChild(el);
-        this._aiStatusEls.set(e._statusUid, el);
-      }
-      if (el.textContent !== text) el.textContent = text;
-      el.style.color = e.isBetrayed ? '#ff8b7b' : (e.isAlly ? '#9fe8b0' : '#ffd98a');
-      if (cam) {
-        const v = new THREE.Vector3(e.body.position.x, e.body.position.y + (e.body.halfH || 1.2) + 0.55, e.body.position.z).project(cam);
-        if (v.z > 1 || v.z < -1) { el.style.display = 'none'; continue; }
-        const sx = (v.x * 0.5 + 0.5) * window.innerWidth;
-        const sy = (-v.y * 0.5 + 0.5) * window.innerHeight;
-        el.style.display = 'block';
-        el.style.transform = 'translate(-50%,-100%) translate(' + sx.toFixed(0) + 'px,' + sy.toFixed(0) + 'px)';
-      }
-    }
-    for (const [uid, el] of this._aiStatusEls) {
-      if (!seen.has(uid)) el.style.display = 'none';
-    }
+    const old = typeof document !== 'undefined' && document.getElementById('ai-status-layer');
+    if (old) old.style.display = 'none';
   }
 }
 
