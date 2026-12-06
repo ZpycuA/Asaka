@@ -5,6 +5,30 @@
 
 ---
 
+## 2026-12-06 · 第八轮：剧情物品不进随机池 / 城北据点占领
+
+**原因（用户反馈）**
+- 门禁卡、画册、账本等剧情物品能从随机战利品里刷出来。
+- 据点占领基本没实现，区域控制只有“安全区/敌对区”静态层。
+
+**新行为**
+- `sketchbook` / `bank_ledger` / 两张 `keycards` 加 `storyOnly`；普通敌人战利品、Boss 战利品、容器价值品、市场列表/购买全部过滤。
+- `sites.js` 新增 `outposts`（relay/depot/checkpoint）。清空半径 1.55 倍内守军后，站住 6–7s 自动占领。
+- 占领写 `AsakaSave.data.outposts[id]='player'` 与 `flags.outpost_<id>`；所属区域变蓝、safe、非 hostile；站点变“已占领”；奖励 cp。
+- 新增 `#outpost-status` 进度条：红色交火、蓝色占领中、金色完成。
+- 战区光柱/小地图由 `_refreshOutpostObjective()` 指向下一个未占领点；战术板区域与目标点显示已占领状态。
+- `outposts` 进入存档快照：战死读存档点会回滚到出击前控制状态。
+
+**影响文件**
+`src/asaka/sites.js`、`src/asakaSave.js`、`src/asaka/field.js`、`src/asaka/deploy.js`、`src/game.js`、`src/content.js`、`src/market.js`、`tests/outposts.test.mjs`（新）、`tests/asaka-save.test.mjs`、`docs/target/16-据点占领与剧情物品隔离.md`（新）、`docs/target/README.md`。
+
+**验证**
+- esprima 解析 `src/**/*.js`：0 error。
+- 未实机；据点站圈、HUD、规划板颜色、存档回滚需要手机确认。
+- Node 测试仍未跑成：guest 里 `node -e` 会挂住。
+
+---
+
 ## 2026-12-06 · 第七轮：实机反馈修复（音游升层/热成像/队友换弹/剧情回顾等）
 
 **原因（用户实机反馈）**

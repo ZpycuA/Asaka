@@ -66,3 +66,17 @@ test('checkpoint：死亡回标题时整份恢复存档点（含随身物资）'
   assert.equal(save.data.inventory.marker, 'checkpoint-gear');
   assert.deepEqual(save.data.partyRoster, ['kate']);
 });
+
+test('checkpoint：据点占领状态跟着存档点回滚', () => {
+  store.clear();
+  const save = new AsakaSave();
+  save.newGame();
+  save.data.outposts = { relay: 'player' };
+  save.save({ force: true });
+  save.saveCheckpoint('出击前');
+  save.data.outposts = { relay: 'player', depot: 'player' };
+  save.save({ force: true });
+  assert.equal(save.restoreCheckpoint(), true);
+  assert.equal(save.data.outposts.relay, 'player');
+  assert.equal(save.data.outposts.depot, undefined);
+});

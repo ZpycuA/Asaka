@@ -1001,7 +1001,8 @@ this.storyTriggers = (this.layout && Array.isArray(this.layout.storyTriggers))
   : [];
 // ★ 区域控制：地图 JSON 或 sites.js 注入的控制区/敌对领区。
 //   safe 区里敌方 AI 不会跨进来追；hostile 区才是容器/Assee 的生成范围。
-this.regions = (this.layout && Array.isArray(this.layout.regions)) ? this.layout.regions.slice() : [];
+this.regions = (this.layout && Array.isArray(this.layout.regions))
+  ? this.layout.regions.map(r => Object.assign({}, r)) : [];
 // ★ 据点占领状态：存档唯一真相源 outposts[id] === 'player'。
 this.outposts = (engine.app && engine.app.asakaSave && engine.app.asakaSave.data && engine.app.asakaSave.data.outposts)
   ? Object.assign({}, engine.app.asakaSave.data.outposts) : {};
@@ -1520,6 +1521,7 @@ if (this._playerSpawnPos && typeof this._playerSpawnPos.angle === 'number') {
       r.owner = 'player';
       r.safe = true;
       r.hostile = false;
+      r.color = '#5fd4ff';
       if (!r._capturedLabel) {
         r._capturedLabel = true;
         r.label = String(r.label || '').replace('Nipsel 控制', '已占领');
@@ -1576,6 +1578,7 @@ if (this._playerSpawnPos && typeof this._playerSpawnPos.angle === 'number') {
       app.asakaSave.data.flags['outpost_' + def.id] = true;
       app.asakaSave.data.credits = (app.asakaSave.data.credits || 0) + (def.reward || 0);
       try { app.asakaSave.save({ force: true, notify: true }); } catch (_) {}
+      try { app._updateCredits && app._updateCredits(); } catch (_) {}
     }
     if (this.field && Array.isArray(this.field.stations)) {
       const st = this.field.stations.find(s => s && s.id === 'outpost_' + def.id);
@@ -1593,7 +1596,7 @@ if (this._playerSpawnPos && typeof this._playerSpawnPos.angle === 'number') {
   }
 
   _updateOutposts(dt){
-    if (!this.player || !this.player.alive || this.peaceful || this.training || this.modeId !== 'asaka') {
+    if (!this.player || !this.player.alive || !this.player.body || this.player._controllingDrone || this.peaceful || this.training || this.modeId !== 'asaka') {
       this._outpostActive = null;
       this._outpostProgress = 0;
       this._renderOutpostHud(null);
@@ -1623,7 +1626,8 @@ if (this._playerSpawnPos && typeof this._playerSpawnPos.angle === 'number') {
     }
     const guardR = best.radius * 1.55;
     blocked = (this.enemies || []).some(e => {
-      if (!e || !e.alive || e.isAlly || e.isCivilian) return false;
+      if (!e || !e.alive || e.isAlly || e.isCivilian || !e.body) return false;
+      if (e.faction && typeof this.isHostile === 'function' && !this.isHostile('player', e.faction)) return false;
       return Math.hypot(e.body.position.x - best.x, e.body.position.z - best.z) <= guardR;
     });
     if (blocked) this._outpostProgress = Math.max(0, this._outpostProgress - dt * 2.2);
@@ -19821,7 +19825,7 @@ _syncMeshes(dt){
   }
 }
 
-  pause(){ this.paused = true; try { this.engine.input.releaseAll(); } catch (_) {} this._thermalHide(); }
+  pause(){ this.paused = true; try { this.engine.input.releaseAll(); } catch (_) {} this._thermalHide(); this._renderOutpostHud(null); }
   resume(){ this.paused = false; try { this.engine.input.releaseAll(); } catch (_) {} }
 
 _end(success){
@@ -22256,6 +22260,7 @@ setTimeout(() => {
 _onMatchEnd(success, stats){
 try {
   this._matchSettled = true;
+  try { if (this.world && this.world._renderOutpostHud) this.world._renderOutpostHud(null); } catch (_) {}
   // ★ 结算前先把本局走过的钟点写回主模式存档，避免“打完一局时间倒退”。
   try { if (this.world && this.world._syncClockToSave) this.world._syncClockToSave(true); } catch (_) {}
   if (document.pointerLockElement) document.exitPointerLock();
@@ -22823,7 +22828,7 @@ if (wasAsaka) {
     if (document.pointerLockElement) document.exitPointerLock();
     if (this.world && this.world._closeNadeWheel) this.world._closeNadeWheel(false);
 
-    for (const id of ['pause-screen', 'result-screen', 'bagui-overlay', 'search-panel', 'training-modal', 'creative-modal', 'loadout-page']) {
+    for (const id of ['pause-screen', 'result-screen', 'bagui-overlay', 'search-panel', 'training-modal', 'creative-modal', 'loadout-page', 'outpost-status']) {
       document.getElementById(id)?.classList.remove('on');
     }
     document.getElementById('action-progress')?.classList.remove('on');
@@ -24391,16 +24396,16 @@ _bindCameraControls() {
     if (this.world && this.world._storyPlaying) return;
     const f = this.field;
     const gold = (t) => { if (this.world && this.world._hint) this.world._hint(t, 'y'); };
+    if (typeof action === 'string' && action.startsWith('outpost.')) {
+      const oid = action.slice(8);
+      const o = (ASAKA_SITES.outposts || []).find(x => x.id === oid);
+      if (!o) return;
+      const caps = (this.asakaSave && this.asakaSave.data && this.asakaSave.data.outposts) || {};
+      if (caps[oid] === 'player') gold('已占领：' + o.label + '。这里现在归你们。');
+      else gold('争夺据点：' + o.label + '。清空半径内守军，站在标记圈内 ' + o.hold + ' 秒即可占领。');
+      return;
+    }
     switch (action) {
-      case action.startsWith('outpost.') ? action : '__never__': {
-        const oid = String(action).slice(8);
-        const o = (ASAKA_SITES.outposts || []).find(x => x.id === oid);
-        if (!o) return;
-        const caps = (this.asakaSave && this.asakaSave.data && this.asakaSave.data.outposts) || {};
-        if (caps[oid] === 'player') gold('已占领：' + o.label + '。这里现在归你们。');
-        else gold('争夺据点：' + o.label + '。清空半径内守军，站在标记圈内 ' + o.hold + ' 秒即可占领。');
-        return;
-      }
       case 'city.office': {
         const stage = this._fieldStage();
         const roster = (this.asakaSave && this.asakaSave.data.partyRoster) || [];
@@ -24770,6 +24775,7 @@ _bindCameraControls() {
         out.owner = 'player';
         out.safe = true;
         out.hostile = false;
+        out.color = '#5fd4ff';
         out.label = String(out.label || '').replace('Nipsel 控制', '已占领');
       }
       return out;

@@ -38,6 +38,8 @@ export class MarketSystem {
   }
 
   buy(table, id, qty = 1) {
+    const def = this.engine.content.get(table, id);
+    if (!def || def.storyOnly) return { ok: false, reason: '剧情物品不能购买' };
     const price = this.getPrice(table, id) * qty;
     const save = this.engine.save;
     if ((save.data.credits || 0) < price) return { ok: false, reason: '没钱' };

@@ -56,6 +56,9 @@ export const ASAKA_SITES = {
     { id: 'market_neutral', label: '旧货市场 · 中立', x: -30, z: 130, w: 200, d: 64, owner: 'neutral', safe: false, color: '#d8c98a' },
     { id: 'north_nipsel', label: '城北工业区 · Nipsel 控制', x: 120, z: -130, w: 280, d: 220, owner: 'nipsel', hostile: true, color: '#ff6a6a' },
     { id: 'checkpoint_nipsel', label: '旧检查站 · Nipsel 控制', x: -90, z: -150, w: 120, d: 90, owner: 'nipsel', hostile: true, color: '#ff6a6a' },
+    // ★ 两个可占领点各自的局部控制区：占领一个只把附近变安全，不会一口吞掉整个北区。
+    { id: 'relay_nipsel', label: '中继塔 · Nipsel 哨点', x: 8, z: -150, w: 46, d: 46, owner: 'nipsel', hostile: true, color: '#ff8a6a' },
+    { id: 'depot_nipsel', label: '北区仓库 · Nipsel 哨点', x: 96, z: -96, w: 52, d: 52, owner: 'nipsel', hostile: true, color: '#ff8a6a' },
   ],
 
   // 城北战区（出战）的三个可争夺点位；出战规划板与任务共用
@@ -68,8 +71,8 @@ export const ASAKA_SITES = {
   // ★ 据点占领：三个可争夺控制点。清空半径内守军后站住 hold 秒，
   //   控制点归玩家，所属区域变安全区，存档 outposts[id]='player'。
   outposts: [
-    { id: 'relay', label: '中继塔', region: 'north_nipsel', x: 8, z: -150, radius: 11, hold: 6.0, reward: 900 },
-    { id: 'depot', label: '北区仓库', region: 'north_nipsel', x: 96, z: -96, radius: 12, hold: 6.5, reward: 1200 },
+    { id: 'relay', label: '中继塔', region: 'relay_nipsel', x: 8, z: -150, radius: 11, hold: 6.0, reward: 900 },
+    { id: 'depot', label: '北区仓库', region: 'depot_nipsel', x: 96, z: -96, radius: 12, hold: 6.5, reward: 1200 },
     { id: 'checkpoint', label: '旧检查站', region: 'checkpoint_nipsel', x: -84, z: -142, radius: 11, hold: 7.0, reward: 1500 },
   ],
 };
