@@ -9,6 +9,15 @@
      3. 全屏合成：镜片内采样热像、镜片外压黑，头盔模式整屏。
    墙、树、尸体、枪械都参与深度测试，所以热像会被真实遮挡，
    也会因为自身材料/部位得到不同温度，而不是一团白。
+
+   2026-12-12 第二轮：
+     · 热像通道里隐藏第一人称枪模/镜片，避免“枪上的小圆片”
+       被换成不透光热材质后挡住整个目镜；
+     · 镜圈位置/半径由真实瞄具镜片的世界矩阵投影得到，
+       不再固定屏幕中心 50vmin；
+     · 取消 42m 硬距离，瞄具通道 600m、头盔 180m，只靠大气
+       衰减淡出；白热人体在远距离仍可见；
+     · 环境温度下调，人体/护具/枪械的温差更明显。
    ============================================================ */
 
 import * as THREE from 'three';
@@ -57,7 +66,7 @@ export class ThermalProjector {
     this.renderer = renderer3d.renderer;
     this.active = false;
     this.mode = 'scope'; // 'scope' | 'mount'
-    this.range = 42;
+    this.range = 600;
     this._rtMain = null;
     this._rtThermal = null;
     this._w = 1; this._h = 1;
@@ -67,6 +76,9 @@ export class ThermalProjector {
     this._origClear = new THREE.Color();
     this._savedClearSet = false;
     this._time = 0;
+    this._lensMesh = null;
+    this._tubeMesh = null;
+    this.lensScreen = { x: 0.5, y: 0.5, r: 0.25 };
     this._buildComposite();
   }
 
@@ -83,6 +95,7 @@ export class ThermalProjector {
         uRes: { value: new THREE.Vector2(1, 1) },
         uTime: { value: 0 },
         uLens: { value: 1 },
+        uLensC: { value: new THREE.Vector2(0.5, 0.5) },
         uLensR: { value: 0.24 },
         uGain: { value: 1.0 },
       },
@@ -98,37 +111,25 @@ export class ThermalProjector {
         uniform vec2 uRes;
         uniform float uTime;
         uniform float uLens;
+        uniform vec2 uLensC;
         uniform float uLensR;
         uniform float uGain;
-        float hash(vec2 p){
-          p = fract(p * vec2(123.34, 456.21));
-          p += dot(p, p + 45.32);
-          return fract(p.x * p.y);
-        }
         void main(){
           vec2 uv = vUv;
-          vec2 c = vec2(0.5, 0.5);
+          vec2 c = uLensC;
           float aspect = uRes.x / max(1.0, uRes.y);
           vec2 d = (uv - c) * vec2(aspect, 1.0);
           float dist = length(d);
           // 注意：smoothstep 的 edge0 必须小于 edge1；反过来在部分 GPU 上是未定义行为，
           // 会直接把镜片内判成黑色。这里用 1 - smoothstep 表示“内部为 1”。
-          float inside = uLens > 0.5 ? (1.0 - smoothstep(uLensR * 0.975, uLensR, dist)) : 1.0;
+          float inside = uLens > 0.5 ? (1.0 - smoothstep(uLensR * 0.985, uLensR, dist)) : 1.0;
 
-          vec2 tuv = uv;
-          if (uLens > 0.5) {
-            float r = dist / max(0.0001, uLensR);
-            tuv = c + (uv - c) * (1.0 + 0.075 * r * r);
-          }
-          vec3 th = texture2D(tThermal, clamp(tuv, 0.001, 0.999)).rgb * uGain;
-          vec3 mainCol = texture2D(tMain, clamp(uv, 0.001, 0.999)).rgb;
-          // 兜底：热像通道异常（材质/RT/驱动）时，至少保留 10% 的正常画面亮度，
-          // 避免整个镜片变成纯黑不可用；正常时这层几乎看不见。
-          th = max(th, mainCol * 0.10);
-          th = pow(max(th, vec3(0.0)), vec3(1.12));
-          float scan = 0.955 + 0.045 * sin(uv.y * uRes.y * 1.6 + uTime * 9.0);
-          float grain = (hash(uv * uRes + uTime * 37.0) - 0.5) * 0.045;
-          th = th * scan + grain;
+          // Both passes use identical UVs. A second radial warp misregisters edges.
+          vec3 heat = texture2D(tThermal, uv).rgb;
+          vec3 mainCol = texture2D(tMain, uv).rgb;
+          float signal = dot(heat, vec3(0.2126, 0.7152, 0.0722)) * uGain;
+          float value = smoothstep(0.0, 1.15, sqrt(max(0.0, signal)));
+          vec3 th = mix(vec3(0.006, 0.009, 0.014), vec3(0.98), value);
 
           vec3 col;
           if (uLens > 0.5) {
@@ -138,9 +139,10 @@ export class ThermalProjector {
             col += vec3(0.46, 0.38, 0.22) * ring * 0.45;
           } else {
             float vig = 1.0 - smoothstep(0.30, 0.92, dist);
-            col = mix(vec3(0.0), th, clamp(vig, 0.0, 1.0));
+            col = th * (0.84 + 0.16 * vig);
           }
           gl_FragColor = vec4(col, 1.0);
+          #include <colorspace_fragment>
         }
       `,
     });
@@ -171,7 +173,6 @@ export class ThermalProjector {
       });
     }
     this._mat.uniforms.uRes.value.set(this._w, this._h);
-    this._mat.uniforms.uLensR.value = Math.max(0.08, 0.25 * Math.min(this._w, this._h) / this._h);
   }
 
   _thermalMat(heat) {
@@ -192,11 +193,15 @@ export class ThermalProjector {
   setActive(active, opts = {}) {
     if (!active) {
       this.active = false;
+      this._lensMesh = null;
+      this._tubeMesh = null;
       return;
     }
     this.mode = opts.mode || 'scope';
-    this.range = opts.range || (this.mode === 'mount' ? 30 : 42);
+    this.range = opts.range || (this.mode === 'mount' ? 180 : 600);
     this._hotRoots = (opts.hotRoots || []).filter(h => h && h.root);
+    this._lensMesh = opts.lensMesh || null;
+    this._tubeMesh = opts.tubeMesh || null;
     // 画质档位/模式变化时强制重算 RT 尺寸（低画质热像按比例降分辨率）。
     const qid = modelQuality().level + ':' + this.mode;
     if (this._rtQuality !== qid) { this._rtQuality = qid; this._w = 0; this._h = 0; }
@@ -223,12 +228,10 @@ export class ThermalProjector {
     if (mat && mat.color) {
       const c = mat.color;
       const lum = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
-      // 环境温度跟着材质明度走：深色金属/沥青更冷，浅色墙面稍暖。
-      // Three 的颜色管理会把 sRGB 十六进制转成线性，0.30 实际显示仍偏黑；
-      // 这里把下限抬到 0.42，保证没有热源时也能看清地形轮廓。
-      return 0.42 + lum * 0.20;
+      // 环境温度跟着材质明度走，但整体压暗：白热人体/护具要能压过地形。
+      return 0.30 + lum * 0.18;
     }
-    return 0.12;
+    return 0.10;
   }
 
   // 只在热源集合变化时重建“材质计划”；每帧只做一次数组赋值，不再全场景 traverse。
@@ -275,6 +278,50 @@ export class ThermalProjector {
     }
   }
 
+  // 真实瞄具镜片在屏幕上的位置/半径：由镜片网格的世界矩阵投影得到。
+  // 有镜筒时用“镜筒后端孔径”（眼睛真正看出去的圆），没有才退回物镜。
+  _computeLens(camera) {
+    const lens = this._lensMesh;
+    const tube = this._tubeMesh;
+    let center = null;
+    let rWorld = 0;
+    if (tube && tube.geometry && tube.geometry.parameters) {
+      const p = tube.geometry.parameters;
+      const h = Number(p.height) || 0;
+      const r = Number(p.radiusTop) || Number(p.radiusBottom) || 0;
+      if (h >= 0.08 && r > 0.005) {
+        tube.updateWorldMatrix(true, false);
+        // 镜筒几何轴已被转到本地 +Z；后端（靠眼睛一侧）是 +h/2。
+        center = new THREE.Vector3(0, 0, h / 2).applyMatrix4(tube.matrixWorld);
+        rWorld = r;
+      }
+    }
+    if (!center && lens && lens.geometry) {
+      lens.updateWorldMatrix(true, false);
+      center = new THREE.Vector3().setFromMatrixPosition(lens.matrixWorld);
+      if (!lens.geometry.boundingSphere) lens.geometry.computeBoundingSphere();
+      if (lens.geometry.boundingSphere) {
+        const scl = lens.getWorldScale(new THREE.Vector3());
+        rWorld = Math.max(0.002, lens.geometry.boundingSphere.radius * Math.max(scl.x, scl.y, scl.z));
+      }
+    }
+    if (!center || !rWorld) return null;
+    const camPos = new THREE.Vector3().setFromMatrixPosition(camera.matrixWorld);
+    const dist = center.distanceTo(camPos);
+    if (dist < 0.05 || dist > 5) return null;
+    const ndc = center.clone().project(camera);
+    const up = new THREE.Vector3(0, 1, 0).applyQuaternion(camera.getWorldQuaternion(new THREE.Quaternion()));
+    const ndcEdge = center.clone().addScaledVector(up, rWorld).project(camera);
+    // uv 中心与半径都按屏幕高度归一化；uLensR 与 shader 里的 aspect 校正一致。
+    const r = Math.abs(ndcEdge.y - ndc.y) * 0.5;
+    if (!isFinite(ndc.x) || !isFinite(ndc.y) || !isFinite(r)) return null;
+    return {
+      x: ndc.x * 0.5 + 0.5,
+      y: ndc.y * 0.5 + 0.5,
+      r: Math.max(0.025, Math.min(0.48, r)),
+    };
+  }
+
   render(dt) {
     if (!this.active) return false;
     if (!this._rtMain || !this._rtThermal) this.resize(this._w, this._h);
@@ -287,7 +334,22 @@ export class ThermalProjector {
 
     const prevTarget = renderer.getRenderTarget();
     const prevAutoClear = renderer.autoClear;
+    try {
     renderer.autoClear = true;
+
+    // 1) 先算真实镜片投影（此时枪模还可见、矩阵是最新的）。
+    camera.updateMatrixWorld();
+    let lens = this.mode === 'scope' ? this._computeLens(camera) : null;
+    if (this.mode === 'scope' && !lens) lens = { x: 0.5, y: 0.5, r: 0.25 };
+    if (lens) {
+      this.lensScreen = lens;
+      this._mat.uniforms.uLensC.value.set(lens.x, lens.y);
+      this._mat.uniforms.uLensR.value = lens.r;
+    } else {
+      this.lensScreen = { x: 0.5, y: 0.5, r: 0.25 };
+      this._mat.uniforms.uLensC.value.set(0.5, 0.5);
+      this._mat.uniforms.uLensR.value = 0.25;
+    }
 
     const sig = (this._hotRoots || []).map(h => h.root.uuid + ':' + h.kind).join('|');
     this._planAge = (this._planAge || 0) + (dt || 0.016);
@@ -298,34 +360,48 @@ export class ThermalProjector {
       this._planAge = 0;
     }
 
-    // 1) 热像通道：同一批真实网格、真实深度
+    // 2) 热像通道：真实网格 + 真实深度；但第一人称枪模与镜片必须隐藏，
+    //    否则它们会被换成不透光热材质，直接糊住整个目镜。
     this._applyPlan();
+    const hidden = [];
+    for (const child of (camera.children || [])) {
+      if (child && child.visible) { child.visible = false; hidden.push(child); }
+    }
     const fogColor = 0x05070a;
     this._origFog = scene.fog;
-    scene.fog = new THREE.Fog(fogColor, this.range * 0.45, this.range * 1.05);
-    this._savedClear = renderer.getClearColor(new THREE.Color());
+    scene.fog = new THREE.Fog(fogColor, this.range * 0.55, this.range * 1.15);
+    this._savedClear ||= new THREE.Color();
+    renderer.getClearColor(this._savedClear);
     this._savedClearAlpha = renderer.getClearAlpha();
     renderer.setClearColor(fogColor, 1);
     renderer.setRenderTarget(this._rtThermal);
-    renderer.render(scene, camera);
+    try {
+      renderer.render(scene, camera);
+    } finally {
+      // 3) 还原场景设置、枪模可见性与原始材质（任何异常都不能把枪模永久藏掉）。
+      scene.fog = this._origFog;
+      renderer.setClearColor(this._savedClear, this._savedClearAlpha);
+      for (const child of hidden) child.visible = true;
+      this._restorePlan();
+    }
 
-    // 2) 还原场景设置与原始材质
-    scene.fog = this._origFog;
-    renderer.setClearColor(this._savedClear, this._savedClearAlpha);
-    this._restorePlan();
-
-    // 3) 正常画面（主画面在镜片外仍要正确，不是拿热像冒充）
-    renderer.setRenderTarget(this._rtMain);
-    renderer.render(scene, camera);
+    // 4) 正常画面（主画面在镜片外仍要正确，不是拿热像冒充）
+    if (this.mode === 'scope') {
+      renderer.setRenderTarget(this._rtMain);
+      renderer.render(scene, camera);
+    }
     renderer.setRenderTarget(prevTarget);
 
-    // 4) 合成
+    // 5) 合成
     this._mat.uniforms.tMain.value = this._rtMain.texture;
     this._mat.uniforms.tThermal.value = this._rtThermal.texture;
     this._mat.uniforms.uLens.value = this.mode === 'scope' ? 1 : 0;
-    this._mat.uniforms.uGain.value = this.mode === 'scope' ? 1.2 : 1.05;
+    this._mat.uniforms.uGain.value = this.mode === 'scope' ? 1.25 : 1.08;
     renderer.render(this._quadScene, this._quadCam);
-    renderer.autoClear = prevAutoClear;
     return true;
+    } finally {
+      renderer.setRenderTarget(prevTarget);
+      renderer.autoClear = prevAutoClear;
+    }
   }
 }

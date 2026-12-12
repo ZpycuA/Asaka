@@ -104,3 +104,40 @@ export function ballisticCard(ammo, opts = {}) {
     points,
   };
 }
+
+// ============================================================
+// 飞行轨迹采样（供曳光/调试可视化）
+// ------------------------------------------------------------
+// 与 velocityAtRange / dropAtRange 使用同一套阻力+重力：
+//   a = -k·|v|·v - g·ŷ
+// 返回从枪口开始的等时间间隔世界坐标点。伤害结算仍用同一段
+// flightT；可视化的弧线和弹道卡上的落差是同一个积分结果，
+// 不再是一条“枪口→落点”的直线。
+// ============================================================
+export function ballisticPath(start, dir, v0, bc, duration, steps = 20) {
+  const n = Math.max(2, Math.min(64, Math.round(Number(steps) || 20)));
+  const s = start || { x: 0, y: 0, z: 0 };
+  const d = dir || { x: 0, y: 0, z: 1 };
+  const len = Math.hypot(Number(d.x) || 0, Number(d.y) || 0, Number(d.z) || 0) || 1;
+  const speed0 = Math.max(1, Number(v0) || 1);
+  const k = dragK(bc);
+  const total = Math.max(0.001, Number(duration) || 0.001);
+  const dt = total / n;
+  let vx = (Number(d.x) || 0) / len * speed0;
+  let vy = (Number(d.y) || 0) / len * speed0;
+  let vz = (Number(d.z) || 0) / len * speed0;
+  let x = Number(s.x) || 0;
+  let y = Number(s.y) || 0;
+  let z = Number(s.z) || 0;
+  const pts = [{ x, y, z, t: 0 }];
+  for (let i = 0; i < n; i++) {
+    const sp = Math.hypot(vx, vy, vz) || 1;
+    // 二阶阻力：速度越高衰减越快；再叠加重力。
+    const drag = Math.exp(-k * sp * dt);
+    vx *= drag; vy *= drag; vz *= drag;
+    vy -= GRAVITY * dt;
+    x += vx * dt; y += vy * dt; z += vz * dt;
+    pts.push({ x, y, z, t: (i + 1) * dt });
+  }
+  return pts;
+}

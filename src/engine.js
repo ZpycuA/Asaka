@@ -1245,31 +1245,50 @@ const buildHumanoid = (spec, opts) => {
   abdomen.userData.part = 'abdomen';
   g.add(abdomen);
 
-  // 左臂
-  const armGeo = new THREE.CapsuleGeometry(0.075, 0.55, 4, 8);
-  const larm = new THREE.Mesh(armGeo, bodyMat);
-  larm.position.set(-0.33, 1.55, 0);
-  larm.userData.part = 'larm';
-  g.add(larm);
-
-  // 右臂
-  const rarm = new THREE.Mesh(armGeo, bodyMat);
-  rarm.position.set(0.33, 1.55, 0);
-  rarm.userData.part = 'rarm';
-  g.add(rarm);
-
-  // 左腿
-  const legGeo = new THREE.CapsuleGeometry(0.095, 0.60, 4, 8);
-  const lleg = new THREE.Mesh(legGeo, bodyMat);
-  lleg.position.set(-0.14, 0.50, 0);
-  lleg.userData.part = 'lleg';
-  g.add(lleg);
-
-  // 右腿
-  const rleg = new THREE.Mesh(legGeo, bodyMat);
-  rleg.position.set(0.14, 0.50, 0);
-  rleg.userData.part = 'rleg';
-  g.add(rleg);
+  // Local +Z is forward. Keep the original four part keys for existing poses.
+  const segments = lodDetailEnabled() ? 10 : 6;
+  function profile(points) {
+    return new THREE.LatheGeometry(points.map(([r,y]) => new THREE.Vector2(r,y)), segments);
+  }
+  const sleeve = profile([[0,-.39],[.072,-.36],[.086,-.29],[.096,-.09],[.08,-.01],[0,.02]]);
+  const cuff = profile([[0,-.35],[.061,-.32],[.061,-.26],[.073,-.24],[.079,-.04],[0,.02]]);
+  const thigh = profile([[0,-.52],[.088,-.48],[.112,-.32],[.12,-.09],[.105,0],[0,.015]]);
+  const shin = profile([[0,-.47],[.09,-.45],[.086,-.28],[.102,-.15],[.094,-.04],[0,.012]]);
+  function limb(key, x, y, upper, lower, joint) {
+    const root = new THREE.Mesh(upper, bodyMat);
+    root.userData.part = key;
+    root.position.set(x,y,0);
+    g.add(root);
+    const end = new THREE.Mesh(lower, bodyMat);
+    end.userData.part = key;
+    end.name = key + '-distal';
+    end.position.y = -joint;
+    root.add(end);
+    return root;
+  }
+  const larm = limb('larm',-.34,1.87,sleeve,cuff,.33);
+  const rarm = limb('rarm', .34,1.87,sleeve,cuff,.33);
+  const lleg = limb('lleg',-.14,1.00,thigh,shin,.48);
+  const rleg = limb('rleg', .14,1.00,thigh,shin,.48);
+  const leftKnee = lleg.children[0], rightKnee = rleg.children[0];
+  larm.children[0].rotation.x = rarm.children[0].rotation.x = -.38;
+  let lastX, lastZ, phase = 0, stride = 0;
+  g.walkPose = (pos, dt, grounded) => {
+    const d = lastX === undefined ? 0 : Math.hypot(pos.x-lastX, pos.z-lastZ);
+    lastX = pos.x;
+    lastZ = pos.z;
+    const distance = grounded || d > 1.6 ? 0 : d;
+    stride += (Math.min(1, distance / Math.max(.001, dt * 3)) - stride) * Math.min(1, dt * 14);
+    phase = (phase + distance * 3.7) % (Math.PI * 2);
+    const swing = Math.sin(phase) * stride;
+    const lift = Math.cos(phase) * stride;
+    lleg.rotation.x = -.48 * swing;
+    rleg.rotation.x = .48 * swing;
+    leftKnee.rotation.x = .72 * Math.max(0, lift);
+    rightKnee.rotation.x = .72 * Math.max(0, -lift);
+    larm.rotation.x = .26 * swing;
+    rarm.rotation.x = -.26 * swing;
+  };
 
   // ★ 兵种可视化：同一套人形骨架，用护甲件/头盔/披风/光效区分兵种与 Boss。
   //   只影响视觉，不参与碰撞与伤害判定。
@@ -1454,12 +1473,11 @@ if (spec.prazer) {
       depthWrite: false,
     }));
     glow.scale.set(1.08, 1.08, 1.08);
-    glow.position.copy(m.position);
-    glow.rotation.copy(m.rotation);
+    // Inherit the joint transform, including knee and elbow rotation.
     glow.name = '__prazer_glow__';
     glow.userData.isGlow = true;
     glow.visible = initialVisible;
-    g.add(glow);
+    m.add(glow);
   }
 }
 

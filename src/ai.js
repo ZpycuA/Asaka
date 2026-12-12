@@ -7,8 +7,10 @@
      · 和平现场的队友跟随状态机（_updateFieldCompanion）也在这里。
    约束：
      · 只通过 world.* 的公开方法改世界，不直接写存档；
-     · 不依赖 game.js 里的任何常量（本文件是零依赖模块）。
+     · 不依赖 game.js 里的任何常量（本地报点由 squad.js 处理）。
    ============================================================ */
+
+import { reportContact } from './squad.js';
 
 export const AISystem = {
   update(world, enemy, dt){
@@ -43,11 +45,8 @@ export const AISystem = {
     }
     // ★ 平民：不参战、不索敌；被打中才逃。办事员/柜员也是这一类，可被杀死。
     if (enemy.isCivilian) { this._updateCivilian(world, enemy, dt); return; }
-    // ★ 看到了狙击镜反光：先躲，再谈还击。这条对敌我双方生效。
-    if (enemy._glintDodgeUntil && world.time < enemy._glintDodgeUntil) {
-      this._glintDodge(world, enemy, dt);
-      return;
-    }
+    // ★ 反光不再在这里抢占整帧：由下方补丁段的 _glintReactUntil 处理，
+    //   只影响交火移动与散布，感知/索敌/开火照常跑。
     // ★ 抢到 Assee 核心的其他阵营 AI：任务从“交战”切成“带核心离开”。
     if (enemy._asceRunner) { this._asceRunner(world, enemy, dt); return; }
     // ★ 友方 AI 走同一套感知/战斗数据，但跟随与支援逻辑单独处理
@@ -551,7 +550,7 @@ export const AISystem = {
     // ★ 打无人机也必须消耗真实弹匣：不能绕过供弹具/弹量凭空生成曳光弹。
     if (!w || !w.loaded || w.loaded.qty <= 0 || noMag) {
       enemy.droneTarget = null;
-      if (p && p.alive && enemy._checkLOS(world, enemy, p)) { enemy.targetEntity = p; enemy.state = 'combat'; }
+      if (p && p.alive && this._checkLOS(world, enemy, p)) { enemy.targetEntity = p; enemy.state = 'combat'; }
       else { enemy.state = 'patrol'; }
       return;
     }
@@ -1975,41 +1974,6 @@ export const AISystem = {
   },
 
   // 后撤状态：保持面向目标，倒着退；狙击手/机枪手被贴脸时使用
-  // ★ 镜片反光规避：看到狙击镜闪光后 2.2 秒内不站着对枪，
-  //   优先找掩体蹲下；没有掩体就后撤/侧移，至少把自己的头从枪线上挪开。
-  _glintDodge(world, enemy, dt) {
-    const src = enemy._glintSource;
-    if (!src || !src.alive || !src.body) { enemy._glintDodgeUntil = 0; return; }
-    if (enemy.prone) this._setProne(enemy, false);
-    const ex = enemy.body.position.x, ez = enemy.body.position.z;
-    const dx = src.body.position.x - ex, dz = src.body.position.z - ez;
-    const d = Math.hypot(dx, dz) || 1;
-    enemy.angle = Math.atan2(dz, dx);
-    const cover = this._findCover(world, enemy, src);
-    if (cover && Math.hypot(cover.x - ex, cover.z - ez) > 1.0) {
-      world._aiMoveTo(enemy, cover.x, cover.z, (enemy.spec.speed || 4.8) * 1.2, dt);
-      enemy.isCrouching = true;
-    } else if (d < 70) {
-      // 无掩体：沿枪线垂直方向侧闪，避免直线后退被预瞄。
-      const side = enemy._glintSide || 1;
-      world._aiMoveTo(enemy,
-        ex + (-dz / d) * side * 4.5 - dx / d * 1.2,
-        ez + (dx / d) * side * 4.5 - dz / d * 1.2,
-        (enemy.spec.speed || 4.8) * 1.35, dt);
-      enemy.isCrouching = true;
-    } else {
-      enemy.body.velocity.x *= 0.6;
-      enemy.body.velocity.z *= 0.6;
-      enemy.isCrouching = true;
-    }
-    if (world.time > (enemy._glintSaidAt || 0)) {
-      enemy._glintSaidAt = world.time + 4.5;
-      if (enemy.isAlly && world._squadSay) world._squadSay(enemy.allyName, '反光！有人瞄着这边。');
-      else if (world._unitBark) world._unitBark(enemy, 'search');
-    }
-    this._avoidObstacles(world, enemy, dt);
-  },
-
   _retreat(world, enemy, dt, dist, ai) {
     enemy.stateT += dt;
     this._setCrouch(enemy, false);
@@ -2790,6 +2754,7 @@ export const AISystem = {
 
     let target = this._findTarget(world, enemy, ai);
     let canSee = !!target;
+    if (target) reportContact(world, enemy, target);
     let dist = target ? Math.hypot(target.body.position.x - enemy.body.position.x,
       target.body.position.z - enemy.body.position.z) : Infinity;
     // ★ 没有可见目标时解除趴下据枪，避免队友趴着跟队/搜索。
@@ -3060,6 +3025,26 @@ export const AISystem = {
       return;
     }
 
+    // 医疗、脱险、撤离优先。脱离接触后回到各自的待命点。
+    if (enemy._regroup && !target && enemy.state !== 'nade') {
+      this._allyFollowPlayer(world, enemy, dt);
+      this._allySupport(world, enemy, dt, null);
+      this._avoidObstacles(world, enemy, dt);
+      return;
+    }
+    if (enemy._station && !target && enemy.state !== 'nade') {
+      const { x, z } = enemy._station;
+      enemy.state = 'follow';
+      if (Math.hypot(x - enemy.body.position.x, z - enemy.body.position.z) > 1.6) {
+        world._aiMoveTo(enemy, x, z, enemy.spec.speed || 4.8, dt);
+      } else {
+        enemy.body.velocity.x = enemy.body.velocity.z = 0;
+      }
+      this._allySupport(world, enemy, dt, null);
+      this._avoidObstacles(world, enemy, dt);
+      return;
+    }
+
     // 投掷前摇期间不再执行其它动作
     if (enemy.state === 'nade') {
       this._throwEnemyGrenade(world, enemy, dt);
@@ -3097,7 +3082,7 @@ export const AISystem = {
         enemy._allyNadeSaid = true;
         world._squadSay(enemy.allyName, world._dlg('ally.grenade'));
       }
-      this._allyCombatTalk(world, enemy, target, dist);
+
     } else if (enemy.targetPos) {
       enemy.state = 'investigate';
       this._investigate(world, enemy, dt);
@@ -3157,15 +3142,6 @@ export const AISystem = {
       }
     }
     this._avoidObstacles(world, enemy, dt);
-  },
-
-  _allyCombatTalk(world, enemy, target, dist) {
-    if (world.time < (enemy._allySpotCd || 0)) return;
-    enemy._allySpotCd = world.time + 9 + Math.random() * 5;
-    // 有时选择无线电静默：不是每次发现都播报，保留“说不说”的随机性
-    if (Math.random() < 0.22) return;
-    const eName = target && target.spec ? world.engine.i18n.t(target.spec.name) : '敌人';
-    world._squadSay(enemy.allyName, world._dlg('ally.spot', { enemy: eName, dist: Math.round(dist) }));
   },
 
   _allyIdleChat(world, enemy) {
@@ -3665,3 +3641,269 @@ export const AISystem = {
   }
 };
 
+
+
+/* ============================================================
+   merged patch section (AI 仲裁 / 反光 / 枪线 / 姿态)
+   ============================================================ */
+/* ============================================================
+   LaiAsaka · AI 仲裁补丁
+   ------------------------------------------------------------
+   原 AI 状态机在上方，本段只对“互相打架”
+   的几条支线做仲裁与节流：
+
+     1. 镜片反光：旧版在 update 最前面直接 return，2~3 秒内完全
+        接管移动/瞄准/开火，所有单位周期性一起蹲/侧闪，看起来像
+        “抽搐逃跑”。现在改成战斗内 0.9~1.3 秒的低优先级侧闪，
+        有 9~13 秒冷却，只影响移动/散布，不再吞掉整帧状态机。
+     2. 姿态：反光侧闪不再直接写 isCrouching，而是走 _setCrouch，
+        碰撞体高度与视觉同步；蹲/站切换有最小驻留时间。
+     3. 面对面僵持：交火超过 2.8 秒没开火时，先检查友军枪线；
+        被挡就提交一个 2 秒的侧翼点，没被挡就强制一个点射。
+        不再“双方站着等对方先眨眼”。
+     4. 交火名额：_overwatch 有超时，超出 10 秒重新轮换。
+     5. 队友让枪线：只在“没有可见敌人”时横移，且提交 1 秒的
+        固定让位点；不会因为玩家一直开镜就整场不打。
+     6. 战斗中不再停下来自救；自救只在脱离交火后发生。
+   ============================================================ */
+
+
+
+const nowMs = () => (typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now());
+
+/* ---------------- 1. 反光：低优先级反应，不再抢占整帧 ---------------- */
+
+AISystem._glintMove = function (world, enemy, dt) {
+  if (!enemy || !enemy.body) return;
+  const src = (enemy._glintSource && enemy._glintSource.alive !== false) ? enemy._glintSource : enemy.targetEntity;
+  const ex = enemy.body.position.x, ez = enemy.body.position.z;
+  if (src && src.body) {
+    enemy.angle = Math.atan2(src.body.position.z - ez, src.body.position.x - ex);
+  }
+  if (!enemy._glintPoint || world.time > (enemy._glintPointUntil || 0)) {
+    let point = null;
+    if (src && src.body && this._findCover) {
+      const cover = this._findCover(world, enemy, src);
+      if (cover && Math.hypot(cover.x - ex, cover.z - ez) > 1.2) point = cover;
+    }
+    if (!point) {
+      const side = enemy._glintSide || (Math.random() < 0.5 ? 1 : -1);
+      enemy._glintSide = -side;
+      const dx = src && src.body ? src.body.position.x - ex : Math.cos(enemy.angle || 0);
+      const dz = src && src.body ? src.body.position.z - ez : Math.sin(enemy.angle || 0);
+      const d = Math.hypot(dx, dz) || 1;
+      point = { x: ex - (dz / d) * side * 4.4, z: ez + (dx / d) * side * 4.4 };
+    }
+    enemy._glintPoint = point;
+    enemy._glintPointUntil = world.time + 1.2;
+  }
+  const p = enemy._glintPoint;
+  const d = Math.hypot(p.x - ex, p.z - ez);
+  if (d > 1.15) {
+    this._setCrouch(enemy, false);
+    world._aiMoveTo(enemy, p.x, p.z, (enemy.spec.speed || 4.8) * 1.15, dt);
+  } else {
+    enemy.body.velocity.x *= 0.72;
+    enemy.body.velocity.z *= 0.72;
+    this._setCrouch(enemy, true);
+  }
+  // 侧闪期间枪口还在抖：只加一点散布，不禁止还击。
+  enemy._burstSpread = Math.max(enemy._burstSpread || 1, 1.35);
+};
+
+/* ---------------- 2. 状态更新：节流 / 冷却 / 清理 ---------------- */
+
+const _origUpdate = AISystem.update;
+AISystem.update = function (world, enemy, dt) {
+  if (!enemy || !enemy.alive) return;
+  if (!enemy.trainingDummy) {
+    // game.js 的镜片反光仍写 _glintDodgeUntil；这里把它降级成
+    // _glintReactUntil（只给 _combatMove 用），并限时/限频。
+    if (enemy._glintDodgeUntil) {
+      let skip = false;
+      const src = enemy._glintSource;
+      if (src && src.body && enemy.body) {
+        const d = Math.hypot(src.body.position.x - enemy.body.position.x,
+          src.body.position.z - enemy.body.position.z);
+        // 70m 外的反光只当情报，不再让整队停火侧闪。
+        if (d > 70) skip = true;
+      }
+      const tgt = enemy.targetEntity;
+      if (!skip && tgt && tgt.body && enemy.body) {
+        const d = Math.hypot(tgt.body.position.x - enemy.body.position.x,
+          tgt.body.position.z - enemy.body.position.z);
+        // 贴脸交火时先打，不为一个远处的反光蹲下。
+        if (d < 10) skip = true;
+      }
+      if (skip || world.time < (enemy._glintReactCd || 0)) {
+        enemy._glintDodgeUntil = 0;
+      } else {
+        enemy._glintReactCd = world.time + 9 + Math.random() * 4;
+        const until = Math.min(enemy._glintDodgeUntil, world.time + 0.9 + Math.random() * 0.4);
+        enemy._glintDodgeUntil = 0;
+        enemy._glintReactUntil = until;
+        enemy._glintPoint = null;
+      }
+    }
+    if (enemy._glintReactUntil && world.time >= enemy._glintReactUntil) {
+      enemy._glintReactUntil = 0;
+      enemy._glintPoint = null;
+    }
+    // 交火名额超时：不再永久待命。
+    if (enemy._overwatch && world.time > (enemy._overwatchUntil || 0)) {
+      enemy._overwatch = false;
+      enemy._overwatchUntil = 0;
+    }
+  }
+  const r = _origUpdate.call(this, world, enemy, dt);
+  if (enemy.state === 'combat' && enemy.reactionTimer > 0.65) enemy.reactionTimer = 0.65;
+  return r;
+};
+
+/* ---------------- 3. 移动：反光侧闪 / 已提交的侧翼点 ---------------- */
+
+const _origCombatMove = AISystem._combatMove;
+AISystem._combatMove = function (world, enemy, dt, dist, ai, rule, target) {
+  // 交给本补丁的 2.8 秒侧翼逻辑统一处理“被友军挡枪线”；
+  // 旧版 _combat 里的 1.2 秒单帧侧移会和寻路每帧互抢，看起来就是原地抽搐。
+  enemy._lineBlockedT = 0;
+  if (enemy._glintReactUntil && world.time < enemy._glintReactUntil) {
+    this._glintMove(world, enemy, dt);
+    return;
+  }
+  if (enemy._lineFlank && world.time < enemy._lineFlank.until) {
+    const p = enemy._lineFlank;
+    const ex = enemy.body.position.x, ez = enemy.body.position.z;
+    const d = Math.hypot(p.x - ex, p.z - ez);
+    if (target && target.body) {
+      enemy.angle = Math.atan2(target.body.position.z - ez, target.body.position.x - ex);
+    }
+    if (d > 1.0) {
+      this._setCrouch(enemy, false);
+      world._aiMoveTo(enemy, p.x, p.z, (enemy.spec.speed || 4.8) * 1.1, dt);
+    } else {
+      enemy.body.velocity.x *= 0.7;
+      enemy.body.velocity.z *= 0.7;
+      this._setCrouch(enemy, true);
+    }
+    return;
+  }
+  if (enemy._lineFlank) enemy._lineFlank = null;
+  return _origCombatMove.apply(this, arguments);
+};
+
+/* ---------------- 4. 交火：2.8 秒不开火就打破僵局 ---------------- */
+
+const _origCombat = AISystem._combat;
+AISystem._combat = function (world, enemy, dt, dist, canSee, ai) {
+  const r = _origCombat.apply(this, arguments);
+  if (!canSee || enemy.state !== 'combat' || enemy.isBoss) return r;
+  const target = enemy.targetEntity;
+  if (!target || !target.alive || !target.body) return r;
+  const w = enemy.weapon;
+  const loaded = !!(w && w.loaded && w.loaded.qty > 0 && !w.disabled && !(w.item && w.item.damaged));
+  if (!loaded || enemy._isReloading) return r;
+  if (enemy.stunnedUntil && world.time < enemy.stunnedUntil) return r;
+  const idle = world.time - (enemy._lastFireAt || 0);
+  if (idle <= 2.8 || dist > 34) return r;
+  const blocked = world._hasFriendlyInLine ? world._hasFriendlyInLine(enemy, target) : false;
+  if (blocked) {
+    if (world.time > (enemy._lineFlankAt || 0)) {
+      const dx = target.body.position.x - enemy.body.position.x;
+      const dz = target.body.position.z - enemy.body.position.z;
+      const d = Math.hypot(dx, dz) || 1;
+      const side = enemy._lineSide || (Math.random() < 0.5 ? 1 : -1);
+      enemy._lineSide = -side;
+      enemy._lineFlankAt = world.time + 2.4;
+      enemy._lineFlank = {
+        x: enemy.body.position.x - (dz / d) * 5.0 * side,
+        z: enemy.body.position.z + (dx / d) * 5.0 * side,
+        until: world.time + 2.0,
+      };
+    }
+    return r;
+  }
+  // 有弹、没被挡、2.8 秒没开火：强制一个点射，打破“面面相觑”。
+  world.enemyFire(enemy, target);
+  enemy._lastFireAt = world.time;
+  enemy.fireCd = Math.max(enemy.fireCd || 0, 0.35 + Math.random() * 0.35);
+  return r;
+};
+
+/* ---------------- 5. 交火名额超时 ---------------- */
+
+const _origLimit = AISystem._limitEngagement;
+AISystem._limitEngagement = function (world, enemy, target, dist) {
+  const r = _origLimit.apply(this, arguments);
+  if (enemy && enemy._overwatch && !enemy._overwatchUntil) {
+    enemy._overwatchUntil = world.time + 10;
+  }
+  return r;
+};
+
+/* ---------------- 6. 战斗中不包扎 ---------------- */
+
+const _origSelfAid = AISystem._considerSelfAid;
+AISystem._considerSelfAid = function (world, enemy) {
+  if (enemy && (enemy.state === 'combat' || enemy.state === 'melee' || enemy.state === 'nade')) return false;
+  return _origSelfAid.apply(this, arguments);
+};
+
+/* ---------------- 7. 队友让枪线：只让不打断交火 ---------------- */
+
+AISystem._allyAvoidPlayerLine = function (world, ally, dt) {
+  const p = world.player;
+  if (!p || !p.body || !ally || !ally.body) return false;
+  if (!(p.ads || p.holdingBreath)) {
+    ally._avoidLinePoint = null;
+    return false;
+  }
+  // 队友自己有可见的敌人时，战斗优先；不再为了玩家开镜整场横移。
+  const t = ally.targetEntity;
+  if (t && t.alive && t.body) {
+    try {
+      if (this._checkLOS && this._checkLOS(world, ally, t)) return false;
+    } catch (_) {}
+  }
+  const dx = ally.body.position.x - p.body.position.x;
+  const dz = ally.body.position.z - p.body.position.z;
+  const d = Math.hypot(dx, dz);
+  if (d < 1.2 || d > 14) return false;
+  const yaw = p.angle || 0;
+  const fx = Math.cos(yaw), fz = Math.sin(yaw);
+  const along = dx * fx + dz * fz;
+  if (along < 1.0) return false;
+  const lateral = dx * (-fz) + dz * fx;
+  if (Math.abs(lateral) > 1.8) return false;
+
+  // 提交一个固定让位点，持续约 1 秒；之后冷却 3.2 秒再来。
+  if (!ally._avoidLinePoint || world.time > (ally._avoidLineUntil || 0)) {
+    if (world.time < (ally._avoidLineCd || 0)) return false;
+    const side = lateral > 0 ? -1 : 1;
+    ally._avoidLinePoint = {
+      x: p.body.position.x + (-fz) * 3.6 * side,
+      z: p.body.position.z + fx * 3.6 * side,
+    };
+    ally._avoidLineUntil = world.time + 1.0;
+    ally._avoidLineCd = world.time + 4.2;
+    ally._avoidLineAt = nowMs();
+  }
+  if (world.time < ally._avoidLineUntil) {
+    world._aiMoveTo(ally, ally._avoidLinePoint.x, ally._avoidLinePoint.z,
+      (ally.spec.speed || 4.8) * 1.12, dt || 0.016);
+    return true;
+  }
+  return false;
+};
+
+/* ---------------- 8. 姿态切换最小驻留（防每帧蹲/站抖动） ---------------- */
+
+const _origSetCrouch = AISystem._setCrouch;
+AISystem._setCrouch = function (enemy, on, force) {
+  if (!enemy || !enemy.body) return;
+  on = !!on;
+  if (!force && !!enemy.isCrouching !== on && enemy._stanceAt && (nowMs() - enemy._stanceAt) < 420) return;
+  const before = !!enemy.isCrouching;
+  _origSetCrouch.call(this, enemy, on);
+  if (before !== !!enemy.isCrouching) enemy._stanceAt = nowMs();
+};

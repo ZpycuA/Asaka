@@ -554,9 +554,15 @@ body.field-mode #minimap-container{cursor:pointer}
 #ally-care .ac-med{display:flex;gap:4px;flex-wrap:wrap;margin-top:4px}
 #ally-care .ac-med button{padding:3px 7px;border-radius:5px;background:rgba(40,110,80,.8);border:1px solid rgba(120,240,180,.6);color:#d8ffe8;font-size:9px;font-family:inherit;cursor:pointer}
 #ally-care .ac-med button:disabled{opacity:.4;cursor:not-allowed}
-#squad-advance-btn,#squad-retreat-btn{position:absolute;left:12px;bottom:322px;z-index:28;pointer-events:auto;padding:4px 9px;border-radius:5px;background:rgba(30,70,110,.85);border:1px solid rgba(120,190,255,.6);color:#d8f0ff;font-size:10px;font-family:inherit;font-weight:700;cursor:pointer}
-#squad-retreat-btn{left:112px;background:rgba(110,65,30,.85);border-color:rgba(255,190,120,.65);color:#ffe8c8}
-@media (max-width:900px){#ally-care{left:8px;top:auto;bottom:150px;transform:none;width:54vw;max-height:30vh}#squad-advance-btn,#squad-retreat-btn{bottom:278px;font-size:9px}#squad-retreat-btn{left:104px}}
+#face-shield{position:absolute;inset:0;pointer-events:none;border-radius:8% 8% 15% 15%;box-shadow:inset 0 -5px 0 #111e27ba,inset 0 -7px 0 #96bfd766,inset 0 0 5vmin #40759a42;background:linear-gradient(118deg,#c5eeff0c,transparent 30%,transparent 80%,#bbe6ff0b)}
+#hud.replay-hud #face-shield{display:none}
+#squad-controls{position:absolute;left:10px;bottom:min(322px,47vh);z-index:28;display:flex;gap:3px;flex-wrap:wrap;width:min(340px,65vw)}
+#squad-controls button{pointer-events:auto;min-height:34px;padding:5px 9px;background:#102433ea;border:1px solid #668394;border-radius:5px;color:#d9f0ff;font:600 11px system-ui;cursor:pointer}
+#squad-controls button:active{background:#326583}
+#squad-controls #squad-supply-btn{color:#9ee5cc;border-color:#508876}
+#hud.replay-hud #squad-controls{display:none}
+@media(max-width:900px){#ally-care{left:8px;top:auto;bottom:150px;transform:none;width:54vw;max-height:30vh}#squad-controls{bottom:min(278px,48vh);width:158px}#squad-controls button{font-size:11px}}
+
 
 /* ---------- 移动端 HUD 重排：武器栏贴底让出右侧操作区，附近列表靠右、击杀提示上移 ---------- */
 /* 移动端用 ACTION_MAP 的独立按钮控制开火模式/侧瞄，武器框里的小按钮不再和开火键抢触摸。 */
@@ -907,8 +913,14 @@ body.field-mode #minimap-container{cursor:pointer}
      <div id="weapon-bar"></div>
 <div id="nearby-list"></div>
 <div id="squad-chat"></div>
-<button id="squad-advance-btn" style="display:none">前进建议 P</button>
-<button id="squad-retreat-btn" style="display:none">撤退建议 O</button>
+<div id="face-shield" aria-hidden="true" hidden></div>
+<div id="squad-controls" role="group" aria-label="小队指令">
+  <button id="squad-advance-btn" style="display:none">前进 P</button>
+  <button id="squad-retreat-btn" style="display:none">撤退 O</button>
+  <button id="squad-hold-btn" style="display:none">原地待命</button>
+  <button id="squad-follow-btn" style="display:none">归队</button>
+  <button id="squad-supply-btn" style="display:none">要绷带</button>
+</div>
 <div id="ally-care" style="display:none"></div>
 <div id="status-bar"></div>
 <div id="tactical-state"></div>

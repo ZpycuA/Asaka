@@ -247,7 +247,7 @@ export class HomeScreen {
 .char-panel{display:grid;grid-template-columns:210px 1fr;gap:16px;max-width:920px;margin:0 auto}
 .char-portrait{border:1px solid rgba(216,170,80,.22);border-radius:12px;background:linear-gradient(180deg,rgba(26,30,40,.92),rgba(8,10,14,.96));padding:14px;display:flex;flex-direction:column;align-items:center;gap:8px}
 .char-frame{position:relative;width:100%;aspect-ratio:3/4;border-radius:9px;overflow:hidden;background:radial-gradient(circle at 50% 35%,rgba(120,160,210,.16),rgba(4,6,10,.9));display:flex;align-items:center;justify-content:center}
-.char-frame img{width:100%;height:100%;object-fit:cover;display:block}
+.char-frame img{width:100%;height:100%;object-fit:contain;display:block}
 .char-initial{align-items:center;justify-content:center;font-size:64px;font-weight:900;letter-spacing:2px;width:100%;height:100%}
 .char-portrait .cp-name{font-size:17px;letter-spacing:4px;color:#ffe0a0}
 .char-portrait .cp-aff{font-size:10px;color:#9fd4b0;letter-spacing:1px}
@@ -613,10 +613,11 @@ export class HomeScreen {
            <button class="home-btn" data-gear="${id}">查看 / 更换装备</button>
          </div><div class="pet-r">${canPet ? '想摸她，就到她身边按互动——她会自己回应，不需要在这里点。' : '她对你还没有好脸色，不让你碰。'}</div></div>`;
 
+    const portrait = { buwen: 'BuwenYe', kate: 'Kate', lingna: 'Lingna', yukino: 'NirienYukino' }[id];
     this.elBody.innerHTML = `<div class="char-panel">
       <div class="char-portrait">
         <div class="char-frame">
-          <img src="assets/chibi/${esc(id)}.svg" alt="${esc(sel.name)}" onerror="this.style.display='none';this.nextElementSibling.style.display='flex'">
+          <img src="${portrait ? 'helpmeGPT/' + portrait + '_wm.png' : 'assets/chibi/' + esc(id) + '.svg'}" decoding="async" alt="${esc(sel.name)}" onerror="if(this.src.endsWith('.png') && this.dataset.fallback){this.src=this.dataset.fallback}else{this.style.display='none';this.nextElementSibling.style.display='flex'}" data-fallback="${id === 'yukino' ? '' : 'assets/chibi/' + esc(id) + '.svg'}" >
           <div class="char-initial" style="display:none;color:${color}">${esc(String(sel.name || '?').slice(0, 1))}</div>
         </div>
         <div class="cp-name">${esc(sel.name)}</div>

@@ -332,7 +332,7 @@ export class TitleScreen {
           <div class="about-game-icon"><img src="assets/game-icon.svg" alt="Asaka 游戏图标"></div>
           <div class="about-hero-text">
             <h3>Asaka <span>主模式</span></h3>
-            <p>一部以物理仿真为核心的硬核撤离射击游戏。这里没有血条，只有动能、穿透、失血与判断。</p>
+            <p>带着小队穿过工厂，把一张货运单带回据点。谁跟你出门，谁能回来，都会改变接下来的故事。</p>
             <p class="about-hero-sub">LaiAsaka Engine</p>
           </div>
         </div>
@@ -342,9 +342,12 @@ export class TitleScreen {
           <a class="about-link" href="https://zpycua.github.io/Praze_Site/" target="_blank" rel="noopener noreferrer">阅读 Praze 世界观设定 →</a>
         </section>
         <section class="about-card">
-          <h4>制作者</h4>
-          <div class="about-credit-row"><b>ZpycuA</b><span>企划 / 制作人 / 程序 / 文案 / 美术 / 音频</span></div>
-          <p class="about-small">本作目前由 ZpycuA 独立推进。引擎、内容表、剧情与界面都在同一套原型里继续长。</p>
+          <h4>创作团队</h4>
+          <div class="about-credit-row"><b>ZpycuA</b><span>原作与制作人 · Praze 世界观、角色与故事构思、玩法设计、美术素材、体验评审与方向决策</span></div>
+          <h4>AI 协作</h4>
+          <div class="about-credit-row"><b>DeepSeek V4.1 Flash</b><span>早期程序、交互界面与系统原型</span></div>
+          <div class="about-credit-row"><b>DeepSeek V4 Pro</b><span>早期剧情文本</span></div>
+          <div class="about-credit-row"><b>ChatGPT · Codex</b><span>本地小队协作、动作并行、角色展示与回归测试</span></div>
         </section>
         <section class="about-card">
           <h4>协议与说明</h4>

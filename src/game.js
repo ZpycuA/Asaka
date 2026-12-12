@@ -24,6 +24,7 @@ import { COMBAT, NEGATIVE_EFFECT_IDS, FIST_DEF, PART_MAX_HP, WOUND_ENERGY_THRESH
 import { HUDSystem } from './hud.js';
 import { ActionProcess } from './action.js';
 import { TaskSystem } from './tasks.js';
+import { areaName, shareBandage, noticeSound } from './squad.js';
 import { AISystem } from './ai.js';
 import { RaidDirector } from './asaka/raid.js';
 import { kineticEnergy, velocityAtRange, dropAtRange, timeOfFlight, dragK, ballisticCard } from './ballistics.js';
@@ -2464,7 +2465,7 @@ _updateAsce(dt) {
     const _grace = _acfg.warnGrace !== undefined ? _acfg.warnGrace : 8;
     const _prox = _acfg.proximityRange !== undefined ? _acfg.proximityRange : 2.8;
     const _armedLinger = _acfg.armedLinger !== undefined ? _acfg.armedLinger : 7;
-    const warnElapsed = this.time - (this._momentWarnAt || this.time);
+    const warnElapsed = this.time - (this._momentWarnAt ?? this.time);
     if (warnElapsed > _grace && nearest < _prox) {
       this._momentProvoke('你进入了 Moment 的警戒圈');
     } else if (warnElapsed > _grace && nearest < 8 && p.activeWeapon && p.activeWeapon.def && !p.activeWeapon.def.melee) {
@@ -4182,8 +4183,9 @@ _momentHuntingStart(reason, x, z) {
   }
   if (fresh) {
     const cfg = this.engine.content.get('asce', 'default') || {};
-    this._asceVoice('Moments『初等』', '目标失去目视。展开搜索，听声音。', { pitch: 0.5, rate: 0.85, speak: true, subtitle: true });
-    this._log('Moments 进入狩猎本能：失去视野，听觉与搜索范围提升。', 'r');
+    const line = reason?.includes('听到') ? '刚才那声，谁听见了？去看一眼。' : '看不见了。回最后见到人的地方找。';
+    this._asceVoice('Moments『初等』', line, { pitch: 0.5, rate: 0.85, speak: true, subtitle: true });
+    this._log('Moments 开始搜索。', 'r');
     // 这一段只给玩家一个“他们在找你”的模糊提示，不暴露精确位置。
     if (this.player && this.player.alive) {
       const best = squad.reduce((m, e) => Math.min(m, Math.hypot(
@@ -7168,6 +7170,7 @@ _refillTrainingLoadout() {
 
   // ★ 4. 其他逻辑更新
   this.actionProcess.update(dt);
+  this._syncFaceShield();
   this._updateEnemies(dt);
   this._updateAsce(dt);
   this._updateExplorationMemory(dt);
@@ -7182,6 +7185,7 @@ this._updateNearbyList();
   if (this.field) this.field.update(dt);
   this._updateAllyCarePanel();
   this._updateSquadOrderUI();
+  if (!this.peaceful && this.allies?.length) shareBandage(this);
   this._updateTracers(dt);
   this._updateProjectiles(dt);
   this._updateFireFields(dt);
@@ -8158,7 +8162,7 @@ _updateProgressUI() {
         if (e) { e.preventDefault(); e.stopPropagation(); }
         this._cancelCurrentAction('手动取消');
       };
-      cancelBtn.addEventListener('pointerdown', doCancel);
+      cancelBtn.onpointerdown = e => e.stopPropagation();
       cancelBtn.addEventListener('click', doCancel);
       cancelBtn._cancelHandler = doCancel;
       cancelBtn._cancelWorld = this;
@@ -11173,7 +11177,10 @@ if (isPlayer) {
 }
     
 const baseEnergy = CombatSystem.kinetic(ammo.massG, ammo.v0);
-const range = (def.range || 50) * 10 * (wmods ? (wmods.rangeMul || 1) : 1);
+// ★ range 的单位是米（content.js: Mk18 300 / SR762 1000）。
+//   旧版 ×10 会把 300m 枪算成 3000m：打空时子弹飞 ~10 秒、落差几百米，
+//   曳光跟着 ttl 挂在空中，看起来像“子弹卡住”。这里改回米制。
+const range = (def.range || 50) * (wmods ? (wmods.rangeMul || 1) : 1);
 // ★ 弹丸数优先读弹药：独头弹 pellets=1，不能被霰弹枪的 9 颗覆盖
 const pellets = Math.max(1, ammo.pellets || def.pellets || 1);
 
@@ -11742,7 +11749,7 @@ _applyArmorLayers(entity, energy, pen, hitPart, damageType) {
     // 避免旧版“壳+面罩”叠加成双层无敌脸。
     if (entity.armor.shell && entity.armor.shell.lv > 0 && entity.armor.shell.dur > 0) {
       applyOne(entity.armor.shell, '头盔壳', 0.10);
-    } else {
+    } else if (entity !== this.player || !(this._shieldLift >= 0.5)) {
       applyOne(entity.armor.visor, '面罩', 0.12);
     }
   } else if (hitPart === 'thorax') {
@@ -18660,10 +18667,30 @@ _trySearchContainer(){
     return best;
   }
 
+  _canHandOver(ally) {
+    return AISystem._checkLOS(this, ally, this.player);
+  }
+
   _issueSquadOrder(type) {
     if (this.replayMode) return;
-    if (!this.allies || !this.allies.some(a => a.alive)) {
+    if (this._betrayedByPlayer || !this.allies?.some(a => a.alive && !a.status?.isDowned())) {
       this._hint('当前没有可指挥的友方 AI', 'y');
+      return;
+    }
+    if (type === 'supply') return shareBandage(this, true);
+    this._squadOrder = null;
+    const team = this.allies.filter(a => a.alive && !a.status?.isDowned());
+    for (const ally of team) {
+      ally._regroup = type === 'follow';
+      ally._station = type === 'hold' ? { x: ally.body.position.x, z: ally.body.position.z } : null;
+      if (ally.state === 'prep') ally.state = 'follow';
+      if (type === 'follow') ally.targetPos = null;
+    }
+    if (type === 'hold' || type === 'follow') {
+      const leader = team[0];
+      this._squadSay(leader.allyName, type === 'hold'
+        ? '收到。我留在' + areaName(this.raidDirector?.cfg, leader.body.position) + '，原地待命。'
+        : '收到，回到你身边。');
       return;
     }
     const pt = this._getSuggestionPoint();
@@ -18723,8 +18750,11 @@ _trySearchContainer(){
   }
 
   _updateSquadOrderUI() {
-    const has = !!(this.allies && this.allies.some(a => a.alive));
-    for (const [id, type] of [['squad-advance-btn', 'advance'], ['squad-retreat-btn', 'retreat']]) {
+    const has = !this.replayMode && !this.peaceful && !this._betrayedByPlayer && !!this.allies?.some(a => a.alive);
+    if (this._orderUIVisible === has) return;
+    this._orderUIVisible = has;
+    for (const type of ['advance', 'retreat', 'hold', 'follow', 'supply']) {
+      const id = 'squad-' + type + '-btn';
       const btn = document.getElementById(id);
       if (!btn) continue;
       btn.style.display = has ? 'block' : 'none';
@@ -19002,8 +19032,7 @@ _updateSoundSystem(dt) {
         const d0 = Math.hypot(e.body.position.x - s.x, e.body.position.z - s.z);
         const ear0 = (14 + ai.perception * 24) * (s.type === 'malignant' ? 2.6 : 1);
         if (d0 <= ear0 && d0 <= (s.maxRange || 20)) {
-          if (this._momentHunting) this._momentCatCatch('狩猎本能：听到声音', s.x, s.z);
-          else if (d0 <= 14) this._momentHuntingStart('听到可疑声音', s.x, s.z);
+          if (this._momentHunting || d0 <= 14) noticeSound(this, s);
         }
       }
       if (e.state === 'combat' || e.state === 'flee') continue;
@@ -19019,12 +19048,7 @@ _updateSoundSystem(dt) {
       
       if (heardIntensity > 0.15) {
         if (isEnemySound) {
-          // ★ 狩猎本能：搜索中的小队听到敌对声音 → 升级 Cat Cat Catch。
-          //   听觉范围在狩猎阶段被放大；未进入狩猎本能时，只有贴脸的声音才会惊动。
-          if (e.isMoment && !this._momentHunt) {
-            if (this._momentHunting) this._momentCatCatch('狩猎本能：听到声音', s.x, s.z);
-            else if (dist <= 18) this._momentHuntingStart('听到敌对声音', s.x, s.z);
-          }
+          if (e.isMoment && dist <= 18) noticeSound(this, s);
           // 敌对声音，大幅提升警觉，并可能去调查
           e.awareness = Math.min(1.0, e.awareness + heardIntensity * (s.type === 'malignant' ? 0.8 : 0.4));
           if (e.awareness > 0.3 && e.state === 'patrol' && (s.type !== 'malignant' || dist <= 30)) {
@@ -19213,12 +19237,23 @@ _updateSoundSystem(dt) {
       for (const c of (f.civilians || [])) if (c && c.mesh) hot.push({ root: c.mesh, kind: 'neutral' });
       for (const key in (f.roomNpcs || {})) { const n = f.roomNpcs[key]; if (n && n.mesh) hot.push({ root: n.mesh, kind: 'neutral' }); }
     }
+    const lensMesh = (mode === 'scope' && p.weaponGroup && p.weaponGroup.userData)
+      ? p.weaponGroup.userData.scopeLens : null;
+    const tubeMesh = (mode === 'scope' && p.weaponGroup && p.weaponGroup.userData)
+      ? p.weaponGroup.userData.scopeTube : null;
     if (this.engine.renderer && this.engine.renderer.setThermal) {
       this.engine.renderer.setThermal(true, {
         mode,
-        range: mode === 'scope' ? 42 : 30,
+        // 白热瞄具不再有 42m 硬墙：600m，只靠大气衰减淡出。
+        range: mode === 'scope' ? 600 : 180,
         hotRoots: hot,
+        lensMesh,
+        tubeMesh,
       });
+      try {
+        const thermal = this.engine.renderer.thermal;
+        if (mode === 'scope' && this._syncThermalScopeDom) this._syncThermalScopeDom(thermal && thermal.lensScreen);
+      } catch (_) {}
     }
   }
 
@@ -19599,6 +19634,41 @@ _updateSoundSystem(dt) {
     // ★ exo.active 是缓存：换上新电池后即使旧对象没来得及重建，也以电池实况为准。
     if (exo) exo.active = ok;
     return ok;
+  }
+
+  _syncFaceShield() {
+    const uid = this.engine.app?.inventory?.equipped.helmetVisor || null;
+    if (uid === this._shieldUid) return;
+    this.actionProcess.cancelChannel('shield', '更换装备');
+    this._shieldUid = uid;
+    this._shieldOpen = false;
+    this._shieldLift = 0;
+    this._paintShield();
+  }
+
+  _paintShield() {
+    const el = document.getElementById('face-shield');
+    if (!el) return;
+    el.hidden = !this._shieldUid || this._shieldLift >= 1;
+    el.style.transform = 'translateY(' + (-100 * this._shieldLift) + '%)';
+  }
+
+  _toggleFaceShield() {
+    this._syncFaceShield();
+    if (!this._shieldUid || this.replayMode || this.player.status?.isDowned()) return;
+    const jobs = this.actionProcess;
+    jobs.cancelChannel('shield', '反向');
+    const start = this._shieldLift;
+    this._shieldOpen = !this._shieldOpen;
+    const end = Number(this._shieldOpen);
+    if (start === end) return;
+    jobs.start({
+      id: 'visor', channel: 'shield', duration: 0.65 * Math.abs(end - start),
+      onTick: t => {
+        this._shieldLift = start + (end - start) * t * t * (3 - 2 * t);
+        this._paintShield();
+      },
+    });
   }
 
   _toggleExoVisor() {
@@ -20146,9 +20216,11 @@ _syncMeshes(dt){
       }
     }
 
+    if (e.mesh.walkPose && !this._storyPlaying) e.mesh.walkPose(e.body.position, dt, e.prone || e.status?.isDowned());
     this._updateGlowState(e, dt);
 
     if (e.hitFlash > 0) {
+      e._wasFlashing = true;
       e.hitFlash -= dt;
       e.mesh.traverse(obj => {
         if (obj.isMesh && obj.material && obj.material.emissive) {
@@ -20156,7 +20228,8 @@ _syncMeshes(dt){
           obj.material.emissiveIntensity = 0.8;
         }
       });
-    } else {
+    } else if (e._wasFlashing) {
+      e._wasFlashing = false;
       e.mesh.traverse(obj => {
         if (obj.isMesh && obj.material && obj.material.emissive) {
           obj.material.emissive.setHex(0x000000);
@@ -20216,7 +20289,12 @@ this.running = false;
 this.paused = false;
 // ★ 压弹进程属于本世界：退出时清掉锁定状态，避免背包 UI 把下一局物品当成“压弹中”。
 this._loadJob = null;
-if (this.actionProcess) this.actionProcess.clearPassives();
+if (this.actionProcess) {
+  this.actionProcess.clearPassives();
+  this.actionProcess.cancelChannel('shield', '结束');
+}
+const shield = document.getElementById('face-shield');
+if (shield) shield.hidden = true;
 // 清掉友方战术对话，避免下一局残留上一队的话
 const _squadChatEl = document.getElementById('squad-chat');
 if (_squadChatEl) _squadChatEl.innerHTML = '';
@@ -23909,27 +23987,30 @@ _bindCameraControls() {
   orderAiTeammates(text) {
     const w = this.world;
     if (!w || !w.running) { this._hint('先进入主模式战局。', 'y'); return 0; }
-    const npcs = (w.allies || []).filter(a => a && a.alive && a.aiNpc);
-    if (!npcs.length) { this._hint('当前没有 AI 队友。先在设置里生成一名。', 'y'); return 0; }
+    if (w._betrayedByPlayer || w.replayMode || w.peaceful) return 0;
+    const npcs = (w.allies || []).filter(a => a?.alive && !a.status?.isDowned());
+    if (!npcs.length) { this._hint('没有可接令的队友。', 'y'); return 0; }
     const commands = (this.npcDirector && this.npcDirector.order(npcs, text)) || [];
     if (!commands.length) { this._hint('没有识别出可执行的指令。', 'y'); return 0; }
-    let applied = 0;
+    let applied = 0, speaker;
     for (const cmd of commands) {
       let targets = npcs;
       if (cmd.npcId) {
         const key = String(cmd.npcId).toLowerCase();
-        const hit = npcs.filter(a => String(a.charId || '').toLowerCase() === key
+        const hit = npcs.filter(a => String(a.id ?? '').toLowerCase() === key
+          || String(a.charId || '').toLowerCase() === key
           || String(a.allyName || '').toLowerCase() === key);
-        if (hit.length) targets = hit;
+        targets = hit;
       }
       for (const ally of targets) {
-        if (this._applyOrderToAiNpc(ally, cmd)) applied++;
+        if (this._applyOrderToAiNpc(ally, cmd)) { speaker ||= ally; applied++; }
       }
     }
     if (applied > 0) {
-      const ack = (this.npcDirector && this.npcDirector.barkSync(npcs[0].npcProfile || {}, 'orderAck', { targetName: '' })) || '收到。';
-      w._squadSay(npcs[0].allyName || 'AI 队友', ack, 'ally', { ai: true });
-      try { this.voiceService.speak('以下内容为' + AI_GENERATED_WARNING + '。' + ack, { npcId: npcs[0].charId || 'ai' }); } catch (_) {}
+      if (!speaker.aiNpc) { w._squadSay(speaker.allyName, "收到。"); return applied; }
+      const ack = (this.npcDirector && this.npcDirector.barkSync(speaker.npcProfile || {}, 'orderAck', { targetName: '' })) || '收到。';
+      w._squadSay(speaker.allyName || 'AI 队友', ack, 'ally', { ai: true });
+      try { this.voiceService.speak('以下内容为' + AI_GENERATED_WARNING + '。' + ack, { npcId: speaker.charId || 'ai' }); } catch (_) {}
       this._hint('AI 队友指令已下达：' + applied + ' 人。', 'p');
     }
     return applied;
@@ -23941,27 +24022,17 @@ _bindCameraControls() {
     const p = w.player;
     switch (cmd.type) {
       case 'follow':
-        ally.state = 'follow';
-        ally._prepUntil = 0;
-        if (p && p.body) ally.home = { x: p.body.position.x, z: p.body.position.z };
-        return true;
       case 'hold':
-        ally.state = 'prep';
-        ally._prepUntil = w.time + 45;
-        ally.home = { x: ally.body.position.x, z: ally.body.position.z };
-        ally.patrolRadius = 4;
+      case 'defend': {
+        w._squadOrder = null;
+        const pos = cmd.position;
+        const anchor = Number.isFinite(pos?.x) && Number.isFinite(pos?.z) ? pos : ally.body.position;
+        ally._regroup = cmd.type === 'follow';
+        ally._station = cmd.type === 'follow' ? null : { x: anchor.x, z: anchor.z };
+        ally.targetPos = null;
+        if (ally.state === 'prep') ally.state = 'follow';
         return true;
-      case 'defend':
-        ally.state = 'prep';
-        ally._prepUntil = w.time + 60;
-        if (cmd.position && Number.isFinite(cmd.position.x)) {
-          ally.home = { x: cmd.position.x, z: cmd.position.z };
-          ally.targetPos = { x: cmd.position.x, z: cmd.position.z };
-        } else {
-          ally.home = { x: ally.body.position.x, z: ally.body.position.z };
-        }
-        ally.patrolRadius = 10;
-        return true;
+      }
       case 'cover': {
         const target = ally.targetEntity || (w.enemies || []).find(e => e && e.alive);
         if (!target || !target.body) return false;
@@ -27588,4 +27659,334 @@ el.addEventListener('pointercancel', release);
   }
 }
  
+}
+
+
+/* ============================================================
+   LaiAsaka · 曳光 / 热像 / 枪线补丁
+   ------------------------------------------------------------
+   这里只在 GameWorld 实例上替换与本轮修复直接相关的几个方法：
+
+     1. 曳光：沿真实重力弧线飞行，而不是“枪口→落点”的直线；
+        暂停/剧情/切图时强制清理，避免子弹线滞留；
+     2. 热像：镜片圆环按真实瞄具镜片投影对齐；把镜片网格
+        交给 ThermalProjector 隐藏；距离从 42m 放宽到 600m；
+     3. 枪线：队友不再因为“前面有人”无限停火；蹲/趴的人
+        让出枪线，减少排队站桩；
+     4. 视图模型：给瞄具镜片打标签，供热像投影使用。
+
+   后续若要完全内联，可把下面的函数体直接搬进 GameWorld 同名方法。
+   ============================================================ */
+
+
+
+const GRAVITY = 9.81;
+const TRACER_SEGMENTS = 6;
+const MAX_TRACERS = 240;
+
+function sampleArc(arc, f) {
+  const n = arc.length;
+  if (!n) return { x: 0, y: 0, z: 0 };
+  const x = Math.max(0, Math.min(n - 1, f * (n - 1)));
+  const i = Math.floor(x);
+  const t = x - i;
+  const a = arc[i];
+  const b = arc[Math.min(n - 1, i + 1)];
+  return {
+    x: a.x + (b.x - a.x) * t,
+    y: a.y + (b.y - a.y) * t,
+    z: a.z + (b.z - a.z) * t,
+  };
+}
+
+function installWorldPatch(world) {
+  if (!world || world.__asakaPatch) return;
+  world.__asakaPatch = true;
+
+  /* ---------------- 1. 曳光：真实重力弧线 + 可靠清理 ---------------- */
+
+  world._disposeTracer = function (t) {
+    if (!t || !t.line) return;
+    try { this.engine.renderer.scene.remove(t.line); } catch (_) {}
+    try { if (t.line.geometry) t.line.geometry.dispose(); } catch (_) {}
+    try { if (t.line.material) t.line.material.dispose(); } catch (_) {}
+  };
+
+  world._trimTracers = function (keep) {
+    if (!Array.isArray(this.tracers)) return;
+    const cap = Math.max(0, Number(keep) || 0);
+    while (this.tracers.length > cap) {
+      const t = this.tracers.shift();
+      this._disposeTracer(t);
+    }
+  };
+
+  world._clearTracers = function () {
+    if (!Array.isArray(this.tracers)) { this.tracers = []; return; }
+    for (const t of this.tracers) this._disposeTracer(t);
+    this.tracers.length = 0;
+  };
+
+  world._spawnTracer = function (x1, y1, z1, x2, y2, z2, color) {
+    if (!this.tracers) this.tracers = [];
+    if (this.tracers.length > MAX_TRACERS) this._trimTracers(MAX_TRACERS - 32);
+    const geo = new THREE.BufferGeometry();
+    const positions = new Float32Array([x1, y1, z1, x2, y2, z2]);
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    const mat = new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.8, depthWrite: false });
+    const line = new THREE.Line(geo, mat);
+    line.frustumCulled = false;
+    this.engine.renderer.scene.add(line);
+    this.tracers.push({ line, ttl: 0.07 });
+  };
+
+  world._spawnTracerFlight = function (x1, y1, z1, x2, y2, z2, color, duration, onArrive) {
+    if (!this.tracers) this.tracers = [];
+    if (this.tracers.length > MAX_TRACERS) this._trimTracers(MAX_TRACERS - 32);
+    const rawT = Math.max(0.02, Number(duration) || 0.02);
+    // ★ 根因修复：_fireWeapon 的 range 已改回米制（300m 枪 = 300m），
+    //   正常情况下飞行时间不会超过 1.8s。这里只兜底异常/超远空枪：
+    //   不再生成几千米外的落点，也不让 ttl 跟着异常值把线挂在空中。
+    if (rawT > 2.2) {
+      const dx = x2 - x1, dy = y2 - y1, dz = z2 - z1;
+      const dl = Math.hypot(dx, dy, dz) || 1;
+      const L = 7.0;
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array([
+        x1, y1, z1,
+        x1 + (dx / dl) * L, y1 + (dy / dl) * L, z1 + (dz / dl) * L,
+      ]), 3));
+      const mat = new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.8, depthWrite: false });
+      const line = new THREE.Line(geo, mat);
+      line.frustumCulled = false;
+      this.engine.renderer.scene.add(line);
+      this.tracers.push({ line, ttl: 0.09 });
+      return;
+    }
+    const T = rawT;
+    // 抛物线：两端固定，t 时刻相对弦线抬高 0.5·g·t·(T-t)。
+    // 与 _raycastBullet 用的 flightT / 落差同时起算，所以“看到弹道落地”
+    // 和“伤害到达”是同一个时刻。
+    const arc = [];
+    const steps = 20;
+    for (let i = 0; i <= steps; i++) {
+      const f = i / steps;
+      const t = f * T;
+      const sag = 0.5 * GRAVITY * t * (T - t);
+      arc.push({
+        x: x1 + (x2 - x1) * f,
+        y: y1 + (y2 - y1) * f + sag,
+        z: z1 + (z2 - z1) * f,
+      });
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(TRACER_SEGMENTS * 3), 3));
+    const mat = new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.85, depthWrite: false });
+    const line = new THREE.Line(geo, mat);
+    line.frustumCulled = false;
+    this.engine.renderer.scene.add(line);
+    this.tracers.push({
+      line,
+      ttl: T + 0.06,
+      arc,
+      flight: {
+        duration: T,
+        t: 0,
+        onArrive,
+        called: false,
+      },
+    });
+  };
+
+  world._updateTracers = function (dt) {
+    if (!Array.isArray(this.tracers)) this.tracers = [];
+    for (let i = this.tracers.length - 1; i >= 0; i--) {
+      const t = this.tracers[i];
+      if (!t || !t.line) { this.tracers.splice(i, 1); continue; }
+      if (t.flight) {
+        const f = t.flight;
+        f.t += dt;
+        const a = Math.min(1, f.t / f.duration);
+        const tail = Math.max(0, a - 0.26);
+        const arr = t.line.geometry.attributes.position.array;
+        for (let j = 0; j < TRACER_SEGMENTS; j++) {
+          const q = TRACER_SEGMENTS <= 1 ? a : tail + (a - tail) * (j / (TRACER_SEGMENTS - 1));
+          const p = sampleArc(t.arc, q);
+          arr[j * 3] = p.x;
+          arr[j * 3 + 1] = p.y;
+          arr[j * 3 + 2] = p.z;
+        }
+        t.line.geometry.attributes.position.needsUpdate = true;
+        if (a >= 1 && !f.called) {
+          f.called = true;
+          try { f.onArrive && f.onArrive(); } catch (e) { console.warn('[Bullet] impact failed', e); }
+        }
+      }
+      t.ttl -= dt;
+      if (t.ttl <= 0) {
+        this._disposeTracer(t);
+        this.tracers.splice(i, 1);
+      }
+    }
+    // 极端情况下（帧率暴跌/长时间暂停恢复）残留的线也不会累积到下一帧。
+    if (this.tracers.length > MAX_TRACERS * 2) this._trimTracers(MAX_TRACERS);
+  };
+
+  // 暂停/剧情/切图时更新循环不再跑 _updateTracers；必须主动清掉，
+  // 否则回到画面会看到一串停在半空的子弹线。
+  const prevPause = world.pause;
+  world.pause = function () {
+    try { this._clearTracers(); } catch (_) {}
+    return prevPause ? prevPause.call(this) : undefined;
+  };
+
+  const prevStory = world._updateStoryTriggers;
+  if (typeof prevStory === 'function') {
+    world._updateStoryTriggers = function (dt) {
+      const was = !!this._storyPlaying;
+      const r = prevStory.call(this, dt);
+      if (!was && this._storyPlaying) {
+        try { this._clearTracers(); } catch (_) {}
+      }
+      return r;
+    };
+  }
+
+  /* ---------------- 2. 视图模型：给瞄具镜片打标签 ---------------- */
+
+  world._tagScopeLens = function () {
+    const p = this.player;
+    const g = p && p.weaponGroup;
+    if (!g || !g.userData) return;
+    const key = p._vmKey || '';
+    if (g.userData.__lensKey === key) return;
+    g.userData.__lensKey = key;
+    let best = null, bestR = 0;
+    let tube = null, tubeH = 0;
+    g.traverse(o => {
+      if (!o || !o.isMesh || !o.material || !o.geometry) return;
+      const m = o.material;
+      const geo = o.geometry;
+      const prm = geo.parameters || {};
+      // 镜筒：两端开口的长圆柱（主镜筒半径约 0.036、长 0.16/0.24）。
+      // 前端遮光罩只有 0.10 高、前端环只有 0.03 高，不会被误选。
+      if (prm.openEnded === true && (Number(prm.height) || 0) >= 0.12
+          && (Number(prm.radiusTop) || 0) >= 0.025 && (Number(prm.radiusTop) || 0) <= 0.06
+          && (Number(prm.height) || 0) > tubeH) {
+        tube = o;
+        tubeH = Number(prm.height) || 0;
+      }
+      // 枪模镜片的固定特征：半透明、低粗糙、金属度 0.25（见 _ensureViewmodel 的 lensMat）。
+      if (!m.transparent || (m.opacity || 1) >= 0.7) return;
+      if (m.metalness !== 0.25 || m.roughness !== 0.08) return;
+      const r = (geo.parameters && geo.parameters.radiusTop) || 0;
+      if (r > bestR) { bestR = r; best = o; }
+    });
+    g.userData.scopeLens = best || null;
+    g.userData.scopeTube = tube || null;
+    if (best) best.userData.scopeLens = true;
+  };
+
+  const prevEnsureVm = world._ensureViewmodel;
+  if (typeof prevEnsureVm === 'function') {
+    world._ensureViewmodel = function () {
+      const r = prevEnsureVm.apply(this, arguments);
+      try { this._tagScopeLens(); } catch (_) {}
+      return r;
+    };
+  }
+  try { world._tagScopeLens(); } catch (_) {}
+
+  /* ---------------- 3. 热像：镜片对齐 + 长距离 ---------------- */
+
+  world._syncThermalScopeDom = function (lens) {
+    const el = this._thermalScopeEl;
+    if (!el || !el.children || el.children.length < 3) return;
+    const w = (typeof window !== 'undefined' && window.innerWidth) || 1;
+    const h = (typeof window !== 'undefined' && window.innerHeight) || 1;
+    const l = lens || { x: 0.5, y: 0.5, r: 0.25 };
+    const cx = l.x * w;
+    // 热像 uv 的 y=1 在屏幕顶部；DOM 的 top 是自上而下，必须翻转。
+    const cy = (1 - l.y) * h;
+    const d = Math.max(72, 2 * l.r * h);
+    const ring = el.children[0];
+    const cross = el.children[1];
+    const dot = el.children[2];
+    if (ring) {
+      ring.style.left = cx + 'px';
+      ring.style.top = cy + 'px';
+      ring.style.width = d + 'px';
+      ring.style.height = d + 'px';
+      ring.style.transform = 'translate(-50%,-50%)';
+    }
+    if (cross) {
+      cross.style.left = cx + 'px';
+      cross.style.top = cy + 'px';
+      cross.style.width = Math.round(d * 0.82) + 'px';
+      cross.style.height = '1px';
+      cross.style.transform = 'translate(-50%,-50%)';
+      cross.style.boxShadow = 'none';
+    }
+    if (!el._vline) {
+      const v = document.createElement('div');
+      v.style.cssText = 'position:absolute;width:1px;background:rgba(255,235,205,.55);pointer-events:none;';
+      el.appendChild(v);
+      el._vline = v;
+    }
+    if (el._vline) {
+      el._vline.style.left = cx + 'px';
+      el._vline.style.top = cy + 'px';
+      el._vline.style.height = Math.round(d * 0.82) + 'px';
+      el._vline.style.transform = 'translate(-50%,-50%)';
+    }
+    if (dot) {
+      dot.style.left = cx + 'px';
+      dot.style.top = cy + 'px';
+    }
+  };
+
+  /* ---------------- 4. 枪线：不再无限停火 ---------------- */
+
+  world._hasFriendlyInLine = function (owner, target) {
+    if (!owner || !target || !target.body || !owner.body) return false;
+    if (owner.isBetrayed) return false;
+    if (owner.isBoss) return false;
+    const ox = owner.body.position.x, oz = owner.body.position.z;
+    const tx = target.body.position.x, tz = target.body.position.z;
+    const dx = tx - ox, dz = tz - oz;
+    const dist = Math.hypot(dx, dz) || 1;
+    const ux = dx / dist, uz = dz / dist;
+    const ownerFaction = owner.faction || (owner.spec && owner.spec.faction) || 'enemy';
+    const candidates = [this.player, ...(this.enemies || [])];
+    for (const other of candidates) {
+      if (!other || other === owner || other === target || !other.alive || !other.body) continue;
+      const of = other === this.player ? 'player' : (other.faction || (other.spec && other.spec.faction));
+      const friendly = owner.isAlly ? (of === 'player') : (of === ownerFaction);
+      if (!friendly) continue;
+      const rx = other.body.position.x - ox;
+      const rz = other.body.position.z - oz;
+      const along = rx * ux + rz * uz;
+      // 只在“自己与目标之间”挡枪，且不把贴近目标的自己人算成挡枪。
+      if (along < 1.2 || along > dist * 0.9) continue;
+      const lateral = Math.abs(rx * uz - rz * ux);
+      const radius = other.body.radius || 1;
+      // 蹲/趴的队友让出枪线；队友的余量也比旧版小，避免整队因为一个人横穿而停火。
+      let margin = owner.isAlly ? radius + 0.55 : radius * 0.8 + 0.25;
+      if (other.isCrouching || other.prone) margin *= 0.55;
+      if (lateral < margin) return true;
+    }
+    return false;
+  };
+}
+
+const _startMatch = GameApp.prototype.startMatch;
+if (typeof _startMatch === 'function') {
+  GameApp.prototype.startMatch = function (...args) {
+    const ret = _startMatch.apply(this, args);
+    const install = () => { try { installWorldPatch(this.world); } catch (e) { console.warn('[Patch] world patch failed', e); } };
+    // startMatch 现在是 async：可能同步创建 world，也可能 await 地图后再创建。
+    if (this.world) install();
+    try { Promise.resolve(ret).then(install).catch(() => {}); } catch (_) {}
+    return ret;
+  };
 }

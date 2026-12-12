@@ -2028,7 +2028,32 @@ else if (item.table === 'helmetShell') targetSlot = 'helmetShell';
       html += `<button class="bagui-btn" id="bagui-discard-btn" style="background:rgba(100,100,100,.5);border-color:rgba(200,200,200,.5)">丢弃到地面</button>`;
     }
 
+    const own = inv === this.inv && !this._lootTarget;
+    if (own && world?.running && inv.equipped.helmetVisor === uid) {
+      html += '<button class="bagui-btn" data-shield>' + (world._shieldOpen ? '放下面罩' : '掀起面罩') + '</button>';
+    }
+    const roster = own && this.mode === 'asaka' && world?.peaceful && !world.replayMode
+      && !item.looted && !item.storyOnly && !def.storyOnly && inv.parentOf.get(uid) !== 'c:loot'
+      ? this.engine.app.getPartyRoster() : [];
+    if (roster.length) {
+      html += '<div class="bagui-attach-title">物品归属</div><div style="display:flex;flex-wrap:wrap;gap:5px">';
+      for (const member of [{ id:'captain', name:'队长' }, ...roster]) {
+        html += '<button class="bagui-btn" style="width:auto" data-owner="' + this._esc(member.id) + '" '
+          + (member.id === (item.belongsTo || 'captain') ? 'disabled' : '') + '>' + this._esc(member.name) + '</button>';
+      }
+      html += '</div>';
+    }
     el.innerHTML = html;
+    el.querySelector('[data-shield]')?.addEventListener('click', () => {
+      world._toggleFaceShield();
+      this.close();
+    });
+    el.querySelectorAll('[data-owner]').forEach(btn => btn.onclick = () => {
+      if (!world.peaceful || this.engine.app.world !== world || !inv.items.has(uid)) return;
+      item.belongsTo = btn.dataset.owner;
+      this.engine.app._syncActiveInventoryToSave();
+      this.refresh();
+    });
     el.classList.add('on');
 
     if (mx !== undefined && my !== undefined) {
