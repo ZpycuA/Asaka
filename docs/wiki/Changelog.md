@@ -5,6 +5,62 @@
 
 ---
 
+## 2026-12-12 · 第十轮：热像真实投影、G1 弹道、Straight 联机、AI 队友
+
+**原因（用户反馈）**
+- 热成像还是“贴纸”，要真实模型投影。
+- Straight 要联机（PVP/PVE），可扩展、有 UI、支持脚本。
+- Moments 攻击欲望过高、见人就打，要像北约小队一样交替掩护。
+- 枪械数值/射速要仿真，AR556/SR762/LMG-556 改名；改装要有代价；数值改进度条。
+- 弹药详情不要“冲压/等级”，要焦耳；初速/下坠没实现就实现。
+- 画质/模型精度要可调，移动端太卡。
+- 主模式要能通过 API 载入 AI NPC 队友；朗读要可选语音模型。
+
+**新行为**
+- `src/thermal.js`：真实网格第二渲染通道 + 深度遮挡 + 按部位温度 + 镜片合成；删除剪影克隆与 canvas 滤镜。
+- `src/ballistics.js` + `_raycastBullet`：G1 阻力存速、飞行时间、重力下坠；伤害用到达距离实际存速。
+- 弹药/武器详情：焦耳、初速、BC、mm 侵彻、0~500m 弹道表；武器数值改进度条；标题不再打 L0~L5。
+- 武器数据：Zanta-16A（M4A1）、Zanta-STER（SV-98）、Bricker（M249）；新增 9×39、7.62×51 弹药与对应弹匣；`docs/dev/real-weapon-data.md` 记录来源。
+- `src/straight/`：协议/传输/模式/NetGame/大厅/竞技场/脚本 API；入口在 Straight 大厅「联机」。
+- `src/ai/` + 设置组：OpenAI 兼容 AI 队友、本地模板回退、浏览器/远程 TTS。
+- Moments：6 秒一轮的交替掩护，最多 2 人推进，其余压制/据守；推进途中不开火；空手目标只警告。
+- `src/quality.js` + 设置「模型 / 画面精度」：像素比/阴影/球体细分/装饰件分级。
+
+**影响文件**
+`src/game.js`、`src/ai.js`、`src/bagUI.js`、`src/inventory.js`、`src/content.js`、`src/engine.js`、`src/locale/zh-CN.js`、`src/thermal.js`（新）、`src/ballistics.js`（新）、`src/quality.js`（新）、`src/straight/*`（新）、`src/ai/*`（新）、`index.html`、`tests/*`、`docs/target/18-真实弹道-联机-AI-热像.md`（新）、`docs/dev/real-weapon-data.md`（新）。
+
+**验证**
+- `node --test tests/ballistics.test.mjs tests/content.test.mjs`：12/12 通过。
+- `node --test tests/straight-*.test.mjs tests/ai-*.test.mjs`：66/66 通过。
+- `node --test tests/*.test.mjs`：120/120 通过。
+- 顺带修正 `tests/staging.test.mjs` 的过期假设（factory_after 已迁移，改测 asaka.opening）。
+- 所有改动文件 `node --input-type=module --check` 通过。
+- 未实机：热像 GPU 开销、联机大厅布局、AI 队友生成、TTS 在移动端的播放。
+
+---
+
+
+**原因（用户反馈）**
+- 热成像瞄具是固定大圆圈，黑蒙版挡按钮，白热不明显，距离离谱，敌人边缘进出闪烁。
+- 武器数值是否合理；物品描述不严肃。
+- 一拳能打死全装队长；反器材步枪打胸却只倒地、慢慢流血死。
+
+**新行为**
+- 热成像镜片缩到 50vmin，z-index 降到 25（HUD 30 之上仍可见按钮）；头盔层 z24。
+- 白热滤镜加强；瞄具热像 42m、头盔 30m；距离 12% 回差；LOS 3/5 分数消除边缘闪烁。
+- 武器价格重调（SR762 14000/L4、AM50 42000、HMG50 30000 等）；武器/弹药/护甲/背包/投掷物描述改成装备卡口吻。
+- `PART_MAX_HP.head` 60→90；近战对硬质头盔/插板吸收 60%+7%/级（上限94%）。
+- `isDead()` 增加胸腔/腹腔结构性摧毁：12.7mm 打胸立即死亡，不再只倒地等流血。
+
+**影响文件**
+`src/game.js`、`src/combat-constants.js`、`src/home.js`、`src/content.js`、`src/locale/zh-CN.js`、`docs/target/17-热成像收束与伤害模型.md`（新）、`docs/target/README.md`、`docs/wiki/Combat-And-Health.md`。
+
+**验证**
+- esprima 解析 `src/**/*.js`：0 error。
+- 未实机；Node 测试在 guest 里仍挂起。
+
+---
+
 ## 2026-12-06 · 第八轮：剧情物品不进随机池 / 城北据点占领
 
 **原因（用户反馈）**

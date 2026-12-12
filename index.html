@@ -673,6 +673,7 @@ body.field-mode #minimap-container{cursor:pointer}
     <div class="menu-top-actions">
       <span id="menu-credits" style="display:inline-flex;align-items:center;padding:8px 14px;font-size:12px;font-weight:800;letter-spacing:1px;color:#ffd93d;background:rgba(40,32,10,.6);border:1px solid rgba(255,217,61,.35);border-radius:6px">0 cp</span>
       <button class="icon-btn" id="btn-market">市场</button>
+      <button class="icon-btn" id="btn-straight-online">联机</button>
       <button class="icon-btn" id="btn-settings">Straight 设置</button>
       <button class="icon-btn" id="btn-dev-console">DEV</button>
     </div>
@@ -741,6 +742,23 @@ body.field-mode #minimap-container{cursor:pointer}
   </div>
 </div>
 
+<!-- Straight 联机大厅（PVP / PVE / 脚本 API） -->
+<div id="straight-online-screen" class="screen" style="z-index:86;background:radial-gradient(circle at 50% 12%,#0f1a28 0%,#05070a 82%);align-items:stretch;justify-content:flex-start;overflow-y:auto">
+  <div class="menu-header" style="flex:0 0 auto">
+    <div style="display:flex;align-items:center;gap:14px">
+      <button class="icon-btn" id="btn-straight-online-close">← 返回大厅</button>
+      <div>
+        <div style="font-size:16px;font-weight:900;letter-spacing:5px;color:#cfe4f8">STRAIGHT ONLINE</div>
+        <div style="font-size:9px;letter-spacing:3px;color:#5c82a8;margin-top:2px">联机 · PVP / PVE · 脚本 API</div>
+      </div>
+    </div>
+    <div class="menu-top-actions">
+      <span style="font-size:10px;color:#6f8fae">本地回环可用；真实联机需 WebSocket 服务器</span>
+    </div>
+  </div>
+  <div id="straight-online-host" style="flex:1 1 auto;min-height:0;padding:10px 12px 20px"></div>
+</div>
+
 <!-- Settings Modal -->
 <div class="modal-overlay" id="settings-modal">
   <div class="modal-box">
@@ -777,6 +795,11 @@ body.field-mode #minimap-container{cursor:pointer}
           <span id="gyro-sens-val">1.0</span>
         </div>
         <div style="font-size:10px;color:#7fa0bc;line-height:1.6">需要设备提供方向传感器并通过浏览器授权；开启后若状态显示“无数据”，通常是页面不是 HTTPS 或系统禁止了传感器。</div>
+      </div>
+      <div class="settings-group" id="settings-group-ai">
+        <h4>AI 队友与朗读（主模式）</h4>
+        <div id="custom-settings-ai" style="display:flex;flex-direction:column;gap:6px"></div>
+        <div id="custom-settings-voice" style="display:flex;flex-direction:column;gap:6px;margin-top:8px"></div>
       </div>
       <div class="settings-group">
         <h4>语言</h4>

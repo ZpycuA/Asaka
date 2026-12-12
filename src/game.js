@@ -26,7 +26,11 @@ import { ActionProcess } from './action.js';
 import { TaskSystem } from './tasks.js';
 import { AISystem } from './ai.js';
 import { RaidDirector } from './asaka/raid.js';
+import { kineticEnergy, velocityAtRange, dropAtRange, timeOfFlight, dragK, ballisticCard } from './ballistics.js';
+import { detectDefaultQuality, QUALITY_LEVELS } from './quality.js';
 import { RhythmGame } from './story/rhythm.js';
+import { StraightOnline } from './straight/index.js';
+import { NpcDirector, VoiceService } from './ai/index.js';
 import { getStaging } from './story/staging.js';
 import {
   makeClock, cloneClock, advanceClock, minutesUntilHour, formatClock, clockText,
@@ -893,7 +897,13 @@ class EntityStatus {
 
   isDead() {
     if (this.blood <= 0) return true;
-    if (this.parts.head.hp <= 0) return true; // 头部承伤 60J 即死
+    if (this.parts.head && this.parts.head.hp <= 0) return true; // 头部结构被摧毁
+    // ★ 胸腔/腹腔被超高动能彻底打碎，不再“先倒地、再慢慢流血”。
+    //   12.7mm 反器材弹打胸如果只剩一个倒地状态，会显得伤害模型在开玩笑。
+    const thorax = this.parts.thorax;
+    if (thorax && thorax.hp <= -thorax.maxHp * 0.5) return true;
+    const abdomen = this.parts.abdomen;
+    if (abdomen && abdomen.hp <= -abdomen.maxHp * 0.75) return true;
     return false;
   }
 
@@ -3729,6 +3739,20 @@ _asceVoice(name, text, opts = {}) {
   //   普通 P 空间现象、锚定进度、拾取/吸收提示只走字幕或日志，避免持续念设定。
   if (opts.speak !== true) return;
   if (!this.engine.profile.get('audio.pspaceVoice', true)) return;
+  // ★ 朗读走设置里的语音模型：浏览器内置 / 远程 TTS / 关闭。
+  //   旧版写死 speechSynthesis，玩家无法选择模型；现在失败再回退浏览器。
+  const _vs = this.engine.app && this.engine.app.voiceService;
+  if (_vs && _vs.provider !== 'none') {
+    try {
+      _vs.speak(text, {
+        pitch: opts.pitch !== undefined ? opts.pitch : 0.8,
+        rate: opts.rate !== undefined ? opts.rate : 0.94,
+        volume: opts.quiet ? 0.62 : 0.86,
+        npcId: opts.npcId || 'pspace',
+      });
+      return;
+    } catch (_) {}
+  }
   if (typeof window === 'undefined' || !window.speechSynthesis || typeof SpeechSynthesisUtterance === 'undefined') return;
   try {
     const u = new SpeechSynthesisUtterance(text);
@@ -4049,6 +4073,8 @@ _momentProvoke(reason) {
   for (const e of this.enemies) {
     if (!e || !e.alive || !e.isMoment) continue;
     e.passiveMoment = false;
+    e._momentOrder = null;
+    e._momentHoldFire = false;
     e.awareness = 1;
     e.targetEntity = this.player;
     e.state = 'combat';
@@ -4086,6 +4112,8 @@ _momentDeescalate(reason) {
   for (const e of this.enemies) {
     if (!e || !e.alive || !e.isMoment) continue;
     e.passiveMoment = true;
+    e._momentOrder = null;
+    e._momentHoldFire = false;
     e.targetEntity = null;
     e.awareness = Math.max(0.45, Math.min(0.7, e.awareness || 0.5));
     e.reactionTimer = 0.35;
@@ -4279,6 +4307,42 @@ _momentTactics(a, holderIsPlayer) {
         if ((e.state === 'investigate' || e.state === 'patrol') && p.body) {
           e.state = 'combat';
           e.targetPos = { x: p.body.position.x, z: p.body.position.z };
+        }
+      }
+    }
+    // ★ 北约式交替掩护（bounding overwatch）：
+    //   同一时间最多 2 人推进，其余人据守/压制；每 6 秒换一组。
+    //   持械/拿核心/刚开火才算威胁；空手且没动手时只警告、不扫射。
+    {
+      const pArmed = !!(p && p.activeWeapon && p.activeWeapon.def
+        && !p.activeWeapon.def.melee && !p.activeWeapon.isFist);
+      const pAttackedRecently = !!(p && p._lastDamageAt && this.time - p._lastDamageAt < 12);
+      const pShotRecently = this.time - (this._playerLastShotAt || -999) < 12;
+      const threat = holderIsPlayer || pArmed || pAttackedRecently || pShotRecently;
+      if (!a._momentBoundAt || this.time > a._momentBoundAt) {
+        a._momentBoundAt = this.time + 6;
+        a._momentBoundPhase = ((a._momentBoundPhase || 0) + 1) % 3;
+      }
+      const phase = a._momentBoundPhase || 0;
+      const maxAdvance = squad.length >= 5 ? 2 : 1;
+      let advancing = 0;
+      for (let i = 0; i < squad.length; i++) {
+        const e = squad[i];
+        if (!e || !e.body) continue;
+        if (e.momentRole === 'carrier' || e._actingCarrier) { e._momentOrder = 'carrier'; continue; }
+        if (e.momentRole === 'leader') { e._momentOrder = 'hold'; e._momentHoldFire = !threat; continue; }
+        if (!threat) { e._momentOrder = 'hold'; e._momentHoldFire = true; continue; }
+        e._momentHoldFire = false;
+        const d = p && p.body ? Math.hypot(e.body.position.x - p.body.position.x, e.body.position.z - p.body.position.z) : 99;
+        const los = !!(p && p.alive && AISystem._checkLOS(this, e, p));
+        const shieldBonus = e.momentRole === 'shield' ? 1 : 0;
+        if (los && d > 12 && advancing < maxAdvance + shieldBonus && ((i + phase) % 3 !== 0)) {
+          e._momentOrder = 'advance';
+          advancing++;
+        } else if (los) {
+          e._momentOrder = 'suppress';
+        } else {
+          e._momentOrder = d < 28 ? 'flank' : 'hold';
         }
       }
     }
@@ -6197,8 +6261,83 @@ _consumeAmmoInInventory(inv, ammoType, count) {
     }
   }
 
-  _spawnTrainingAI(kind = 'enemy', specId = null) {
-    if (!this.training) return false;
+  // ★ AI 队友（API/本地模板）：把 NpcDirector 的档案变成真正的友方实体。
+  //   只走现有 _spawnEnemy + isAlly 管线，不另造一套 AI 或数值。
+  _spawnAiNpcAlly(profile) {
+    if (!profile) return null;
+    const p = this.player;
+    if (!p || !p.body) return null;
+    const weaponName = String((profile.loadout && profile.loadout.weapon) || '');
+    let weaponId = 'ar556';
+    if (/狙|M24|SV-?98/i.test(weaponName)) weaponId = 'sr762';
+    else if (/机枪|M249|M240|Minimi/i.test(weaponName)) weaponId = 'lmg556';
+    else if (/精确|DMR|SVD/i.test(weaponName)) weaponId = 'dmr762';
+    else if (/冲锋|MP5|MP7|UMP|SMG/i.test(weaponName)) weaponId = 'smg9';
+    else if (/霰弹|M870|SG/i.test(weaponName)) weaponId = 'sg12';
+    const beh = profile.behavior || {};
+    const armor = {
+      shell: { lv: 3, dur: 100, max: 100 },
+      visor: { lv: 2, dur: 100, max: 100 },
+      fiber: { lv: 3, dur: 100, max: 100 },
+      plate: { lv: 3, dur: 100, max: 100 },
+    };
+    const spec = {
+      name: profile.name,
+      tag: profile.callsign,
+      faction: 'player', group: 'player', rank: 'ally',
+      hp: 165, speed: 4.8, radius: 1.15, partScale: 1.2,
+      acc: 0.92,
+      color: 0x66ccff,
+      weapons: [weaponId, 'p9'].filter((v, i, arr) => v && arr.indexOf(v) === i),
+      ai: {
+        aggression: Number(beh.aggression) || 0.8,
+        composure: 0.88,
+        perception: 0.86,
+        opportunism: Number(beh.coverPreference) || 0.75,
+        keepDistance: 12,
+        meleeBias: 0.3,
+        switchBias: 0.8,
+        grenade: 0.7,
+      },
+      gear: { armor, nades: ['frag', 'smoke'] },
+      charId: profile.id,
+      skills: [],
+      npcProfile: profile,
+    };
+    const ang = (p.angle || 0) + Math.PI;
+    const sp = this._findFreeSpawnNear(
+      p.body.position.x + Math.cos(ang) * 2.8,
+      p.body.position.z + Math.sin(ang) * 2.8,
+      0.75,
+    );
+    this._spawnEnemy(spec, sp.x, sp.z, 1, {
+      faction: 'player', squad: 'ally', angle: p.angle || 0, patrolRadius: 800,
+    });
+    const ally = this.enemies[this.enemies.length - 1];
+    if (!ally) return null;
+    ally.isAlly = true;
+    ally.allyIndex = this.allies.length;
+    ally.allyName = profile.name || profile.callsign || 'AI 队友';
+    ally.allyRole = profile.role === 'medic' ? 'medic' : (profile.role === 'support' ? 'medic' : 'assault');
+    ally.charId = profile.id;
+    ally.npcProfile = profile;
+    ally.aiNpc = true;
+    ally.state = 'follow';
+    ally.patrolRadius = 800;
+    ally.home = { x: sp.x, z: sp.z };
+    ally._prepUntil = 0;
+    ally._allyMarkCd = 0;
+    ally._allyAidCd = 0;
+    for (const slotKey of ['primary', 'secondary']) {
+      const aw = ally.weapons && ally.weapons[slotKey];
+      if (!aw || !aw.magCap) continue;
+      aw._aiReserve = Math.max(aw._aiReserve || 0, aw.magCap * (slotKey === 'primary' ? 6 : 3));
+    }
+    this.allies.push(ally);
+    return ally;
+  }
+
+  _spawnTrainingAI(kind = 'enemy', specId = null) {    if (!this.training) return false;
     const p = this.player;
     if (!p || !p.body) return false;
     const content = this.engine.content;
@@ -7783,8 +7922,10 @@ _updateSpeedFeedback(dt, isMoving) {
   else if (p.isCrouching) targetFov = 55;
   else                  targetFov = 60 + sp * (moveCfg.sprintFov || 16);
   const fovDiff = targetFov - cam.fov;
+  // 配件操控代价：抑制器/重枪口让开镜更慢（handlingMul 小于 1）。
+  const handlingMul = (cw && cw.mods && cw.mods.handlingMul) || 1;
   if (Math.abs(fovDiff) > 0.05) {
-    cam.fov += fovDiff * Math.min(1, dt * 6);
+    cam.fov += fovDiff * Math.min(1, dt * 6 * handlingMul);
     cam.updateProjectionMatrix();
   }
 }
@@ -10590,7 +10731,7 @@ _meleeAttack(owner, weapon) {
       weapon.loaded.ammoType = weapon.loaded.queue[0] || '40mm';
     }
     owner.fireCd = isPlayer ? (60 / (def.rpm || 60)) : (60 / (def.rpm || 60)) * (0.9 + Math.random() * 0.4);
-    if (isPlayer) this.stats.shots++;
+    if (isPlayer) { this.stats.shots++; this._playerLastShotAt = this.time; }
 
     const cam = this.engine.renderer.camera;
     let ox, oy, oz, dirX, dirY, dirZ;
@@ -10781,7 +10922,7 @@ if (weapon.loaded) {
 } else if (typeof weapon.mag === 'number') {
   weapon.mag--;
 }
-if (isPlayer) this.stats.shots++;
+if (isPlayer) { this.stats.shots++; this._playerLastShotAt = this.time; }
 if (isPlayer) {
   // 开火会打断检视动作，避免枪还在翻转时射击
   if (owner._inspectT !== undefined) { delete owner._inspectT; delete owner._inspectDur; delete owner._inspectKind; }
@@ -10958,7 +11099,7 @@ if (isPlayer) {
     const dZ = nZ + rightZ * sx + upZ * sy;
     const len = Math.hypot(dX, dY, dZ) || 1;
 
-    this._raycastBullet(owner, muzzlePos.x, muzzlePos.y, muzzlePos.z, dX / len, dY / len, dZ / len, baseEnergy, range, def, ammo, true);
+    this._raycastBullet(owner, muzzlePos.x, muzzlePos.y, muzzlePos.z, dX / len, dY / len, dZ / len, baseEnergy, range, def, ammo, true, (wmods && wmods.velocityMul) || 1);
   }
 } else {
     // ★ 敌人射击：瞄准随机部位（头 10% / 胸 45% / 腹 20% / 腿 25%）
@@ -10996,7 +11137,7 @@ if (isPlayer) {
       const dirX = Math.cos(yaw);
       const dirY = pitchTan;
       const dirZ = Math.sin(yaw);
-      this._raycastBullet(owner, owner.body.position.x, eyeY, owner.body.position.z, dirX, dirY, dirZ, baseEnergy, range, def, ammo, false);
+      this._raycastBullet(owner, owner.body.position.x, eyeY, owner.body.position.z, dirX, dirY, dirZ, baseEnergy, range, def, ammo, false, (wmods && wmods.velocityMul) || 1);
     }
   }
   // 发射子弹的动画和声音：按武器类别合成不同枪声，并按距离衰减/声像
@@ -11074,14 +11215,37 @@ this.emitSound('malignant', 1.0 * audibleMul, (def.range ? def.range * 1.5 : 150
     return best;
   }
 
-_raycastBullet(owner, ox, oy, oz, dirX, dirY, dirZ, baseEnergy, range, weaponDef, ammoDef, isPlayer){
+_raycastBullet(owner, ox, oy, oz, dirX, dirY, dirZ, baseEnergy, range, weaponDef, ammoDef, isPlayer, velMul){
   // ★ 只要不是自己，物理上都可以挡住子弹
   const hitFilter = (body) => body !== owner.body && (body.userData?.type === 'enemy' || body.userData?.type === 'player' || body.userData?.type === 'obstacle' || body.userData?.type === 'container');
 
   const dirLen = Math.hypot(dirX, dirY, dirZ) || 1;
-  const nx = dirX / dirLen, ny = dirY / dirLen, nz = dirZ / dirLen;
+  let nx = dirX / dirLen, ny = dirY / dirLen, nz = dirZ / dirLen;
 
-  const hit = this.physics.raycast(ox, oy, oz, nx, ny, nz, range, hitFilter);
+  // ★ 真实弹道下坠：子弹不是沿瞄准线直线飞。
+  //   先沿瞄准线探出第一段距离，按该距离的飞行时间算落差，再把“枪口→落点”的弦
+  //   作为实际弹道方向重新求交（迭代两次收敛）。远距离必须抬枪，近处几乎无感。
+  const bV0 = Math.max(80, ((ammoDef && ammoDef.v0) || 800) * ((weaponDef && weaponDef.velocityMul) || 1) * (velMul || 1));
+  const bBC = (ammoDef && ammoDef.bcG1) || 0.3;
+  let hit = this.physics.raycast(ox, oy, oz, nx, ny, nz, range, hitFilter);
+  let travel = hit ? hit.t : range;
+  for (let it = 0; it < 2; it++) {
+    const drop = dropAtRange(bV0, bBC, travel);
+    const tx = ox + nx * travel;
+    const ty = oy + ny * travel - drop;
+    const tz = oz + nz * travel;
+    const ddx = tx - ox, ddy = ty - oy, ddz = tz - oz;
+    const dl = Math.hypot(ddx, ddy, ddz) || 1;
+    nx = ddx / dl; ny = ddy / dl; nz = ddz / dl;
+    hit = this.physics.raycast(ox, oy, oz, nx, ny, nz, range, hitFilter);
+    travel = hit ? hit.t : range;
+  }
+  this._lastBallistics = {
+    v0: bV0, bcG1: bBC,
+    drop: dropAtRange(bV0, bBC, travel),
+    flight: timeOfFlight(bV0, bBC, travel),
+    distance: travel,
+  };
 
   // ★ 敌方侦察无人机没有刚体（悬停实体），单独做一次“射线 vs 球”检测；
   //   玩家可以真的把它打下来，而不是只能看着它标记。
@@ -11139,15 +11303,13 @@ _raycastBullet(owner, ox, oy, oz, dirX, dirY, dirZ, baseEnergy, range, weaponDef
     return;
   }
 
-  // ★ 子弹下坠是弹道物理的一部分，固定开启，不提供关闭开关。
-  const realisticDrop = true;
-const decayK = realisticDrop ? COMBAT.RANGE_DECAY_REALISTIC : COMBAT.RANGE_DECAY;
-
-// ★ 有效射程（def.range）作为衰减基准，与物理射程上限（range = def.range * 10）解耦
+  // ★ 弹道物理：存速按 BC 积分，动能由**实际到达速度**算，不再用“有效射程指数衰减”的假曲线。
+//   UI 里显示的初速/焦耳/下坠与这里使用同一套 ballistics.js。
 const effectiveRange = weaponDef.range || 100;
-
-// 1. 动能衰减：真实弹道近似为 exp(-k * traveled / effectiveRange)
-const energy = CombatSystem.energyAtRange(baseEnergy, actualDist, effectiveRange, decayK);
+const vAtRange = velocityAtRange(bV0, bBC, actualDist);
+const energy = (ammoDef && ammoDef.massG)
+  ? kineticEnergy(ammoDef.massG, vAtRange)
+  : CombatSystem.energyAtRange(baseEnergy, actualDist, effectiveRange, COMBAT.RANGE_DECAY_REALISTIC);
 
 // 2. 穿透力衰减：超出有效射程 80% 后，每超出一个有效射程降 1 点
 // ★ 冲压（impulse）是额外穿透加成，与初速动能解耦（如未来的穿甲弹）
@@ -11335,7 +11497,12 @@ _applyArmorLayers(entity, energy, pen, hitPart, damageType) {
 
     let res;
     if (isMelee) {
-      const absorbRatio = Math.min(0.5, piece.lv * 0.05);
+      // 硬质头盔壳/插板先把钝击摊开；软纤维只能吸一部分。
+      // 旧版每级只挡 5%，5 级头盔仍让 75% 的拳头能量进头，满装队长会被一拳打死。
+      const hard = (layerName === '头盔壳' || layerName === '插板');
+      const absorbRatio = hard
+        ? Math.min(0.94, 0.60 + piece.lv * 0.07)
+        : Math.min(0.55, 0.18 + piece.lv * 0.05);
       const absorbed = remaining * absorbRatio;
       const wear = Math.min(piece.dur, absorbed / COMBAT.ARMOR_J_PER_DUR);
       piece.dur = Math.max(0, piece.dur - wear);
@@ -13971,7 +14138,7 @@ _generateLootSpecs(typeId){
   const makeAmmo = () => {
     const r = Math.random();
     const gfTypes = ['9mm_gf', 'glassfiber', '762_gf', '762x54_gf', '45acp_gf', '12ga_gf'];
-    const at = r < 0.55 ? pick(['9mm', '5.56', '7.62', '762x54', '.45acp', '12ga', '.357', '12.7mm'])
+    const at = r < 0.55 ? pick(['9mm', '5.56', '7.62', '762x54', '.45acp', '12ga', '.357', '12.7mm', '9x39', '762x51'])
       : (r < 0.78 ? 'ap556' : (r < 0.9 ? '12ga_slug' : (r < 0.97 ? pick(gfTypes) : 'dragon')));
     const qty = gfTypes.includes(at) || at === 'dragon' ? 3 + Math.floor(Math.random() * 5) : 12 + Math.floor(Math.random() * 42);
     specs.push({ table: 'ammo', defId: at, qty });
@@ -14368,7 +14535,7 @@ _trySearchContainer(){
 
   // 1. 弹药（55%）
   if (Math.random() < 0.55) {
-    const types = ['9mm', '5.56', '7.62', '.45acp', '12ga'];
+    const types = ['9mm', '5.56', '7.62', '762x54', '.45acp', '12ga', '9x39', '762x51'];
     const at = types[Math.floor(Math.random() * types.length)];
     const qty = 15 + Math.floor(Math.random() * 45);
     const uid = inv.createItem('ammo', at, { qty });
@@ -18386,9 +18553,20 @@ _trySearchContainer(){
     const voiceRate = rankTone === 'calm' ? 0.88 : (rankTone === 'veteran' ? 0.94 : 1.0);
     const vol = Math.max(0.08, Math.min(0.92, (1 - d / 58) * 0.95));
 
-    // 真正的语音：不 cancel 其他语音，避免打断 Moments 警告/Boss 台词。
+    // 真正的语音：优先走设置里的语音模型；浏览器合成作为兜底。
     let spoke = false;
-    if (typeof window !== 'undefined'
+    const _voiceApp = this.engine && this.engine.app;
+    if (_voiceApp && _voiceApp.voiceService && _voiceApp.voiceService.provider !== 'none') {
+      try {
+        _voiceApp.voiceService.speak(String(line), {
+          rate: voiceRate, pitch: voicePitch, volume: vol,
+          npcId: spec.id || spec.faction || 'enemy',
+        });
+        spoke = true;
+        this._ttsSpokeAt = performance.now();
+      } catch (_) { spoke = false; }
+    }
+    if (!spoke && typeof window !== 'undefined'
         && window.speechSynthesis && typeof SpeechSynthesisUtterance !== 'undefined') {
       try {
         const u = new SpeechSynthesisUtterance(String(line));
@@ -18701,9 +18879,11 @@ _updateSoundSystem(dt) {
       document.getElementById('thermal-overlay')?.remove();
       const el = document.createElement('div');
       el.id = 'thermal-overlay';
-      el.style.cssText = 'position:fixed;inset:0;z-index:58;display:none;pointer-events:none;'
-        + 'background:radial-gradient(circle at 50% 50%,rgba(255,248,226,.10) 0%,rgba(255,248,226,.03) 42%,rgba(0,0,0,.72) 100%),'
-        + 'repeating-linear-gradient(0deg,rgba(255,255,255,.045) 0 1px,rgba(0,0,0,0) 1px 3px);';
+      // 热像本体由 WebGL 第二通道渲染；这里只留护目镜暗角与传感器标签，
+      // 不再用 CSS 滤镜把正常画面染灰冒充热像。
+      el.style.cssText = 'position:fixed;inset:0;z-index:24;display:none;pointer-events:none;'
+        + 'background:radial-gradient(circle at 50% 50%,rgba(0,0,0,0) 58%,rgba(0,0,0,.55) 100%),'
+        + 'repeating-linear-gradient(0deg,rgba(255,255,255,.035) 0 1px,rgba(0,0,0,0) 1px 3px);';
       const label = document.createElement('div');
       label.style.cssText = 'position:absolute;left:50%;bottom:7vh;transform:translateX(-50%);'
         + 'padding:4px 10px;border-radius:4px;background:rgba(0,0,0,.55);border:1px solid rgba(255,220,150,.35);'
@@ -18717,22 +18897,19 @@ _updateSoundSystem(dt) {
       document.getElementById('thermal-scope-overlay')?.remove();
       const el = document.createElement('div');
       el.id = 'thermal-scope-overlay';
-      el.style.cssText = 'position:fixed;inset:0;z-index:59;display:none;pointer-events:none;'
-        // 镜片内白热、镜片外全黑：热成像只存在于瞄具视野里，不是整屏滤镜。
-        + 'background:'
-        + 'radial-gradient(circle at 50% 46%,rgba(255,250,235,.14) 0 28.5vmin,rgba(255,250,235,0) 29vmin),'
-        + 'radial-gradient(circle at 50% 46%,rgba(0,0,0,0) 0 29vmin,rgba(0,0,0,.965) 30vmin);';
+      // 只画镜环/十字/中心点；镜片内外的黑白与热像由 ThermalProjector 合成。
+      el.style.cssText = 'position:fixed;inset:0;z-index:25;display:none;pointer-events:none;background:none;';
       const ring = document.createElement('div');
-      ring.style.cssText = 'position:absolute;left:50%;top:46%;width:58vmin;height:58vmin;'
+      ring.style.cssText = 'position:absolute;left:50%;top:50%;width:50vmin;height:50vmin;'
         + 'transform:translate(-50%,-50%);border-radius:50%;'
         + 'border:1px solid rgba(255,240,210,.55);'
-        + 'box-shadow:inset 0 0 7vmin rgba(255,245,225,.10);';
+        + 'box-shadow:inset 0 0 5vmin rgba(255,245,225,.10);';
       const cross = document.createElement('div');
-      cross.style.cssText = 'position:absolute;left:50%;top:46%;width:18vmin;height:1px;'
+      cross.style.cssText = 'position:absolute;left:50%;top:50%;width:12vmin;height:1px;'
         + 'transform:translate(-50%,-50%);background:rgba(255,235,205,.55);'
-        + 'box-shadow:0 -44vmin 0 rgba(255,235,205,.30),0 44vmin 0 rgba(255,235,205,.30);';
+        + 'box-shadow:0 -24vmin 0 rgba(255,235,205,.30),0 24vmin 0 rgba(255,235,205,.30);';
       const dot = document.createElement('div');
-      dot.style.cssText = 'position:absolute;left:50%;top:46%;width:3px;height:3px;border-radius:50%;'
+      dot.style.cssText = 'position:absolute;left:50%;top:50%;width:3px;height:3px;border-radius:50%;'
         + 'transform:translate(-50%,-50%);background:#fff4d8;box-shadow:0 0 8px rgba(255,230,180,.9);';
       el.appendChild(ring); el.appendChild(cross); el.appendChild(dot);
       document.body.appendChild(el);
@@ -18740,61 +18917,12 @@ _updateSoundSystem(dt) {
     }
   }
 
-  _thermalMaterial(kind) {
-    if (!this._thermalMats) this._thermalMats = {};
-    const color = kind === 'enemy' ? 0xffd9b0 : (kind === 'ally' ? 0xd8f0ff : 0xfff4d8);
-    if (!this._thermalMats[kind]) {
-      this._thermalMats[kind] = new THREE.MeshBasicMaterial({
-        color, transparent: true, opacity: 0.92, depthTest: false, depthWrite: false,
-        toneMapped: false, blending: THREE.NormalBlending,
-      });
-    }
-    return this._thermalMats[kind];
-  }
-
-  _ensureThermalSilhouette(e, kind) {
-    if (!e || e === this.player) return null;
-    const root = e.mesh || e.group;
-    if (!root || !root.isObject3D) return null;
-    if (e._thermalSil) return e._thermalSil;
-    const mat = this._thermalMaterial(kind);
-    const g = new THREE.Group();
-    g.renderOrder = 980;
-    try {
-      root.updateWorldMatrix(true, true);
-      const inv = new THREE.Matrix4().copy(root.matrixWorld).invert();
-      const tmp = new THREE.Matrix4();
-      const pos = new THREE.Vector3(), quat = new THREE.Quaternion(), scl = new THREE.Vector3();
-      root.traverse(o => {
-        if (!o.isMesh || !o.geometry || o.userData.isBossBeacon || o.isSprite) return;
-        if (Array.isArray(o.material)) return;
-        tmp.multiplyMatrices(inv, o.matrixWorld);
-        tmp.decompose(pos, quat, scl);
-        const m = new THREE.Mesh(o.geometry, mat);
-        m.position.copy(pos);
-        m.quaternion.copy(quat);
-        m.scale.copy(scl);
-        m.frustumCulled = false;
-        m.renderOrder = 980;
-        g.add(m);
-      });
-    } catch (_) {}
-    g.visible = false;
-    root.add(g);
-    e._thermalSil = g;
-    return g;
-  }
-
   _thermalHide() {
-    // 暂停/剧情时世界不再 update；先把热像 DOM/滤镜收起，恢复后由 _updateThermal 重新打开。
+    // 暂停/剧情时世界不再 update；先把热像 DOM 与投影通道收起，恢复后由 _updateThermal 重开。
     try {
       if (this._thermalEl) this._thermalEl.style.display = 'none';
       if (this._thermalScopeEl) this._thermalScopeEl.style.display = 'none';
-      const canvas = this.engine && this.engine.renderer && this.engine.renderer.canvas;
-      if (canvas && this._thermalPrevFilter !== undefined) {
-        canvas.style.filter = this._thermalPrevFilter || '';
-        this._thermalPrevFilter = undefined;
-      }
+      if (this.engine.renderer && this.engine.renderer.setThermal) this.engine.renderer.setThermal(false);
     } catch (_) {}
     this._thermalActive = false;
     this._thermalMode = '';
@@ -18824,72 +18952,29 @@ _updateSoundSystem(dt) {
       this._ensureThermalDom();
       if (this._thermalEl) this._thermalEl.style.display = mode === 'mount' ? 'block' : 'none';
       if (this._thermalScopeEl) this._thermalScopeEl.style.display = mode === 'scope' ? 'block' : 'none';
-      const canvas = this.engine.renderer && this.engine.renderer.canvas;
-      if (canvas) {
-        if (active) {
-          if (this._thermalPrevFilter === undefined) this._thermalPrevFilter = canvas.style.filter || '';
-          canvas.style.filter = 'grayscale(1) contrast(1.55) brightness(1.16) sepia(.08)';
-        } else {
-          canvas.style.filter = this._thermalPrevFilter || '';
-          this._thermalPrevFilter = undefined;
-        }
-      }
       this._playSFX('switch', { volume: 0.35 });
     }
     if (!active) {
-      if (this._thermalSilList) for (const s of this._thermalSilList) s.g.visible = false;
+      if (this.engine.renderer && this.engine.renderer.setThermal) this.engine.renderer.setThermal(false);
       return;
     }
-    // 收集所有“有热源”的实体：敌人/队友/平民/剧情 NPC。
-    if (this._thermalSilList) for (const s of this._thermalSilList) s.g.visible = false;
-    const list = [];
-    for (const e of (this.enemies || [])) if (e && e.alive) list.push([e, 'enemy']);
-    for (const a of (this.allies || [])) if (a && a.alive) list.push([a, 'ally']);
+    // 热源根节点：真实模型的第二通道会按部位温度着色，墙/树/尸体参与深度遮挡。
+    const hot = [];
+    for (const e of (this.enemies || [])) if (e && e.alive && e.mesh) hot.push({ root: e.mesh, kind: 'enemy' });
+    for (const a of (this.allies || [])) if (a && a.alive && a.mesh) hot.push({ root: a.mesh, kind: 'ally' });
     const f = this.field;
     if (f) {
-      for (const n of (f.npcs || [])) list.push([n, 'neutral']);
-      for (const c of (f.civilians || [])) list.push([c, 'neutral']);
-      for (const key in (f.roomNpcs || {})) list.push([f.roomNpcs[key], 'neutral']);
+      for (const n of (f.npcs || [])) if (n && n.mesh) hot.push({ root: n.mesh, kind: 'neutral' });
+      for (const c of (f.civilians || [])) if (c && c.mesh) hot.push({ root: c.mesh, kind: 'neutral' });
+      for (const key in (f.roomNpcs || {})) { const n = f.roomNpcs[key]; if (n && n.mesh) hot.push({ root: n.mesh, kind: 'neutral' }); }
     }
-    const out = [];
-    const px = p.body ? p.body.position.x : 0;
-    const pz = p.body ? p.body.position.z : 0;
-    // 相机位置作为热像视线起点；每 0.12s 更新一次遮挡，避免每帧对每个实体 raycast。
-    if (!this._thermalEye) this._thermalEye = new THREE.Vector3();
-    const cam = this.engine.renderer && this.engine.renderer.camera;
-    if (cam) cam.getWorldPosition(this._thermalEye);
-    else this._thermalEye.set(px, (p.body ? p.body.position.y : 1.2) + 0.55, pz);
-    this._thermalLosAcc = (this._thermalLosAcc || 0) + dt;
-    const updateLos = this._thermalLosAcc >= 0.12;
-    if (updateLos) this._thermalLosAcc = 0;
-    for (const [e, kind] of list) {
-      if (!e || e === p) continue;
-      const sil = this._ensureThermalSilhouette(e, kind);
-      if (!sil) continue;
-      const ex = e.body ? e.body.position.x : (e.x || 0);
-      const ez = e.body ? e.body.position.z : (e.z || 0);
-      const d = Math.hypot(ex - px, ez - pz);
-      if (d >= 85) { sil.visible = false; continue; }
-      if (updateLos) {
-        const ey = e.body ? e.body.position.y : 1.2;
-        const tx = ex, ty = ey + 0.1, tz = ez;
-        const dx = tx - this._thermalEye.x, dy = ty - this._thermalEye.y, dz = tz - this._thermalEye.z;
-        const len = Math.hypot(dx, dy, dz);
-        let los = true;
-        if (len > 0.5) {
-          const hit = this.physics.raycast(
-            this._thermalEye.x, this._thermalEye.y, this._thermalEye.z,
-            dx / len, dy / len, dz / len, len - 0.35,
-            b => b.isStatic || (b.userData && b.userData.type === 'obstacle')
-          );
-          los = !hit;
-        }
-        e._thermalLos = los;
-      }
-      sil.visible = e._thermalLos !== false;
-      out.push({ g: sil, e });
+    if (this.engine.renderer && this.engine.renderer.setThermal) {
+      this.engine.renderer.setThermal(true, {
+        mode,
+        range: mode === 'scope' ? 42 : 30,
+        hotRoots: hot,
+      });
     }
-    this._thermalSilList = out;
   }
 
 
@@ -19580,8 +19665,19 @@ _updateSoundSystem(dt) {
     el.textContent = name + '：' + line;
     clearTimeout(this._bossSpeechTimer);
     this._bossSpeechTimer = setTimeout(() => { if (el) el.style.display = 'none'; }, 4200);
-    // 浏览器语音合成：不阻塞游戏；不同 Boss 用不同音高
-    if (this.engine.profile.get('audio.bossVoice', true) && typeof window !== 'undefined' &&
+    // 朗读：优先设置里的语音模型；失败再回退浏览器合成。不阻塞游戏。
+    const _bossApp = this.engine && this.engine.app;
+    if (this.engine.profile.get('audio.bossVoice', true) && _bossApp && _bossApp.voiceService
+        && _bossApp.voiceService.provider !== 'none') {
+      try {
+        _bossApp.voiceService.speak(line, {
+          rate: 0.94,
+          pitch: (spec.name && spec.name.includes('boss_yukino')) ? 1.15 : (spec.faction === 'nipsel' ? 0.72 : 0.92),
+          volume: 0.75,
+          npcId: spec.id || 'boss',
+        });
+      } catch (_) {}
+    } else if (this.engine.profile.get('audio.bossVoice', true) && typeof window !== 'undefined' &&
         window.speechSynthesis && typeof SpeechSynthesisUtterance !== 'undefined') {
       try {
         const u = new SpeechSynthesisUtterance(line);
@@ -20132,6 +20228,11 @@ export class GameApp {
     this._cityLayoutCache = null;
     this._deployBoard = null;
     this._newGameSetupOpen = false;
+    // AI 队友/朗读：设置存 localStorage，没有 API key 时 NpcDirector 自动走本地模板。
+    this.npcDirector = null;
+    this.voiceService = null;
+    this._aiSettings = null;
+    this._voiceSettings = null;
   }
 
   boot(){
@@ -20166,6 +20267,7 @@ export class GameApp {
     }
   }
   this.story = new StoryPlayer(this);
+  try { this._initAiServices(); } catch (e) { console.warn('[AI] init failed', e); }
   // ★ 固定存档槽的视觉反馈：自动保存时在右上角亮一下，不提供导入/导出按钮。
   if (!document.getElementById('save-indicator')) {
     const el = document.createElement('div');
@@ -20433,6 +20535,8 @@ export class GameApp {
   // ★ 设置入口：主模式 / Straight 分模式持久化。战局内只开放体验性设置，
   //   信息与辅助属于战局规则，不能中途改。
   document.getElementById('btn-settings').onclick = () => this.openSettingsModal(this.settingsContext);
+  document.getElementById('btn-straight-online')?.addEventListener('click', () => this.openStraightOnline());
+  document.getElementById('btn-straight-online-close')?.addEventListener('click', () => this.closeStraightOnline());
   const sideSightBtn = document.getElementById('side-sight-btn');
   if (sideSightBtn) sideSightBtn.onclick = () => { if (this.world) this.world._toggleSideSight(); };
   const gameSettingsBtn = document.getElementById('btn-settings-game');
@@ -21438,7 +21542,7 @@ _countAmmoInInventory(inv, ammoType) {
     const std = {
       '5.56': 'mag_std_556', '7.62': 'mag_std_762', '762x54': 'mag_std_762x54',
       '9mm': 'mag_std_9mm', '.45acp': 'mag_std_45', '12ga': 'mag_std_12ga',
-      '12.7mm': 'mag_std_127',
+      '12.7mm': 'mag_std_127', '9x39': 'mag_std_9x39', '762x51': 'mag_box_762n',
     };
     for (const item of Array.from(inv.items.values())) {
       if (!item || item.table !== 'weapons') continue;
@@ -21983,6 +22087,7 @@ async startMatch(kind){
   try {
     e.renderer.setClearColor(0xc8d4e0);
     e.renderer.scene.fog = new THREE.Fog(0xd0dce8, 60, 200);
+    this._applyVisualQuality();
   } catch (_) {}
 
   // ★ 开场统一复位：上一局可能残留暂停蒙版 / 换弹条 / 附近列表
@@ -22260,6 +22365,7 @@ setTimeout(() => {
 _onMatchEnd(success, stats){
 try {
   this._matchSettled = true;
+  try { if (this.world && this.world._thermalHide) this.world._thermalHide(); } catch (_) {}
   try { if (this.world && this.world._renderOutpostHud) this.world._renderOutpostHud(null); } catch (_) {}
   // ★ 结算前先把本局走过的钟点写回主模式存档，避免“打完一局时间倒退”。
   try { if (this.world && this.world._syncClockToSave) this.world._syncClockToSave(true); } catch (_) {}
@@ -22946,7 +23052,7 @@ if (wasAsaka) {
 
   _showScreen(name){
     if (name !== 'title') document.body.classList.remove('title-active');
-    const map = { boot: 'boot-screen', menu: 'menu-screen', game: 'game-screen', title: 'title-screen' };
+    const map = { boot: 'boot-screen', menu: 'menu-screen', game: 'game-screen', title: 'title-screen', 'straight-online': 'straight-online-screen' };
     for (const key in map) {
       const el = document.getElementById(map[key]);
       if (!el) continue;
@@ -23112,6 +23218,28 @@ _bindCameraControls() {
     this.showTitle();
   }
 
+  // Straight 联机：独立大厅 + 主机权威小规模对局（PVP/PVE）+ 脚本 API。
+  // 它不冒充 3D 撤离地图：战术视图跑 NetGame 快照，进战区仍走 startMatch。
+  openStraightOnline(){
+    if (!this.straightOnline) {
+      this.straightOnline = new StraightOnline(this, { name: '玩家' });
+      this.straightOnline.on('error', (err) => {
+        console.warn('[StraightOnline]', err && err.message ? err.message : err);
+      });
+      this.straightOnline.on('status', (s) => {
+        if (s === 'playing') this._hint && this._hint('联机对局开始：WASD 移动，鼠标瞄准，左键开火', 'p');
+      });
+    }
+    this._showScreen('straight-online');
+    const host = document.getElementById('straight-online-host');
+    if (host && !this.straightOnline.mounted) this.straightOnline.mount(host);
+  }
+
+  closeStraightOnline(){
+    try { this.straightOnline?.unmount(); } catch (_) {}
+    this._showScreen('menu');
+  }
+
   enterStraightLobby(){
     this._persistActiveSettings();
     this.menuState.peaceful = false;
@@ -23134,6 +23262,208 @@ _bindCameraControls() {
     this.title.openAbout();
   }
 
+  // ===================== AI 队友 / 朗读 =====================
+  _readJson(key) {
+    try { const raw = localStorage.getItem(key); return raw ? JSON.parse(raw) : {}; } catch (_) { return {}; }
+  }
+
+  _writeJson(key, val) {
+    try { localStorage.setItem(key, JSON.stringify(val)); return true; } catch (_) { return false; }
+  }
+
+  // 统一朗读入口：所有剧情/据点/无线电都走这里，设置里的语音模型才会真正生效。
+  // 没有 VoiceService 或 provider=none 时返回 false，调用方自行决定是否静默。
+  speak(text, opts = {}) {
+    const clean = String(text == null ? '' : text).trim();
+    if (!clean) return false;
+    const vs = this.voiceService;
+    if (vs && vs.provider !== 'none') {
+      try { vs.speak(clean, opts); return true; } catch (_) {}
+    }
+    if (typeof window === 'undefined' || !window.speechSynthesis || typeof SpeechSynthesisUtterance === 'undefined') return false;
+    try {
+      const u = new SpeechSynthesisUtterance(clean);
+      u.lang = opts.lang || 'zh-CN';
+      u.rate = opts.rate !== undefined ? opts.rate : 1.0;
+      u.pitch = opts.pitch !== undefined ? opts.pitch : 1.0;
+      u.volume = opts.volume !== undefined ? opts.volume : 0.85;
+      window.speechSynthesis.cancel();
+      window.speechSynthesis.speak(u);
+      return true;
+    } catch (_) { return false; }
+  }
+
+  _initAiServices() {
+    const ai = this._readJson('LaiAsaka_AISettings_v1');
+    const voice = this._readJson('LaiAsaka_VoiceSettings_v1');
+    this._aiSettings = ai && typeof ai === 'object' ? ai : {};
+    this._voiceSettings = voice && typeof voice === 'object' ? voice : {};
+    this.npcDirector = new NpcDirector({ world: this, settings: this._aiSettings });
+    this.voiceService = new VoiceService({ settings: this._voiceSettings });
+    return this;
+  }
+
+  // 设置页：AI 接入（off/local/api）与朗读模型（浏览器/远程/关闭）。
+  // 没填 API 时 NpcDirector 自动回退本地模板；VoiceService 没有 key 时回退浏览器朗读。
+  _renderAiVoiceSettings() {
+    if (!this.npcDirector || !this.voiceService) { try { this._initAiServices(); } catch (_) { return; } }
+    const aiEl = document.getElementById('custom-settings-ai');
+    const vEl = document.getElementById('custom-settings-voice');
+    const row = (text, node) => {
+      const label = document.createElement('label');
+      label.style.cssText = 'display:flex;align-items:center;gap:8px;font-size:11px;color:#cfe4f8;background:rgba(20,32,46,.5);padding:5px 7px;border-radius:6px';
+      const span = document.createElement('span');
+      span.textContent = text;
+      span.style.cssText = 'flex:0 0 86px;color:#8fb0c8';
+      label.appendChild(span);
+      label.appendChild(node);
+      return label;
+    };
+    const input = (type, value, placeholder, onChange) => {
+      const el = document.createElement('input');
+      el.type = type;
+      el.value = value == null ? '' : value;
+      el.placeholder = placeholder || '';
+      el.autocomplete = 'off';
+      el.spellcheck = false;
+      el.style.cssText = 'flex:1;min-width:0;background:rgba(10,20,32,.9);border:1px solid rgba(90,150,210,.45);color:#dcecf8;border-radius:5px;padding:4px 6px;font:inherit;font-size:11px';
+      el.addEventListener('change', () => onChange(el.value));
+      return el;
+    };
+    const select = (options, value, onChange) => {
+      const el = document.createElement('select');
+      el.style.cssText = 'flex:1;min-width:0;background:rgba(10,20,32,.9);border:1px solid rgba(90,150,210,.45);color:#dcecf8;border-radius:5px;padding:4px 6px;font:inherit;font-size:11px';
+      for (const o of options) {
+        const op = document.createElement('option');
+        op.value = o.v;
+        op.textContent = o.n;
+        el.appendChild(op);
+      }
+      el.value = value;
+      el.addEventListener('change', () => onChange(el.value));
+      return el;
+    };
+
+    if (aiEl) {
+      aiEl.innerHTML = '';
+      const s = this._aiSettings || {};
+      const mode = s.mode || (s.apiKey ? 'api' : 'local');
+      aiEl.appendChild(row('AI 接入', select([
+        { v: 'local', n: '本地模板（不联网）' },
+        { v: 'api', n: 'API 模型（OpenAI 兼容）' },
+        { v: 'off', n: '关闭 AI 队友' },
+      ], mode, (v) => {
+        this._aiSettings.mode = v;
+        this._writeJson('LaiAsaka_AISettings_v1', this._aiSettings);
+        this.npcDirector.configure(this._aiSettings);
+        this._renderAiVoiceSettings();
+      })));
+      const save = (key) => (v) => {
+        this._aiSettings[key] = v;
+        this._writeJson('LaiAsaka_AISettings_v1', this._aiSettings);
+        this.npcDirector.configure(this._aiSettings);
+      };
+      aiEl.appendChild(row('API 地址', input('text', s.baseUrl || 'https://api.openai.com/v1', 'https://api.openai.com/v1', save('baseUrl'))));
+      aiEl.appendChild(row('模型', input('text', s.model || 'gpt-4o-mini', 'gpt-4o-mini', save('model'))));
+      aiEl.appendChild(row('API Key', input('password', s.apiKey || '', '只存本机 localStorage', save('apiKey'))));
+      const btn = document.createElement('button');
+      btn.className = 'icon-btn';
+      btn.style.cssText = 'margin-top:2px;padding:7px 10px;font-size:11px';
+      btn.textContent = '生成一名 AI 队友（主模式战局内）';
+      btn.addEventListener('click', () => this.summonAiTeammate());
+      aiEl.appendChild(btn);
+      const hint = document.createElement('div');
+      hint.style.cssText = 'font-size:9px;color:#6f8fae;line-height:1.6';
+      hint.textContent = '没有 API 或调用失败时会用本地模板生成，不会卡住战局。AI 队友目前只加入主模式，Straight 不启用。';
+      aiEl.appendChild(hint);
+    }
+
+    if (vEl) {
+      vEl.innerHTML = '';
+      const vs = this.voiceService;
+      const s = this._voiceSettings || {};
+      const provider = s.provider || 'browser';
+      vEl.appendChild(row('朗读模型', select([
+        { v: 'browser', n: '浏览器内置语音' },
+        { v: 'openai', n: '远程 TTS（OpenAI 兼容）' },
+        { v: 'none', n: '关闭朗读' },
+      ], provider, (v) => {
+        this._voiceSettings.provider = v;
+        this._writeJson('LaiAsaka_VoiceSettings_v1', this._voiceSettings);
+        vs.configure(this._voiceSettings);
+        this._renderAiVoiceSettings();
+      })));
+      const save = (key) => (v) => {
+        this._voiceSettings[key] = v;
+        this._writeJson('LaiAsaka_VoiceSettings_v1', this._voiceSettings);
+        vs.configure(this._voiceSettings);
+      };
+      if (provider === 'openai') {
+        vEl.appendChild(row('TTS 地址', input('text', s.baseUrl || 'https://api.openai.com/v1', 'https://api.openai.com/v1', save('baseUrl'))));
+        vEl.appendChild(row('TTS Key', input('password', s.apiKey || '', '只存本机 localStorage', save('apiKey'))));
+        vEl.appendChild(row('TTS 模型', input('text', s.model || 'gpt-4o-mini-tts', 'gpt-4o-mini-tts', save('model'))));
+      }
+      const voices = (() => { try { vs.configure(this._voiceSettings); return vs.listVoices(); } catch (_) { return []; } })();
+      if (voices.length) {
+        vEl.appendChild(row('音色', select(
+          voices.map(v => ({ v: v.id, n: (v.name || v.id) + (v.lang ? ' · ' + v.lang : '') })),
+          s.voiceId || voices[0].id,
+          save('voiceId'),
+        )));
+      }
+      const rate = document.createElement('input');
+      rate.type = 'range';
+      rate.min = '0.5'; rate.max = '2'; rate.step = '0.05';
+      rate.value = s.rate || 1;
+      rate.style.cssText = 'flex:1';
+      rate.addEventListener('change', () => save('rate')(parseFloat(rate.value)));
+      vEl.appendChild(row('语速', rate));
+      const test = document.createElement('button');
+      test.className = 'icon-btn';
+      test.style.cssText = 'padding:6px 10px;font-size:11px';
+      test.textContent = '试听';
+      test.addEventListener('click', () => {
+        try { vs.speak('无线电检查，听得见吗？', { npcId: 'test' }); } catch (_) {}
+      });
+      vEl.appendChild(test);
+      const hint = document.createElement('div');
+      hint.style.cssText = 'font-size:9px;color:#6f8fae;line-height:1.6';
+      hint.textContent = '浏览器语音在部分移动端需要先点一下屏幕才会出声；远程 TTS 需要 key，失败会回退浏览器。';
+      vEl.appendChild(hint);
+    }
+  }
+
+  async summonAiTeammate() {
+    if (!this.world || !this.world.running) { this._hint('先进入主模式战局。', 'y'); return null; }
+    if (this.world.modeId !== 'asaka') { this._hint('AI 队友（API）目前只在主模式可用。', 'y'); return null; }
+    if (!this.npcDirector) this._initAiServices();
+    if (this.npcDirector && !this.npcDirector.isEnabled()) { this._hint('AI 接入已关闭：在设置里改成“本地模板”或“API 模型”。', 'y'); return null; }
+    this._hint('正在生成 AI 队友…', 'p');
+    let profile = null;
+    try {
+      const existing = (this.world.allies || []).map(a => a.allyName).filter(Boolean);
+      profile = await this.npcDirector.generateTeammate({
+        role: 'rifleman',
+        playerLevel: Number((this.asakaSave.data && this.asakaSave.data.level) || 1),
+        existingNames: existing,
+      });
+    } catch (e) {
+      console.warn('[AI] generateTeammate failed', e);
+      this._hint('AI 队友生成失败：' + (e && e.message ? e.message : e), 'r');
+      return null;
+    }
+    if (!profile) { this._hint('AI 没有返回可用的队友档案。', 'r'); return null; }
+    const ally = this.world._spawnAiNpcAlly(profile);
+    if (!ally) { this._hint('附近没有空位放置 AI 队友。', 'r'); return null; }
+    const greet = (profile.dialogue && (profile.dialogue.greeting || (profile.dialogue.orders || [])[0]))
+      || (profile.callsign ? profile.callsign + '，报到。' : '报到。');
+    this.world._squadSay(profile.callsign || profile.name, greet);
+    try { this.voiceService.speak(greet, { npcId: profile.id }); } catch (_) {}
+    const via = (profile.meta && profile.meta.provider === 'api') ? 'API' : '本地模板';
+    this._hint('AI 队友已加入：' + profile.name + '（' + via + '）', 'p');
+    return ally;
+  }
+
   openSettingsModal(context){
     const ctx = context === 'straight' ? 'straight' : 'asaka';
     if (ctx !== this.settingsContext) {
@@ -23151,6 +23481,10 @@ _bindCameraControls() {
     }
     this._renderCustomSettings();
     this._syncCustomSettingsUI();
+    this._renderAiVoiceSettings();
+    // AI 队友/朗读只属于主模式；Straight 隐藏这一组。
+    const aiGroup = document.getElementById('settings-group-ai');
+    if (aiGroup) aiGroup.style.display = (ctx === 'asaka') ? '' : 'none';
     // 战局中只开放体验性设置：HUD/辅助/调试属于这一局的规则，不能中途改。
     const gpWrap = document.getElementById('custom-settings-gameplay');
     const gpGroup = gpWrap && gpWrap.closest('.settings-group');
@@ -26173,6 +26507,16 @@ _bindCameraControls() {
     { key: 'input.autoAdsOnFire', name: '开火自动开镜', type: 'checkbox', def: false, group: 'experience' },
     { key: 'input.autoBreathOnAds', name: '开镜自动屏息', type: 'checkbox', def: false, group: 'experience' },
     { key: 'input.breathHold', name: '启用屏息', type: 'checkbox', def: true, group: 'experience' },
+    // 画质/模型加载精度：低档隐藏装饰件、降低球体细分与像素比，移动端用它压住发热。
+    {
+      key: 'visual.modelQuality', name: '模型 / 画面精度', type: 'select', group: 'experience',
+      options: [
+        { v: 'low', n: '低 · 省电（0.75x，无装饰件）' },
+        { v: 'medium', n: '中 · 移动端（1.0x，阴影 512）' },
+        { v: 'high', n: '高 · 桌面（1.5x，阴影 1024）' },
+        { v: 'ultra', n: '极高 · 截图（2.0x，阴影 2048）' },
+      ],
+    },
     { key: 'input.sensitivity', name: '视角灵敏度', type: 'range', min: 0.5, max: 3.0, step: 0.1, group: 'experience' },
     { key: 'input.wheelSensitivity', name: '投掷轮盘灵敏度', type: 'range', min: 0.8, max: 4.0, step: 0.1, def: 2.4, group: 'experience' },
     { key: 'input.throwPower', name: '投掷力度', type: 'range', min: 0.7, max: 1.6, step: 0.05, def: 1.0, group: 'experience' }
@@ -26235,6 +26579,21 @@ _bindCameraControls() {
         }
       });
       label.appendChild(slider);
+    } else if (opt.type === 'select') {
+      const sel = document.createElement('select');
+      sel.dataset.key = opt.key;
+      sel.style.cssText = 'flex:1;background:rgba(10,20,32,.9);border:1px solid rgba(90,150,210,.5);color:#cfe8f8;border-radius:5px;padding:4px 6px;font:inherit;font-size:11px;';
+      for (const o of (opt.options || [])) {
+        const op = document.createElement('option');
+        op.value = o.v;
+        op.textContent = o.n;
+        sel.appendChild(op);
+      }
+      sel.addEventListener('change', (e) => {
+        this.engine.profile.set(opt.key, e.target.value);
+        if (opt.key === 'visual.modelQuality') this._applyVisualQuality(e.target.value);
+      });
+      label.appendChild(sel);
     }
 
     label.appendChild(document.createTextNode(opt.name));
@@ -26255,7 +26614,7 @@ _bindCameraControls() {
   ].filter(Boolean);
   if (!roots.length) return;
 
-  for (const el of roots) el.querySelectorAll('input').forEach(input => {
+  for (const el of roots) el.querySelectorAll('input, select').forEach(input => {
     const key = input.dataset.key;
     const def = input.dataset.def === '1';
     let val = this.engine.profile.get(key, def);
@@ -26269,9 +26628,21 @@ _bindCameraControls() {
       if (key === 'input.sensitivity') {
         this.engine.cameraCtl.sensitivity = parseFloat(input.value);
       }
+    } else if (input.tagName === 'SELECT') {
+      input.value = this.engine.profile.get(key, 'high');
     }
   });
+  this._applyVisualQuality();
 }
+
+  // 画质入口：设置页改档、进战局、启动时都走这一条，避免三处各写一套。
+  _applyVisualQuality(level) {
+    const lvl = level || this.engine.profile.get('visual.modelQuality', detectDefaultQuality());
+    try {
+      this.engine.renderer.setQuality(lvl);
+      if (this.world && this.world.running) this.engine.renderer.applyDetailVisibility();
+    } catch (e) { console.warn('[GameApp] apply quality failed', e); }
+  }
 
   _toggleKeyHelp() {
     let el = document.getElementById('key-help');

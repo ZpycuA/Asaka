@@ -60,7 +60,7 @@ export const FIST_DEF = Object.freeze({  name: 'content.melee.fist.name',
 
 // 部位承受极限（单位：焦耳 J）。代表该部位肌肉骨骼被彻底摧毁的阈值。
 export const PART_MAX_HP = {
-  head: 60,     // 头部极脆：9mm(500J)擦边即死，5.56(1700J)直接爆头
+  head: 90,     // 头部：9mm/5.56 命中仍致命；空手重拳(80J)不会一拳打死戴盔目标
   thorax: 800,  // 胸部核心：5.56(1700J)一枪打穿，9mm(500J)两枪死
   abdomen: 600, // 腹部：内脏较多
   larm: 400,    // 手臂：骨骼+肌肉

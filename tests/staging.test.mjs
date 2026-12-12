@@ -50,7 +50,8 @@ test('街区章节也有 staging：接头/废车场用绝对坐标', () => {
 });
 
 test('未迁移章节返回 null，game.js 会走兼容分支', () => {
-  assert.equal(getStaging('asaka.factory_after'), null);
+  // factory_after 已在 2026-12 迁入 staging，这里改用仍未迁移的章节。
+  assert.equal(getStaging('asaka.opening'), null);
   assert.equal(getStaging('nope'), null);
   assert.equal(Object.keys(STAGING).length, 18);
 });

@@ -2727,6 +2727,16 @@ body.field-mode #minimap-container::after{content:'点开地图';position:absolu
     const clean = String(text).replace(/（[^）]*）/g, '').replace(/\([^)]*\)/g, '').trim();
     if (!clean) return;
     try {
+      if (this.app && typeof this.app.speak === 'function') {
+        this.app.speak(clean, {
+          lang: 'zh-CN',
+          rate: 0.95,
+          pitch: charId === 'lingna' ? 1.18 : (charId === 'kate' ? 0.92 : 1.0),
+          volume: 0.9,
+          npcId: charId || 'companion',
+        });
+        return;
+      }
       if (typeof window === 'undefined' || !window.speechSynthesis || typeof SpeechSynthesisUtterance === 'undefined') return;
       window.speechSynthesis.cancel();
       const u = new SpeechSynthesisUtterance(clean);

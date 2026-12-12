@@ -168,6 +168,10 @@ export class HomeScreen {
       const eng = this.app && this.app.engine;
       if (!eng || !eng.profile) return;
       if (eng.profile.get && !eng.profile.get('story.voice', true)) return;
+      if (this.app && typeof this.app.speak === 'function') {
+        this.app.speak(text, { lang: 'zh-CN', rate: 1.0, pitch: 1.0, volume: 0.8, npcId: 'home' });
+        return;
+      }
       if (typeof window === 'undefined' || !window.speechSynthesis || typeof SpeechSynthesisUtterance === 'undefined') return;
       window.speechSynthesis.cancel();
       const u = new SpeechSynthesisUtterance(text);
@@ -542,7 +546,7 @@ export class HomeScreen {
       for (const k of ['head', 'thorax', 'abdomen', 'larm', 'rarm', 'lleg', 'rleg']) {
         const p = snap.parts[k];
         if (!p) continue;
-        const partMax = { head: 60, thorax: 800, abdomen: 600, larm: 400, rarm: 400, lleg: 500, rleg: 500 };
+        const partMax = { head: 90, thorax: 800, abdomen: 600, larm: 400, rarm: 400, lleg: 500, rleg: 500 };
         const max = p.maxHp || p.max || partMax[k] || 0;
         const pct = max > 0 ? Math.round((p.hp / max) * 100) : 100;
         partRows.push('<div class="char-row"><span>' + PART_CN[k] + '</span><b style="color:' +

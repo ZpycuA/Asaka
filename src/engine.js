@@ -42,6 +42,8 @@
 
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { ThermalProjector } from './thermal.js';
+import { setModelQuality, modelQuality, lodSegments, lodDetailEnabled, detectDefaultQuality } from './quality.js';
 
 /* ============================================================
    [0] 工具函数
@@ -973,6 +975,11 @@ this.scene.fog = new THREE.Fog(0xd0dce8, 60, 200);
     this._lightGroup = null;
     this._setupLights();
 
+    // 热成像投影：真实模型的第二渲染通道（惰性创建，只有真的开热像才付代价）
+    this.thermal = null;
+    this._lastRenderT = 0;
+    this._quality = 'high';
+
     this.resize();
     window.addEventListener('resize', () => this.resize());
   }
@@ -1049,7 +1056,55 @@ this._rimLight = rim;
     // 强制覆盖 Canvas 的 CSS，解决 UI 缩放问题
     this.canvas.style.width = '100vw';
     this.canvas.style.height = '100vh';
+    if (this.thermal) this.thermal.resize(w, h);
     }
+
+  /* ---------- 画质 / 模型精度 ---------- */
+  setQuality(level) {
+    const q = setModelQuality(level);
+    this._quality = q.level;
+    const dpr = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
+    try { this.renderer.setPixelRatio(Math.min(dpr, q.pixelRatio)); } catch (_) {}
+    try {
+      this.renderer.shadowMap.enabled = !!q.shadows;
+      if (this._sunLight) {
+        this._sunLight.castShadow = !!q.shadows;
+        if (this._sunLight.shadow) {
+          const size = q.shadowSize;
+          if (this._sunLight.shadow.mapSize.x !== size) {
+            this._sunLight.shadow.mapSize.set(size, size);
+            if (this._sunLight.shadow.map) {
+              this._sunLight.shadow.map.dispose();
+              this._sunLight.shadow.map = null;
+            }
+          }
+        }
+      }
+    } catch (e) { console.warn('[Renderer] setQuality shadows failed', e); }
+    this.applyDetailVisibility();
+    this.resize();
+    return q;
+  }
+
+  // 低画质隐藏装饰件（肩甲/膝垫/尖刺/头显等 userData.lod='detail'）。
+  applyDetailVisibility() {
+    const show = modelQuality().detail !== false;
+    try {
+      this.scene.traverse(o => {
+        if (!o || !o.isMesh) return;
+        if (o.userData && o.userData.lod === 'detail') o.visible = show;
+      });
+    } catch (_) {}
+  }
+
+  /* ---------- 热成像 ---------- */
+  setThermal(active, opts = {}) {
+    if (!this.thermal) this.thermal = new ThermalProjector(this);
+    if (typeof window !== 'undefined') this.thermal.resize(window.innerWidth, window.innerHeight);
+    this.thermal.setActive(!!active, opts);
+    return this.thermal;
+  }
+
 
   clearScene(){
     while (this.scene.children.length) {
@@ -1076,6 +1131,17 @@ this._rimLight = rim;
   }
 
   render(){
+    const now = (typeof performance !== 'undefined' ? performance.now() : Date.now());
+    const dt = this._lastRenderT ? Math.min(0.1, (now - this._lastRenderT) / 1000) : 0.016;
+    this._lastRenderT = now;
+    if (this.thermal && this.thermal.active) {
+      try {
+        if (this.thermal.render(dt)) return;
+      } catch (e) {
+        console.warn('[Renderer] thermal render failed, fallback to normal', e);
+        this.thermal.active = false;
+      }
+    }
     this.renderer.render(this.scene, this.camera);
   }
 
@@ -1131,7 +1197,7 @@ const buildHumanoid = (spec, opts) => {
   const gunMat = new THREE.MeshStandardMaterial({ color: 0x2b3542, roughness: 0.5, metalness: 0.5 });
 
   // 头部（球）· 视觉中心 2.10，覆盖 1.875~2.325
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.225, 16, 16), skinMat);
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.225, lodSegments(16, 8, 24), lodSegments(16, 6, 20)), skinMat);
   head.position.y = 2.10;
   head.userData.part = 'head';
   g.add(head);
@@ -1366,10 +1432,22 @@ if (spec.prazer) {
   }
 }
 
+  // 画质分级：没有命中部位的装饰件（头盔/面罩/肩甲/膝垫/披风/光效）统一标记为 detail。
+  // 低画质下由 Renderer3D.applyDetailVisibility 隐藏，命中区与碰撞不受影响。
+  g.traverse(o => {
+    if (!o.isMesh) return;
+    if (o.userData && (o.userData.part || o.userData.isGlow)) return;
+    if (o.name === '__default_gun__' || o.name === '__default_barrel__') return;
+    o.userData.lod = 'detail';
+  });
+  if (!lodDetailEnabled()) {
+    g.traverse(o => {
+      if (o.isMesh && o.userData && o.userData.lod === 'detail') o.visible = false;
+    });
+  }
+
   return g;
 };
-
-/* -------- player -------- */
 this.register('player', (spec) => {
   return buildHumanoid(spec, {
     defaultColor: 0x5a6b7c,
@@ -2692,7 +2770,7 @@ class ProfileSystem {
     const keep = {};
     const persist = ['input.sensitivity','input.wheelSensitivity','input.throwPower',
       'input.adsToggle','input.autoAdsOnFire','input.autoBreathOnAds','input.breathHold',
-      'input.gyroSensitivity','input.gyroEnabled','world.squadProtect'];
+      'input.gyroSensitivity','input.gyroEnabled','world.squadProtect','visual.modelQuality'];
     for (const k of persist) if (k in this.current) keep[k] = this.current[k];
     this.currentProfileId = id;
     this.custom = false;
@@ -2864,6 +2942,7 @@ class Engine {
 
     // ---- 3. 渲染 ----
     this.renderer = new Renderer3D(canvas);
+    try { this.renderer.setQuality(detectDefaultQuality()); } catch (e) { console.warn('[Engine] initial quality failed', e); }
     this.scenes   = new SceneManager(this.renderer);
     this.cameraCtl = new CameraController(this.renderer.camera, { followSpeed: 0.15 });
 

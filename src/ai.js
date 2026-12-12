@@ -1373,6 +1373,52 @@ export const AISystem = {
         return;
       }
     }
+    // ★ Moments 小队命令：由 _momentTactics 每 6 秒分配。
+    //   hold/suppress 蹲守或压制，advance 只推进到 9m，flank 走侧翼，withdraw 脱离。
+    //   推进/侧翼途中不开火（见 _combat），避免“边冲刺边激光枪”。
+    if (enemy.isMoment && enemy._momentOrder) {
+      const order = enemy._momentOrder;
+      if (order === 'hold' || order === 'suppress') {
+        this._setProne(enemy, false);
+        this._setCrouch(enemy, d < 30);
+        if (d < 12 && !enemy._momentHoldFire) {
+          world._aiMoveTo(enemy, ex - dx / d * 3.5, ez - dz / d * 3.5, sprint * 0.55, dt);
+        } else if (d > 34) {
+          world._aiMoveTo(enemy, ex + dx / d * 3.0, ez + dz / d * 3.0, sprint * 0.5, dt);
+        } else {
+          enemy.body.velocity.x *= 0.55;
+          enemy.body.velocity.z *= 0.55;
+        }
+        enemy.angle = aim;
+        return;
+      }
+      if (order === 'advance') {
+        if (enemy.prone) this._setProne(enemy, false);
+        this._setCrouch(enemy, d < 18);
+        if (enemy._flankSlot === undefined) enemy._flankSlot = Math.floor(Math.random() * 3) - 1;
+        const off = enemy._flankSlot * 2.2;
+        const tx = target.body.position.x - dz / d * off;
+        const tz = target.body.position.z + dx / d * off;
+        if (d > 9) world._aiMoveTo(enemy, tx, tz, sprint * 0.72, dt);
+        else { enemy.body.velocity.x *= 0.5; enemy.body.velocity.z *= 0.5; }
+        enemy.angle = aim;
+        return;
+      }
+      if (order === 'flank') {
+        this._setCrouch(enemy, false);
+        const side = enemy._flankSlot || (enemy._flankSlot = Math.random() < 0.5 ? -1 : 1);
+        world._aiMoveTo(enemy, ex + dx / d * 3.5 - dz / d * side * 4.5,
+          ez + dz / d * 3.5 + dx / d * side * 4.5, sprint * 0.62, dt);
+        enemy.angle = aim;
+        return;
+      }
+      if (order === 'withdraw') {
+        this._setCrouch(enemy, false);
+        world._aiMoveTo(enemy, ex - dx / d * 5, ez - dz / d * 5, sprint * 0.8, dt);
+        enemy.angle = aim;
+        return;
+      }
+    }
     // 队友比普通 AI 更早进掩体：他们不是消耗品，残血站桩对枪最容易白给。
     const coverThreshold = enemy.isAlly ? 60 : 55;
     const underFire = enemy._lastDamageAt && world.time - enemy._lastDamageAt < 1.6;
@@ -1699,15 +1745,24 @@ export const AISystem = {
       enemy._lineBlockedT = 0;
     }
 
+    // ★ 交替掩护的射击纪律：推进/侧翼/脱离途中不射击；空手目标未构成威胁时只警告。
+    const momentMoving = !!(enemy.isMoment && (enemy._momentOrder === 'advance'
+      || enemy._momentOrder === 'flank' || enemy._momentOrder === 'withdraw'));
+    const momentHoldFire = !!(enemy.isMoment && enemy._momentHoldFire === true);
+
     if (enemy.burstCooldown > 0) {
       enemy.burstCooldown -= dt;
-    } else if (enemy.fireCd <= 0 && !lineBlocked && enemy.weapon && !enemy.weapon.disabled && enemy.weapon.loaded.qty > 0 && !(enemy.stunnedUntil && world.time < enemy.stunnedUntil)) {
+    } else if (enemy.fireCd <= 0 && !lineBlocked && !momentMoving && !momentHoldFire
+        && enemy.weapon && !enemy.weapon.disabled && enemy.weapon.loaded.qty > 0
+        && !(enemy.stunnedUntil && world.time < enemy.stunnedUntil)) {
       world.enemyFire(enemy, target);
       enemy._lastFireAt = world.time;
       enemy._burstSpread = Math.min(2.2, (enemy._burstSpread || 1) + 0.22);
       enemy.burstCount++;
 
-      const maxBurst = Math.max(1, Math.round((wr.aiBurstBase || 2) + (ai.aggression || 0.5) * (wr.aiBurstAggro || 4)));
+      let maxBurst = Math.max(1, Math.round((wr.aiBurstBase || 2) + (ai.aggression || 0.5) * (wr.aiBurstAggro || 4)));
+      // 压制手打更长点射；推进手不在这里开火。
+      if (enemy.isMoment && enemy._momentOrder === 'suppress') maxBurst = Math.round(maxBurst * 1.8);
       if (enemy.burstCount >= maxBurst) {
         enemy.burstCount = 0;
         const cdMin = wr.aiBurstCdMin || 0.5, cdMax = wr.aiBurstCdMax || 1.3;
@@ -1772,7 +1827,7 @@ export const AISystem = {
     // ★ 长时间一枪不放（换弹卡住/双方都在等对方先露头/弹匣记账异常）：
     //   空弹就拔近战压上去，有弹就强制打一个点射，打破“面对面站桩”。
     const _idleFor = world.time - (enemy._lastFireAt || 0);
-    if (_idleFor > 5 && dist < 32 && !enemy._isReloading
+    if (_idleFor > 5 && dist < 32 && !enemy._isReloading && !enemy.isMoment
         && !(enemy.stunnedUntil && world.time < enemy.stunnedUntil)) {
       if ((!w || w.loaded.qty <= 0) && enemy.weapons && enemy.weapons.melee) {
         enemy.currentSlot = 'melee';

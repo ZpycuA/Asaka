@@ -602,8 +602,19 @@ export class StoryPlayer {
   }
 
   _browserSpeak(text, v = {}){
-    if (typeof window === 'undefined' || !window.speechSynthesis || typeof SpeechSynthesisUtterance === 'undefined') return;
+    if (typeof window === 'undefined') return;
     if (this.app && this.app.engine && this.app.engine.profile && !this.app.engine.profile.get('story.voice', true)) return;
+    // 统一走 GameApp.speak：设置里可选浏览器/远程 TTS；没有服务时它自己回退浏览器。
+    if (this.app && typeof this.app.speak === 'function') {
+      this.app.speak(text, {
+        rate: v.rate !== undefined ? v.rate : 1.0,
+        pitch: v.pitch !== undefined ? v.pitch : 1.0,
+        volume: v.volume !== undefined ? v.volume : 0.85,
+        npcId: v.speaker || v.npcId || 'story',
+      });
+      return;
+    }
+    if (!window.speechSynthesis || typeof SpeechSynthesisUtterance === 'undefined') return;
     try {
       window.speechSynthesis.cancel();
       const u = new SpeechSynthesisUtterance(text);

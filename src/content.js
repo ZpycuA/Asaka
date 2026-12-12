@@ -27,31 +27,38 @@ export function registerDefaultContent(engine) {
    ⚠ 这两者独立：tier 高不代表穿透高，反之亦然
    ========================================================== */
 const AMMO = {
-  '9mm':    { name: 'content.ammo.9mm.name',    desc: 'content.ammo.9mm.desc',    w: 1, h: 1, weight: 0.008, caliber: '9mm', massG: 8.0,  v0: 360, tier: 0, pen: 0, impulse: 0, effects: [], value: 15, rarity: 'L0', stackLimit: 999 },
-  '5.56':   { name: 'content.ammo.556.name',    desc: 'content.ammo.556.desc',    w: 1, h: 1, weight: 0.012, caliber: '5.56', massG: 4.0,  v0: 940, tier: 2, pen: 3, impulse: 1, effects: [], value: 60, rarity: 'L1', stackLimit: 999 },
-'7.62':   { name: 'content.ammo.762.name',    desc: 'content.ammo.762.desc',    w: 1, h: 1, weight: 0.016, caliber: '7.62', massG: 8.0,  v0: 800, tier: 2, pen: 5, impulse: 2, effects: [], value: 80, rarity: 'L2', stackLimit: 999 }, // ★ v0 从 730 提到 800
+  // bcG1：G1 弹道系数，用于外弹道存速/下坠（ballistics.js）
+  // penMM：对均质钢的大致侵彻深度（mm RHA），只用于 UI 展示真实量级；
+  //        战斗内部仍用 pen/impulse 与护甲等级对照。
+  '9mm':    { name: 'content.ammo.9mm.name',    desc: 'content.ammo.9mm.desc',    w: 1, h: 1, weight: 0.008, caliber: '9mm', massG: 8.0,  v0: 360, bcG1: 0.145, caliberMM: 9.0,  penMM: 5,  tier: 0, pen: 0, impulse: 0, effects: [], value: 15, rarity: 'L0', stackLimit: 999 },
+  '5.56':   { name: 'content.ammo.556.name',    desc: 'content.ammo.556.desc',    w: 1, h: 1, weight: 0.012, caliber: '5.56', massG: 4.0,  v0: 940, bcG1: 0.304, caliberMM: 5.7,  penMM: 12, tier: 2, pen: 3, impulse: 1, effects: [], value: 60, rarity: 'L1', stackLimit: 999 },
+'7.62':   { name: 'content.ammo.762.name',    desc: 'content.ammo.762.desc',    w: 1, h: 1, weight: 0.016, caliber: '7.62', massG: 8.0,  v0: 715, bcG1: 0.275, caliberMM: 7.9,  penMM: 8,  tier: 2, pen: 5, impulse: 2, effects: [], value: 80, rarity: 'L2', stackLimit: 999 }, // 7.62×39 M43，AKM 枪管
   // 7.62×54R 全威力步枪弹：给 SR762 这类狙击枪用，和 AK 的 7.62×39 中威力弹不是一回事
-  '762x54': { name: 'content.ammo.762x54.name', desc: 'content.ammo.762x54.desc', w: 1, h: 1, weight: 0.022, caliber: '762x54', massG: 9.6, v0: 830, tier: 3, pen: 7, impulse: 3, effects: [], value: 140, rarity: 'L3', stackLimit: 999 },
-  '.357': { name: 'content.ammo.357.name', desc: 'content.ammo.357.desc', w: 1, h: 1, weight: 0.018, caliber: '.357', massG: 10.2, v0: 380, tier: 1, pen: 2, impulse: 1, effects: [], value: 45, rarity: 'L2', stackLimit: 999 },
-'.45acp': { name: 'content.ammo.45acp.name',  desc: 'content.ammo.45acp.desc',  w: 1, h: 1, weight: 0.015, caliber: '.45acp', massG: 14.9, v0: 290, tier: 0, pen: 1, impulse: 1, effects: [], value: 25, rarity: 'L0', stackLimit: 999 },
-  '12ga':   { name: 'content.ammo.12ga.name',   desc: 'content.ammo.12ga.desc',   w: 1, h: 1, weight: 0.045, caliber: '12ga', massG: 3.5,  v0: 410, tier: 0, pen: 0, impulse: 0, effects: [], value: 40, rarity: 'L0', stackLimit: 999 },
-  'dragon': { name: 'content.ammo.dragon.name', desc: 'content.ammo.dragon.desc', w: 1, h: 1, weight: 0.05, caliber: '12ga', massG: 3.5, v0: 410, tier: 2, pen: 0, impulse: 0, effects: ['incendiary'], burn: 1, burnLevel: 2, burnFieldRadius: 2.2, value: 180, rarity: 'L2', stackLimit: 999 },
-  'glassfiber': { name: 'content.ammo.glassfiber.name', desc: 'content.ammo.glassfiber.desc', w: 1, h: 1, weight: 0.014, caliber: '5.56', massG: 4.0, v0: 940, tier: 3, pen: 0, impulse: 0, effects: ['glassfiber'], glassfiber: true, fiberAcute: 2, fiberChronic: 1, fiberArmorDamage: 18, value: 420, rarity: 'L4', stackLimit: 999 },
-  '9mm_gf': { name: 'content.ammo.9mm_gf.name', desc: 'content.ammo.gf.desc', w: 1, h: 1, weight: 0.009, caliber: '9mm', massG: 8.0, v0: 360, tier: 3, pen: 0, impulse: 0, effects: ['glassfiber'], glassfiber: true, fiberAcute: 1, fiberChronic: 1, fiberArmorDamage: 8, value: 210, rarity: 'L4', stackLimit: 999 },
-  '762_gf': { name: 'content.ammo.762_gf.name', desc: 'content.ammo.gf.desc', w: 1, h: 1, weight: 0.017, caliber: '7.62', massG: 8.0, v0: 800, tier: 3, pen: 0, impulse: 0, effects: ['glassfiber'], glassfiber: true, fiberAcute: 2, fiberChronic: 1, fiberArmorDamage: 16, value: 460, rarity: 'L4', stackLimit: 999 },
-  '762x54_gf': { name: 'content.ammo.762x54_gf.name', desc: 'content.ammo.gf.desc', w: 1, h: 1, weight: 0.023, caliber: '762x54', massG: 9.6, v0: 830, tier: 3, pen: 0, impulse: 0, effects: ['glassfiber'], glassfiber: true, fiberAcute: 2, fiberChronic: 1, fiberArmorDamage: 19, value: 620, rarity: 'L4', stackLimit: 999 },
-  '45acp_gf': { name: 'content.ammo.45acp_gf.name', desc: 'content.ammo.gf.desc', w: 1, h: 1, weight: 0.016, caliber: '.45acp', massG: 14.9, v0: 290, tier: 3, pen: 0, impulse: 0, effects: ['glassfiber'], glassfiber: true, fiberAcute: 1, fiberChronic: 1, fiberArmorDamage: 10, value: 240, rarity: 'L4', stackLimit: 999 },
-  '12ga_gf': { name: 'content.ammo.12ga_gf.name', desc: 'content.ammo.gf.desc', w: 1, h: 1, weight: 0.05, caliber: '12ga', massG: 3.5, v0: 410, tier: 3, pen: 0, impulse: 0, effects: ['glassfiber'], glassfiber: true, fiberAcute: 2, fiberChronic: 1, fiberArmorDamage: 14, value: 380, rarity: 'L4', stackLimit: 999 },
+  '762x54': { name: 'content.ammo.762x54.name', desc: 'content.ammo.762x54.desc', w: 1, h: 1, weight: 0.022, caliber: '762x54', massG: 9.6, v0: 830, bcG1: 0.395, caliberMM: 7.9, penMM: 14, tier: 3, pen: 7, impulse: 3, effects: [], value: 140, rarity: 'L3', stackLimit: 999 },
+  // 7.62×51mm NATO：M240/通用机枪与精确射手步枪
+  '762x51': { name: 'content.ammo.762x51.name', desc: 'content.ammo.762x51.desc', w: 1, h: 1, weight: 0.024, caliber: '762x51', massG: 9.5, v0: 853, bcG1: 0.393, caliberMM: 7.8, penMM: 16, tier: 3, pen: 8, impulse: 3, effects: [], value: 160, rarity: 'L3', stackLimit: 999 },
+  '.357': { name: 'content.ammo.357.name', desc: 'content.ammo.357.desc', w: 1, h: 1, weight: 0.018, caliber: '.357', massG: 10.2, v0: 380, bcG1: 0.165, caliberMM: 9.1, penMM: 6, tier: 1, pen: 2, impulse: 1, effects: [], value: 45, rarity: 'L2', stackLimit: 999 },
+'.45acp': { name: 'content.ammo.45acp.name',  desc: 'content.ammo.45acp.desc',  w: 1, h: 1, weight: 0.015, caliber: '.45acp', massG: 14.9, v0: 260, bcG1: 0.195, caliberMM: 11.5, penMM: 4, tier: 0, pen: 1, impulse: 1, effects: [], value: 25, rarity: 'L0', stackLimit: 999 },
+  '12ga':   { name: 'content.ammo.12ga.name',   desc: 'content.ammo.12ga.desc',   w: 1, h: 1, weight: 0.045, caliber: '12ga', massG: 3.5,  v0: 410, bcG1: 0.040, caliberMM: 8.4, penMM: 2, tier: 0, pen: 0, impulse: 0, effects: [], value: 40, rarity: 'L0', stackLimit: 999 },
+  'dragon': { name: 'content.ammo.dragon.name', desc: 'content.ammo.dragon.desc', w: 1, h: 1, weight: 0.05, caliber: '12ga', massG: 3.5, v0: 410, bcG1: 0.040, caliberMM: 8.4, penMM: 2, tier: 2, pen: 0, impulse: 0, effects: ['incendiary'], burn: 1, burnLevel: 2, burnFieldRadius: 2.2, value: 180, rarity: 'L2', stackLimit: 999 },
+  'glassfiber': { name: 'content.ammo.glassfiber.name', desc: 'content.ammo.glassfiber.desc', w: 1, h: 1, weight: 0.014, caliber: '5.56', massG: 4.0, v0: 940, bcG1: 0.290, caliberMM: 5.7, penMM: 6, tier: 3, pen: 0, impulse: 0, effects: ['glassfiber'], glassfiber: true, fiberAcute: 2, fiberChronic: 1, fiberArmorDamage: 18, value: 420, rarity: 'L4', stackLimit: 999 },
+  '9mm_gf': { name: 'content.ammo.9mm_gf.name', desc: 'content.ammo.gf.desc', w: 1, h: 1, weight: 0.009, caliber: '9mm', massG: 8.0, v0: 360, bcG1: 0.140, caliberMM: 9.0, penMM: 3, tier: 3, pen: 0, impulse: 0, effects: ['glassfiber'], glassfiber: true, fiberAcute: 1, fiberChronic: 1, fiberArmorDamage: 8, value: 210, rarity: 'L4', stackLimit: 999 },
+  '762_gf': { name: 'content.ammo.762_gf.name', desc: 'content.ammo.gf.desc', w: 1, h: 1, weight: 0.017, caliber: '7.62', massG: 8.0, v0: 715, bcG1: 0.260, caliberMM: 7.9, penMM: 5, tier: 3, pen: 0, impulse: 0, effects: ['glassfiber'], glassfiber: true, fiberAcute: 2, fiberChronic: 1, fiberArmorDamage: 16, value: 460, rarity: 'L4', stackLimit: 999 },
+  '762x54_gf': { name: 'content.ammo.762x54_gf.name', desc: 'content.ammo.gf.desc', w: 1, h: 1, weight: 0.023, caliber: '762x54', massG: 9.6, v0: 830, bcG1: 0.375, caliberMM: 7.9, penMM: 10, tier: 3, pen: 0, impulse: 0, effects: ['glassfiber'], glassfiber: true, fiberAcute: 2, fiberChronic: 1, fiberArmorDamage: 19, value: 620, rarity: 'L4', stackLimit: 999 },
+  '45acp_gf': { name: 'content.ammo.45acp_gf.name', desc: 'content.ammo.gf.desc', w: 1, h: 1, weight: 0.016, caliber: '.45acp', massG: 14.9, v0: 260, bcG1: 0.190, caliberMM: 11.5, penMM: 3, tier: 3, pen: 0, impulse: 0, effects: ['glassfiber'], glassfiber: true, fiberAcute: 1, fiberChronic: 1, fiberArmorDamage: 10, value: 240, rarity: 'L4', stackLimit: 999 },
+  '12ga_gf': { name: 'content.ammo.12ga_gf.name', desc: 'content.ammo.gf.desc', w: 1, h: 1, weight: 0.05, caliber: '12ga', massG: 3.5, v0: 410, bcG1: 0.040, caliberMM: 8.4, penMM: 2, tier: 3, pen: 0, impulse: 0, effects: ['glassfiber'], glassfiber: true, fiberAcute: 2, fiberChronic: 1, fiberArmorDamage: 14, value: 380, rarity: 'L4', stackLimit: 999 },
+  // 9×39mm 亚音速弹：VSS 专用，不是 9×19 手枪弹
+  '9x39': { name: 'content.ammo.9x39.name', desc: 'content.ammo.9x39.desc', w: 1, h: 1, weight: 0.019, caliber: '9x39', massG: 16.8, v0: 290, bcG1: 0.35, caliberMM: 9.3, penMM: 8, tier: 3, pen: 5, impulse: 1, effects: [], value: 180, rarity: 'L3', stackLimit: 999 },
   // 非制式穿甲弹：钨芯，穿透高、对护具耐久破坏大，但价值极高
-  'ap556': { name: 'content.ammo.ap556.name', desc: 'content.ammo.ap556.desc', w: 1, h: 1, weight: 0.013, caliber: '5.56', massG: 3.6, v0: 1010, tier: 4, pen: 7, impulse: 2, effects: [], armorWearMul: 1.35, value: 360, rarity: 'L3', stackLimit: 999 },
+  'ap556': { name: 'content.ammo.ap556.name', desc: 'content.ammo.ap556.desc', w: 1, h: 1, weight: 0.013, caliber: '5.56', massG: 3.6, v0: 1010, bcG1: 0.290, caliberMM: 5.7, penMM: 18, tier: 4, pen: 7, impulse: 2, effects: [], armorWearMul: 1.35, value: 360, rarity: 'L3', stackLimit: 999 },
   // 12 号独头弹：单颗重弹头，近距离对护具冲压极高
-  '12ga_slug': { name: 'content.ammo.12ga_slug.name', desc: 'content.ammo.12ga_slug.desc', w: 1, h: 1, weight: 0.05, caliber: '12ga', massG: 28.0, v0: 450, tier: 2, pen: 4, impulse: 1, effects: [], pellets: 1, value: 120, rarity: 'L2', stackLimit: 999 },
+  '12ga_slug': { name: 'content.ammo.12ga_slug.name', desc: 'content.ammo.12ga_slug.desc', w: 1, h: 1, weight: 0.05, caliber: '12ga', massG: 28.0, v0: 450, bcG1: 0.075, caliberMM: 18.4, penMM: 8, tier: 2, pen: 4, impulse: 1, effects: [], pellets: 1, value: 120, rarity: 'L2', stackLimit: 999 },
   // Moments『初等』的 P 空间激光器：玩家无法正常获得，质量/初速按高能脉冲设定
-  'p_laser': { name: 'content.ammo.p_laser.name', desc: 'content.ammo.p_laser.desc', w: 1, h: 1, weight: 0.02, caliber: 'p_laser', massG: 12.0, v0: 3000, tier: 5, pen: 9, impulse: 5, effects: [], value: 9000, rarity: 'INC', stackLimit: 999, momentOnly: true },
+  'p_laser': { name: 'content.ammo.p_laser.name', desc: 'content.ammo.p_laser.desc', w: 1, h: 1, weight: 0.02, caliber: 'p_laser', massG: 12.0, v0: 3000, bcG1: 1.2, caliberMM: 4.0, penMM: 60, tier: 5, pen: 9, impulse: 5, effects: [], value: 9000, rarity: 'INC', stackLimit: 999, momentOnly: true },
   // Moments 机枪专用高压弹：不是普通 5.56，穿甲与动能都更高
-  'moment_hv': { name: 'content.ammo.moment_hv.name', desc: 'content.ammo.moment_hv.desc', w: 1, h: 1, weight: 0.018, caliber: 'moment_hv', massG: 9.5, v0: 1250, tier: 4, pen: 6, impulse: 3, effects: [], value: 1200, rarity: 'INC', stackLimit: 999, momentOnly: true },
+  'moment_hv': { name: 'content.ammo.moment_hv.name', desc: 'content.ammo.moment_hv.desc', w: 1, h: 1, weight: 0.018, caliber: 'moment_hv', massG: 9.5, v0: 1250, bcG1: 0.55, caliberMM: 6.0, penMM: 30, tier: 4, pen: 6, impulse: 3, effects: [], value: 1200, rarity: 'INC', stackLimit: 999, momentOnly: true },
   // 12.7×99mm 全威力弹：反器材步枪/重机枪
-  '12.7mm': { name: 'content.ammo.127.name', desc: 'content.ammo.127.desc', w: 1, h: 2, weight: 0.11, caliber: '12.7mm', massG: 42, v0: 900, tier: 5, pen: 10, impulse: 4, effects: [], value: 280, rarity: 'L5', stackLimit: 999 },
+  '12.7mm': { name: 'content.ammo.127.name', desc: 'content.ammo.127.desc', w: 1, h: 2, weight: 0.11, caliber: '12.7mm', massG: 42, v0: 900, bcG1: 0.620, caliberMM: 12.7, penMM: 22, tier: 5, pen: 10, impulse: 4, effects: [], value: 280, rarity: 'L5', stackLimit: 999 },
 };
   c.registerAll('ammo', AMMO);
 
@@ -68,50 +75,50 @@ const AMMO = {
      pellets:   每次射击弹丸数（霰弹 > 1）
      ========================================================== */
   const WEAPONS = {
-  p9:    { name: 'content.weapon.p9.name',    desc: 'content.weapon.p9.desc',    w: 2, h: 1, weight: 0.8, ammoType: '9mm',    rpm: 420, mag: 15, reload: 1.5, range: 80,  spread: 0.032, auto: false, fireModes: ['semi'], pellets: 1, color: 0x6a6a7a, value: 600,  rarity: 'L0', stackLimit: 1, recoil: 20, stability: 50, handling: 80, adsSpread: 0.01, drop: 0.01, falloff: 0.5 , stdMag: 'mag_std_9mm', electronics: false, empShielded: true },
-  p45:   { name: 'content.weapon.p45.name',   desc: 'content.weapon.p45.desc',   w: 2, h: 1, weight: 1.1, ammoType: '.45acp', rpm: 350, mag: 8,  reload: 1.7, range: 65,  spread: 0.035, auto: false, fireModes: ['semi'], pellets: 1, color: 0x5a4a3a, value: 950,  rarity: 'L1', stackLimit: 1, recoil: 30, stability: 48, handling: 72, adsSpread: 0.012, drop: 0.012, falloff: 0.55, stdMag: 'mag_std_45', electronics: false, empShielded: true },
+  p9:    { name: 'content.weapon.p9.name',    desc: 'content.weapon.p9.desc',    w: 2, h: 1, weight: 0.71, ammoType: '9mm',    rpm: 420, mag: 17, reload: 1.5, range: 80,  spread: 0.032, auto: false, fireModes: ['semi'], pellets: 1, color: 0x6a6a7a, value: 600,  rarity: 'L0', stackLimit: 1, recoil: 20, stability: 50, handling: 80, adsSpread: 0.01, drop: 0.01, falloff: 0.5 , stdMag: 'mag_std_9mm', barrelMm: 114, refBarrelMm: 114, velocityMul: 1.0, moa: 6.0, electronics: false, empShielded: true },
+  p45:   { name: 'content.weapon.p45.name',   desc: 'content.weapon.p45.desc',   w: 2, h: 1, weight: 1.1, ammoType: '.45acp', rpm: 350, mag: 7,  reload: 1.7, range: 65,  spread: 0.035, auto: false, fireModes: ['semi'], pellets: 1, color: 0x5a4a3a, value: 950,  rarity: 'L1', stackLimit: 1, recoil: 30, stability: 48, handling: 72, adsSpread: 0.012, drop: 0.012, falloff: 0.55, stdMag: 'mag_std_45', barrelMm: 127, refBarrelMm: 127, velocityMul: 1.0, moa: 5.0, electronics: false, empShielded: true },
   rev357:{ name: 'content.weapon.rev357.name',desc: 'content.weapon.rev357.desc',w: 2, h: 1, weight: 1.0, ammoType: '.357',   rpm: 120, mag: 6,  reload: 2.6, range: 95,  spread: 0.02,  auto: false, fireModes: ['single'], pellets: 1, color: 0x4a3a3a, value: 1600, rarity: 'L2', stackLimit: 1, recoil: 55, stability: 62, handling: 55, adsSpread: 0.006, drop: 0.008, falloff: 0.35, feed: 'cylinder', electronics: false, empShielded: true },
-  smg9:  { name: 'content.weapon.smg9.name',  desc: 'content.weapon.smg9.desc',  w: 3, h: 1, weight: 2.6, ammoType: '9mm',    rpm: 900, mag: 30, reload: 2.0, range: 75,  spread: 0.044, auto: true,  fireModes: ['auto', 'semi'], pellets: 1, color: 0x3a3a4a, value: 1800, rarity: 'L2', stackLimit: 1, recoil: 24, stability: 52, handling: 88, adsSpread: 0.018, drop: 0.016, falloff: 0.65, stdMag: 'mag_std_9mm_smg', electronics: false, empShielded: true },
-  lmg556:{ name: 'content.weapon.lmg556.name',desc: 'content.weapon.lmg556.desc',w: 5, h: 3, weight: 9.2, ammoType: '5.56',    rpm: 700, mag: 100,reload: 5.4, range: 180, spread: 0.042, auto: true,  fireModes: ['auto'], pellets: 1, color: 0x3a4a3a, value: 12500,rarity: 'L4', stackLimit: 1, recoil: 32, stability: 78, handling: 35, adsSpread: 0.02, drop: 0.03, falloff: 0.4, stdMag: 'mag_box_556', electronics: false, empShielded: true },
-  dmr762:{ name: 'content.weapon.dmr762.name',desc: 'content.weapon.dmr762.desc',w: 5, h: 2, weight: 6.8, ammoType: '762x54', rpm: 180, mag: 10, reload: 3.0, range: 300, spread: 0.009, auto: false, fireModes: ['semi'], pellets: 1, color: 0x3a3a2a, value: 9800, rarity: 'L4', stackLimit: 1, recoil: 62, stability: 86, handling: 42, adsSpread: 0.003, drop: 0.006, falloff: 0.15, stdMag: 'mag_std_762x54_dmr', electronics: false, empShielded: true },
-  smg45: { name: 'content.weapon.smg45.name', desc: 'content.weapon.smg45.desc', w: 3, h: 1, weight: 2.5, ammoType: '.45acp', rpm: 780, mag: 25, reload: 2.0, range: 60,  spread: 0.048, auto: true,  fireModes: ['auto'], pellets: 1, color: 0x4a4a5a, value: 1500, rarity: 'L1', stackLimit: 1, recoil: 30, stability: 40, handling: 75, adsSpread: 0.02, drop: 0.015, falloff: 0.6 , stdMag: 'mag_std_45_smg', electronics: false, empShielded: true },
+  smg9:  { name: 'content.weapon.smg9.name',  desc: 'content.weapon.smg9.desc',  w: 3, h: 1, weight: 2.5, ammoType: '9mm',    rpm: 800, mag: 30, reload: 2.0, range: 150,  spread: 0.044, auto: true,  fireModes: ['auto', 'semi'], pellets: 1, color: 0x3a3a4a, value: 1800, rarity: 'L2', stackLimit: 1, recoil: 24, stability: 52, handling: 88, adsSpread: 0.018, drop: 0.016, falloff: 0.65, stdMag: 'mag_std_9mm_smg', barrelMm: 225, refBarrelMm: 200, velocityMul: 1.08, moa: 4.0, electronics: false, empShielded: true },
+  lmg556:{ name: 'content.weapon.lmg556.name',desc: 'content.weapon.lmg556.desc',w: 5, h: 3, weight: 7.6, ammoType: '5.56',    rpm: 800, mag: 100,reload: 6.5, range: 800, spread: 0.042, auto: true,  fireModes: ['auto'], pellets: 1, color: 0x3a4a3a, value: 16000,rarity: 'L4', stackLimit: 1, recoil: 34, stability: 80, handling: 30, adsSpread: 0.02, drop: 0.03, falloff: 0.4, stdMag: 'mag_box_556', barrelMm: 465, refBarrelMm: 508, velocityMul: 0.973, moa: 3.5, electronics: false, empShielded: true },
+  dmr762:{ name: 'content.weapon.dmr762.name',desc: 'content.weapon.dmr762.desc',w: 5, h: 2, weight: 4.3, ammoType: '762x54', rpm: 30, mag: 10, reload: 3.0, range: 800, spread: 0.009, auto: false, fireModes: ['semi'], pellets: 1, color: 0x3a3a2a, value: 11000, rarity: 'L4', stackLimit: 1, recoil: 64, stability: 84, handling: 44, adsSpread: 0.003, drop: 0.006, falloff: 0.15, stdMag: 'mag_std_762x54_dmr', barrelMm: 620, refBarrelMm: 650, velocityMul: 1.0, moa: 2.0, electronics: false, empShielded: true },
+  smg45: { name: 'content.weapon.smg45.name', desc: 'content.weapon.smg45.desc', w: 3, h: 1, weight: 2.3, ammoType: '.45acp', rpm: 600, mag: 25, reload: 2.1, range: 100,  spread: 0.048, auto: true,  fireModes: ['auto'], pellets: 1, color: 0x4a4a5a, value: 1600, rarity: 'L1', stackLimit: 1, recoil: 30, stability: 40, handling: 75, adsSpread: 0.02, drop: 0.015, falloff: 0.6 , stdMag: 'mag_std_45_smg', barrelMm: 200, refBarrelMm: 200, velocityMul: 1.08, moa: 4.0, electronics: false, empShielded: true },
   // ★ 短管卡宾/冲锋枪：填补“室内/车内近战”武器生态，不引入新口径。
-  mk18: { name: 'content.weapon.mk18.name', desc: 'content.weapon.mk18.desc', w: 4, h: 2, weight: 3.1, ammoType: '5.56', rpm: 900, mag: 30, reload: 2.2, range: 120, spread: 0.030, auto: true, fireModes: ['semi', 'auto'], pellets: 1, color: 0x3f4a4a, value: 3400, rarity: 'L2', stackLimit: 1, recoil: 44, stability: 56, handling: 72, adsSpread: 0.007, drop: 0.021, falloff: 0.45, stdMag: 'mag_std_556', electronics: false, empShielded: true },
-  vss9: { name: 'content.weapon.vss9.name', desc: 'content.weapon.vss9.desc', w: 4, h: 2, weight: 2.2, ammoType: '9mm', rpm: 1000, mag: 30, reload: 2.4, range: 60, spread: 0.050, auto: true, fireModes: ['auto', 'semi'], pellets: 1, color: 0x2f3a3a, value: 2800, rarity: 'L3', stackLimit: 1, recoil: 22, stability: 48, handling: 90, adsSpread: 0.022, drop: 0.018, falloff: 0.7, stdMag: 'mag_std_9mm_smg', electronics: false, empShielded: true },
-  ar556: { name: 'content.weapon.ar556.name', desc: 'content.weapon.ar556.desc', w: 4, h: 2, weight: 3.6, ammoType: '5.56',   rpm: 850, mag: 30, reload: 2.3, range: 140, spread: 0.025, auto: true,  fireModes: ['semi', 'auto'], pellets: 1, color: 0x3a4a5a, value: 3000, rarity: 'L2', stackLimit: 1, recoil: 40, stability: 60, handling: 65, adsSpread: 0.005, drop: 0.02, falloff: 0.4 , stdMag: 'mag_std_556', electronics: false, empShielded: true },
-ak762: { name: 'content.weapon.ak762.name', desc: 'content.weapon.ak762.desc', w: 4, h: 2, weight: 4.0, ammoType: '7.62',   rpm: 620, mag: 30, reload: 2.6, range: 130, spread: 0.034, auto: true,  fireModes: ['auto', 'semi'], pellets: 1, color: 0x5a3a2a, value: 3200, rarity: 'L2', stackLimit: 1, recoil: 55, stability: 45, handling: 55, adsSpread: 0.01, drop: 0.025, falloff: 0.5 , stdMag: 'mag_std_762', electronics: false, empShielded: true },
-sr762: { name: 'content.weapon.sr762.name', desc: 'content.weapon.sr762.desc', w: 5, h: 2, weight: 6.5, ammoType: '762x54', rpm: 55,  mag: 5,  reload: 3.2, range: 350, spread: 0.002, auto: false, fireModes: ['single'], pellets: 1, color: 0x2a3a4a, value: 8000, rarity: 'L3', stackLimit: 1, recoil: 80, stability: 95, handling: 30, adsSpread: 0.0, drop: 0.005, falloff: 0.1 , feed: 'internal', electronics: false, empShielded: true }, // ★ 改为 7.62×54R 全威力弹，range 350
-  sg12:  { name: 'content.weapon.sg12.name',  desc: 'content.weapon.sg12.desc',  w: 4, h: 2, weight: 3.8, ammoType: '12ga',   rpm: 85,  mag: 6,  reload: 3.0, range: 35,  spread: 0.100, auto: false, fireModes: ['pump'], pellets: 9, color: 0x5a4a2a, value: 2500, rarity: 'L3', stackLimit: 1, recoil: 70, stability: 50, handling: 50, adsSpread: 0.05, drop: 0.01, falloff: 0.8 , feed: 'tube', electronics: false, empShielded: true },
+  mk18: { name: 'content.weapon.mk18.name', desc: 'content.weapon.mk18.desc', w: 4, h: 2, weight: 2.72, ammoType: '5.56', rpm: 750, mag: 30, reload: 2.2, range: 300, spread: 0.030, auto: true, fireModes: ['semi', 'auto'], pellets: 1, color: 0x3f4a4a, value: 4200, rarity: 'L2', stackLimit: 1, recoil: 46, stability: 54, handling: 76, adsSpread: 0.007, drop: 0.021, falloff: 0.45, stdMag: 'mag_std_556', barrelMm: 262, refBarrelMm: 508, velocityMul: 0.838, moa: 3.5, electronics: false, empShielded: true },
+  vss9: { name: 'content.weapon.vss9.name', desc: 'content.weapon.vss9.desc', w: 4, h: 2, weight: 2.6, ammoType: '9x39', rpm: 700, mag: 20, reload: 2.4, range: 300, spread: 0.050, auto: true, fireModes: ['auto', 'semi'], pellets: 1, color: 0x2f3a3a, value: 3600, rarity: 'L3', stackLimit: 1, recoil: 22, stability: 50, handling: 88, adsSpread: 0.022, drop: 0.018, falloff: 0.7, stdMag: 'mag_std_9x39', barrelMm: 200, refBarrelMm: 200, velocityMul: 1.0, moa: 2.0, electronics: false, empShielded: true },
+  ar556: { name: 'content.weapon.ar556.name', desc: 'content.weapon.ar556.desc', w: 4, h: 2, weight: 2.9, ammoType: '5.56',   rpm: 800, mag: 30, reload: 2.2, range: 500, spread: 0.025, auto: true,  fireModes: ['semi', 'auto'], pellets: 1, color: 0x3a4a5a, value: 3000, rarity: 'L2', stackLimit: 1, recoil: 36, stability: 64, handling: 68, adsSpread: 0.0045, drop: 0.02, falloff: 0.4 , stdMag: 'mag_std_556', barrelMm: 368, refBarrelMm: 508, velocityMul: 0.94, moa: 2.0, electronics: false, empShielded: true },
+ak762: { name: 'content.weapon.ak762.name', desc: 'content.weapon.ak762.desc', w: 4, h: 2, weight: 3.15, ammoType: '7.62',   rpm: 620, mag: 30, reload: 2.6, range: 400, spread: 0.034, auto: true,  fireModes: ['auto', 'semi'], pellets: 1, color: 0x5a3a2a, value: 3200, rarity: 'L2', stackLimit: 1, recoil: 58, stability: 44, handling: 54, adsSpread: 0.01, drop: 0.025, falloff: 0.5 , stdMag: 'mag_std_762', barrelMm: 415, refBarrelMm: 415, velocityMul: 1.0, moa: 3.6, electronics: false, empShielded: true },
+sr762: { name: 'content.weapon.sr762.name', desc: 'content.weapon.sr762.desc', w: 5, h: 2, weight: 5.8, ammoType: '762x54', rpm: 20,  mag: 5,  reload: 3.4, range: 1000, spread: 0.002, auto: false, fireModes: ['single'], pellets: 1, color: 0x2a3a4a, value: 14000, rarity: 'L4', stackLimit: 1, recoil: 82, stability: 95, handling: 28, adsSpread: 0.0, drop: 0.005, falloff: 0.1 , feed: 'internal', barrelMm: 650, refBarrelMm: 650, velocityMul: 0.988, moa: 0.9, electronics: false, empShielded: true },
+  sg12:  { name: 'content.weapon.sg12.name',  desc: 'content.weapon.sg12.desc',  w: 4, h: 2, weight: 3.6, ammoType: '12ga',   rpm: 60,  mag: 6,  reload: 3.4, range: 40,  spread: 0.100, auto: false, fireModes: ['pump'], pellets: 9, color: 0x5a4a2a, value: 3000, rarity: 'L3', stackLimit: 1, recoil: 72, stability: 48, handling: 50, adsSpread: 0.05, drop: 0.01, falloff: 0.8 , feed: 'tube', barrelMm: 470, refBarrelMm: 470, velocityMul: 1.0, moa: 8.0, electronics: false, empShielded: true },
   // ★ 四联发榴弹炮：弹膛按“投掷物实物”逐发装填，不发射子弹。
   //   launchNades 让 _fireWeapon 走 _fireLauncher 分支；可用弹种由 nade 表的 launchable 决定。
-  gl4:   { name: 'content.weapon.gl4.name',   desc: 'content.weapon.gl4.desc',   w: 5, h: 3, weight: 6.4, ammoType: '40mm',   rpm: 60,  mag: 4,  reload: 4.4, range: 120, spread: 0.018, auto: false, fireModes: ['semi'], pellets: 1, color: 0x3a4a3a, value: 14500, rarity: 'L4', stackLimit: 1, recoil: 58, stability: 72, handling: 38, adsSpread: 0.008, drop: 0.02, falloff: 0.3, electronics: false, empShielded: true, launcher: true, launchNades: true },
+  gl4:   { name: 'content.weapon.gl4.name',   desc: 'content.weapon.gl4.desc',   w: 5, h: 3, weight: 6.4, ammoType: '40mm',   rpm: 20,  mag: 6,  reload: 4.4, range: 400, spread: 0.018, auto: false, fireModes: ['semi'], pellets: 1, color: 0x3a4a3a, value: 18000, rarity: 'L4', stackLimit: 1, recoil: 58, stability: 72, handling: 38, adsSpread: 0.008, drop: 0.02, falloff: 0.3, electronics: false, empShielded: true, launcher: true, launchNades: true },
   // ★ Moment『初等』专用：玩家无法正常携行（数百公斤），只作为敌人武器与战利品展示
   // ★ 12.7mm 反器材步枪 / 重机枪：全威力弹，后坐与重量都极高
   am50: {
     name: 'content.weapon.am50.name', desc: 'content.weapon.am50.desc',
-    w: 6, h: 2, weight: 14.5, ammoType: '12.7mm', rpm: 20, mag: 5, reload: 4.8,
-    range: 520, spread: 0.0015, auto: false, fireModes: ['single'], pellets: 1,
-    color: 0x2a3040, value: 38000, rarity: 'L5', stackLimit: 1,
-    recoil: 130, stability: 78, handling: 20, adsSpread: 0.0, drop: 0.004, falloff: 0.05,
-    stdMag: 'mag_std_127',
+    w: 6, h: 2, weight: 12.9, ammoType: '12.7mm', rpm: 20, mag: 10, reload: 5.2,
+    range: 1800, spread: 0.0015, auto: false, fireModes: ['single'], pellets: 1,
+    color: 0x2a3040, value: 42000, rarity: 'L5', stackLimit: 1,
+    recoil: 140, stability: 72, handling: 16, adsSpread: 0.0, drop: 0.004, falloff: 0.05,
+    stdMag: 'mag_std_127', barrelMm: 737, refBarrelMm: 737, velocityMul: 0.948, moa: 3.0,
     electronics: false, empShielded: true,
   },
   hmg50: {
     name: 'content.weapon.hmg50.name', desc: 'content.weapon.hmg50.desc',
-    w: 6, h: 3, weight: 32, ammoType: '12.7mm', rpm: 850, mag: 50, reload: 6.8,
-    range: 300, spread: 0.075, auto: true, fireModes: ['auto'], pellets: 1,
-    color: 0x3a3a32, value: 26000, rarity: 'L5', stackLimit: 1,
-    recoil: 95, stability: 28, handling: 14, adsSpread: 0.05, drop: 0.02, falloff: 0.25,
-    stdMag: 'mag_box_127',
+    w: 6, h: 3, weight: 38, ammoType: '12.7mm', rpm: 500, mag: 100, reload: 8.5,
+    range: 1800, spread: 0.075, auto: true, fireModes: ['auto'], pellets: 1,
+    color: 0x3a3a32, value: 30000, rarity: 'L5', stackLimit: 1,
+    recoil: 110, stability: 22, handling: 8, adsSpread: 0.05, drop: 0.02, falloff: 0.25,
+    stdMag: 'mag_box_127', barrelMm: 1143, refBarrelMm: 1143, velocityMul: 0.985, moa: 5.0,
     electronics: false, empShielded: true,
   },
   saw762: {
     name: 'content.weapon.saw762.name', desc: 'content.weapon.saw762.desc',
-    w: 5, h: 3, weight: 9.8, ammoType: '7.62', rpm: 700, mag: 100, reload: 6.2,
-    range: 220, spread: 0.048, auto: true, fireModes: ['auto'], pellets: 1,
-    color: 0x3a4a3a, value: 18000, rarity: 'L4', stackLimit: 1,
-    recoil: 48, stability: 55, handling: 25, adsSpread: 0.03, drop: 0.025, falloff: 0.35,
-    stdMag: 'mag_box_762',
+    w: 5, h: 3, weight: 12.25, ammoType: '762x51', rpm: 750, mag: 100, reload: 7.2,
+    range: 1000, spread: 0.048, auto: true, fireModes: ['auto'], pellets: 1,
+    color: 0x3a4a3a, value: 22000, rarity: 'L4', stackLimit: 1,
+    recoil: 52, stability: 52, handling: 20, adsSpread: 0.03, drop: 0.025, falloff: 0.35,
+    stdMag: 'mag_box_762n', barrelMm: 627, refBarrelMm: 627, velocityMul: 1.0, moa: 4.0,
     electronics: false, empShielded: true,
   },
   moment_hmg: {
@@ -891,39 +898,39 @@ c.registerAll('battery', BATTERY);
 const ATTACH = {
   // ---------- 枪口 ----------
   supp_556: {
-    slot: 'muzzle', name: '5.56 抑制器', desc: '钢制消音器，能明显削弱枪口焰与枪声，并略微收束散布；重量会让枪口更沉。',
+    slot: 'muzzle', name: '5.56 抑制器', desc: '钢制消音器。枪声与枪口焰显著下降，初速略升；代价是 0.42kg 枪口重量、枪身变长、连续射击积热更快。不会让子弹更准。',
     w: 1, h: 1, weight: 0.42, value: 1100, rarity: 'L3', stackLimit: 1, icon: '🔇',
-    caliber: '5.56', stats: { spreadMul: 0.88, recoilMul: 0.86, soundMul: 0.42 },
+    caliber: '5.56', stats: { spreadMul: 0.98, recoilMul: 0.9, soundMul: 0.42, velocityMul: 1.012, handlingMul: 0.94 },
   },
   supp_762: {
-    slot: 'muzzle', name: '7.62 抑制器', desc: '为 7.62 口径步枪设计的粗管抑制器。消声效果略逊于小口径型号，但能压住 AK 的枪口焰。',
+    slot: 'muzzle', name: '7.62 抑制器', desc: '为 7.62 口径步枪设计的粗管抑制器。消声效果略逊于小口径型号，重量与积热更明显；能压住 AK 的枪口焰。',
     w: 1, h: 1, weight: 0.52, value: 1250, rarity: 'L3', stackLimit: 1, icon: '🔇',
-    caliber: '7.62', stats: { spreadMul: 0.9, recoilMul: 0.88, soundMul: 0.45 },
+    caliber: '7.62', stats: { spreadMul: 0.99, recoilMul: 0.92, soundMul: 0.45, velocityMul: 1.008, handlingMul: 0.92 },
   },
   supp_762x54: {
-    slot: 'muzzle', name: '7.62×54R 抑制器', desc: '全威力弹专用重型抑制器，体积大、重量高，但能把狙击枪的枪声压到难以定位。',
+    slot: 'muzzle', name: '7.62×54R 抑制器', desc: '全威力弹专用重型抑制器，0.85kg 挂在枪口，狙击枪的重心明显前移；能把枪声压到难以定位，但一发之后仍会暴露。',
     w: 2, h: 1, weight: 0.85, value: 2100, rarity: 'L4', stackLimit: 1, icon: '🔇',
-    caliber: '762x54', stats: { spreadMul: 0.86, recoilMul: 0.9, soundMul: 0.4 },
+    caliber: '762x54', stats: { spreadMul: 1.0, recoilMul: 0.94, soundMul: 0.4, velocityMul: 1.01, handlingMul: 0.86 },
   },
   supp_9mm: {
-    slot: 'muzzle', name: '9mm 抑制器', desc: '手枪/冲锋枪用小型抑制器，消声效果好，重量对操控影响明显。',
+    slot: 'muzzle', name: '9mm 抑制器', desc: '手枪/冲锋枪用小型抑制器，消声效果好；0.28kg 枪口重量让手枪的指向性明显变慢。',
     w: 1, h: 1, weight: 0.28, value: 820, rarity: 'L2', stackLimit: 1, icon: '🔇',
-    caliber: '9mm', stats: { spreadMul: 0.92, recoilMul: 0.94, soundMul: 0.5 },
+    caliber: '9mm', stats: { spreadMul: 0.99, recoilMul: 0.95, soundMul: 0.5, velocityMul: 1.015, handlingMul: 0.9 },
   },
   comp_556: {
-    slot: 'muzzle', name: '5.56 制退器', desc: '5.56 口径多孔制退器，牺牲一点枪声隐蔽性换取更好的连续射击控制。',
+    slot: 'muzzle', name: '5.56 制退器', desc: '5.56 口径多孔制退器。后坐明显下降，代价是枪声更响、侧向冲击更大，连续射击的枪口跳动也更难预测。',
     w: 1, h: 1, weight: 0.18, value: 620, rarity: 'L2', stackLimit: 1, icon: '🔩',
-    caliber: '5.56', stats: { recoilMul: 0.72, spreadMul: 1.06, soundMul: 1.15 },
+    caliber: '5.56', stats: { recoilMul: 0.72, spreadMul: 1.06, soundMul: 1.15, handlingMul: 0.98 },
   },
   comp_762: {
-    slot: 'muzzle', name: '7.62 制退器', desc: '7.62 口径制退器，明显压低 AK 的上跳；枪口冲击波会让无耳机的射手耳鸣。',
+    slot: 'muzzle', name: '7.62 制退器', desc: '7.62 口径制退器，明显压低 AK 的上跳；枪口冲击波会让无耳机的射手耳鸣，室内尤其严重。',
     w: 1, h: 1, weight: 0.24, value: 700, rarity: 'L2', stackLimit: 1, icon: '🔩',
-    caliber: '7.62', stats: { recoilMul: 0.68, spreadMul: 1.08, soundMul: 1.2 },
+    caliber: '7.62', stats: { recoilMul: 0.68, spreadMul: 1.08, soundMul: 1.2, handlingMul: 0.97 },
   },
   comp_762x54: {
-    slot: 'muzzle', name: '7.62×54R 制退器', desc: '全威力弹制退器。降后坐效果极强，但侧向冲击和枪声也更大。',
+    slot: 'muzzle', name: '7.62×54R 制退器', desc: '全威力弹制退器。降后坐效果极强，但侧向冲击和枪声也更大，卧姿射击会扬起尘土暴露位置。',
     w: 1, h: 1, weight: 0.38, value: 980, rarity: 'L3', stackLimit: 1, icon: '🔩',
-    caliber: '762x54', stats: { recoilMul: 0.62, spreadMul: 1.1, soundMul: 1.28 },
+    caliber: '762x54', stats: { recoilMul: 0.62, spreadMul: 1.1, soundMul: 1.28, handlingMul: 0.95 },
   },
   comp_12ga: {
     slot: 'muzzle', name: '12 号枪口制退器', desc: '霰弹枪用制退器，降低后坐但会让弹丸散布略微变差。',
@@ -1077,14 +1084,19 @@ const ATTACH = {
     caliber: '762x54', capacity: 5, stats: {},
   },
   mag_std_9mm: {
-    slot: 'mag', name: '9mm 标准弹匣', desc: '15 发 9mm 弹匣，手枪/冲锋枪通用。',
+    slot: 'mag', name: '9mm 标准弹匣', desc: '17 发 9mm 手枪弹匣，适配 P9。',
     w: 1, h: 1, weight: 0.16, value: 140, rarity: 'L0', stackLimit: 1, icon: '🧱',
-    caliber: '9mm', capacity: 15, stats: {},
+    caliber: '9mm', capacity: 17, stats: {},
   },
   mag_std_45: {
-    slot: 'mag', name: '.45 标准弹匣', desc: '8 发 .45 ACP 弹匣，适配大口径手枪。',
+    slot: 'mag', name: '.45 标准弹匣', desc: '7 发 .45 ACP 单排弹匣，适配 P45。',
     w: 1, h: 1, weight: 0.2, value: 160, rarity: 'L0', stackLimit: 1, icon: '🧱',
-    caliber: '.45acp', capacity: 8, stats: {},
+    caliber: '.45acp', capacity: 7, stats: {},
+  },
+  mag_std_9x39: {
+    slot: 'mag', name: '9×39 亚音速弹匣', desc: '20 发 9×39mm 弹匣，供 VSS9 使用。',
+    w: 1, h: 2, weight: 0.24, value: 260, rarity: 'L2', stackLimit: 1, icon: '🧱',
+    caliber: '9x39', capacity: 20, stats: {},
   },
   mag_std_12ga: {
     slot: 'mag', name: '12 号标准弹匣', desc: '6 发 12 号霰弹弹匣。',
@@ -1093,8 +1105,7 @@ const ATTACH = {
   },
   // ★ 各枪专用制式弹匣：容量必须跟随武器实际弹匣，不能全口径共用一个容量。
   //   旧版 SMG9 也被塞 15 发手枪弹匣，等于把 30 发冲锋枪砍半。
-  mag_std_9mm_smg: {
-    slot: 'mag', name: '9mm 冲锋枪标准弹匣', desc: '30 发 9mm 冲锋枪弹匣，双排双进。',
+  mag_std_9mm_smg: {    slot: 'mag', name: '9mm 冲锋枪标准弹匣', desc: '30 发 9mm 冲锋枪弹匣，双排双进。',
     w: 1, h: 2, weight: 0.22, value: 200, rarity: 'L1', stackLimit: 1, icon: '🧱',
     caliber: '9mm', capacity: 30, stats: {},
   },
@@ -1118,15 +1129,20 @@ const ATTACH = {
     w: 2, h: 2, weight: 1.2, value: 720, rarity: 'L2', stackLimit: 1, icon: '🧱',
     caliber: '7.62', capacity: 100, stats: {},
   },
+  mag_box_762n: {
+    slot: 'mag', name: '7.62×51 通用机枪弹箱', desc: '100 发 7.62×51 弹链箱，供 SAW762（M240 级）使用。',
+    w: 2, h: 2, weight: 2.6, value: 860, rarity: 'L3', stackLimit: 1, icon: '🧱',
+    caliber: '762x51', capacity: 100, stats: {},
+  },
   mag_std_127: {
-    slot: 'mag', name: '12.7mm 反器材弹匣', desc: '5 发 12.7×99mm 弹匣，供 AM50 使用。',
-    w: 1, h: 2, weight: 0.9, value: 900, rarity: 'L3', stackLimit: 1, icon: '🧱',
-    caliber: '12.7mm', capacity: 5, stats: {},
+    slot: 'mag', name: '12.7mm 反器材弹匣', desc: '10 发 12.7×99mm 弹匣，供 AM50 使用。',
+    w: 1, h: 2, weight: 1.2, value: 900, rarity: 'L3', stackLimit: 1, icon: '🧱',
+    caliber: '12.7mm', capacity: 10, stats: {},
   },
   mag_box_127: {
-    slot: 'mag', name: '12.7mm 重机枪弹箱', desc: '50 发 12.7mm 弹链箱，供 HMG50 使用。',
-    w: 2, h: 2, weight: 3.2, value: 1800, rarity: 'L4', stackLimit: 1, icon: '🧱',
-    caliber: '12.7mm', capacity: 50, stats: {},
+    slot: 'mag', name: '12.7mm 重机枪弹箱', desc: '100 发 12.7mm 弹链箱，供 HMG50 使用。',
+    w: 2, h: 2, weight: 3.6, value: 1800, rarity: 'L4', stackLimit: 1, icon: '🧱',
+    caliber: '12.7mm', capacity: 100, stats: {},
   },
 
   // ---------- 枪托 ----------

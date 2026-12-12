@@ -5,6 +5,7 @@
 
 import * as THREE from 'three'
 import { WEAPON_ATTACH_SLOTS } from './inventory.js'
+import { ballisticCard, kineticEnergy, recoilEnergy } from './ballistics.js'
 
 const CELL = 48;
 
@@ -1406,6 +1407,41 @@ else if (item.table === 'helmetShell') targetSlot = 'helmetShell';
   if (res.ok) this.refresh();
 }
 
+  _statBar(label, ratio, text, color) {
+    const pct = Math.max(0, Math.min(100, Math.round(ratio * 100)));
+    return `<div style="display:grid;grid-template-columns:46px 1fr 82px;align-items:center;gap:6px;margin:2px 0">
+      <span style="font-size:10px;color:#8fb0c8">${this._esc(label)}</span>
+      <div style="height:6px;background:rgba(120,150,180,.16);border-radius:3px;overflow:hidden"><div style="width:${pct}%;height:100%;background:${color};border-radius:3px"></div></div>
+      <span style="font-size:10px;text-align:right;color:#cfe4f8">${this._esc(text)}</span>
+    </div>`;
+  }
+
+  _barColor(ratio) {
+    return ratio >= 0.66 ? 'linear-gradient(90deg,#3fbf7f,#8ee7b0)'
+      : ratio >= 0.33 ? 'linear-gradient(90deg,#c9a63f,#ffe08a)'
+        : 'linear-gradient(90deg,#b04a3a,#ff8b7b)';
+  }
+
+  // 武器面板统一用条：不再堆一排裸数字。数值仍保留在条右侧，方便核对。
+  _weaponBars(def, ammoDef) {
+    const rows = [];
+    const add = (label, ratio, text) => rows.push(this._statBar(label, ratio, text, this._barColor(ratio)));
+    add('射速', Math.min(1, (def.rpm || 0) / 1200), (def.rpm || 0) + ' rpm');
+    add('后坐控制', Math.max(0, Math.min(1, 1 - (def.recoil || 0) / 150)), '后坐 ' + (def.recoil || 0));
+    add('操控', Math.min(1, (def.handling || 0) / 100), (def.handling || 0) + '/100');
+    add('稳定', Math.min(1, (def.stability || 0) / 100), (def.stability || 0) + '/100');
+    const moa = Number(def.moa) || 3;
+    add('精度', Math.max(0, Math.min(1, 1 - (moa - 0.8) / 8)), moa.toFixed(1) + ' MOA');
+    add('射程', Math.min(1, (def.range || 0) / 1500), (def.range || 0) + ' m');
+    add('重量', Math.max(0, Math.min(1, 1 - (def.weight || 0) / 20)), (def.weight || 0).toFixed(1) + ' kg');
+    if (ammoDef && ammoDef.massG && ammoDef.v0) {
+      const mv = Math.round(ammoDef.v0 * (def.velocityMul || 1));
+      add('枪口动能', Math.min(1, kineticEnergy(ammoDef.massG, mv) / 18000), Math.round(kineticEnergy(ammoDef.massG, mv)) + ' J');
+      add('自由后坐', Math.min(1, recoilEnergy(ammoDef.massG, mv, def.weight || 4) / 60), recoilEnergy(ammoDef.massG, mv, def.weight || 4).toFixed(1) + ' J');
+    }
+    return `<div class="bagui-attach-title">性能（条 = 同类别相对值）</div>${rows.join('')}`;
+  }
+
   _renderDetail(mx, my) {
     const el = document.getElementById('bagui-detail');
     if (!el) return;
@@ -1429,7 +1465,11 @@ else if (item.table === 'helmetShell') targetSlot = 'helmetShell';
     if (item.defId === 'asce_core') displayName += item.anchored ? '（已锚定）' : '（未锚定）';
     if (item.defId === 'praze_core') displayName = (item.rarity || 'L1') + ' 级 Praze 核心';
     const rarity = item.rarity || 'L0';
-    let html = `<div class="bagui-detail-title"><span>${this._esc(displayName)}</span><span class="bagui-rarity-tag r-${rarity}">${rarity}</span></div>`;
+    // 弹药不在标题上打 L0~L5 等级：直接显示枪口动能，和详情里的焦耳同源。
+    const titleTag = (item.table === 'ammo' && def.v0 && def.massG)
+      ? Math.round(kineticEnergy(def.massG, def.v0)) + ' J'
+      : rarity;
+    let html = `<div class="bagui-detail-title"><span>${this._esc(displayName)}</span><span class="bagui-rarity-tag r-${rarity}">${this._esc(titleTag)}</span></div>`;
     if (item.belongsTo) {
       html += `<div style="color:#9fd8ff">归属：<b>${this._esc(this._ownerLabel(item.belongsTo))}</b>${item.looted ? ' · 刚缴获（未入仓）' : ''}</div>`;
     }
@@ -1600,16 +1640,33 @@ else if (item.table === 'helmetShell') targetSlot = 'helmetShell';
     const totalW = unitW * (item.qty || 1);
     html += `<div>重量：${unitW.toFixed(2)} kg${item.qty > 1 ? `（合计 ${totalW.toFixed(2)} kg）` : ''}</div>`;
     if (item.serial) html += `<div style="color:#d0a0ff">编号：${this._esc(String(item.serial))}</div>`;
-    // ★ 弹药数值
+    // ★ 弹药详情：不再写“冲压/等级”，直接给现实量纲（焦耳、初速、存速、落差、mm 侵彻）。
     if (item.table === 'ammo') {
-      const parts = [];
-      if (def.caliber) parts.push('口径 ' + def.caliber);
-      if (def.massG !== undefined) parts.push('弹头 ' + def.massG + 'g');
-      if (def.v0 !== undefined) parts.push('初速 ' + def.v0 + 'm/s');
-      // ★ 冲压是唯一位面：content 内部仍分 pen/impulse 两项，但 UI 只显示合计数
-      const impact = (def.pen || 0) + (def.impulse || 0);
-      if (impact > 0) parts.push('冲压 ' + impact);
-      if (parts.length) html += `<div>${this._esc(parts.join(' · '))}</div>`;
+      const card = ballisticCard(def, { ranges: [0, 100, 200, 300, 500] });
+      const fmtE = (e) => e >= 1000 ? (e / 1000).toFixed(2) + ' kJ' : Math.round(e) + ' J';
+      html += `<div class="bagui-attach-title">弹道与能量</div>
+        <div style="display:grid;grid-template-columns:auto 1fr;gap:2px 8px;font-size:11px">
+          <span style="color:#8fb0c8">口径</span><span>${this._esc(def.caliber || '—')}${def.caliberMM ? '（弹头 ' + def.caliberMM + ' mm）' : ''}</span>
+          <span style="color:#8fb0c8">弹头质量</span><span>${def.massG || '—'} g</span>
+          <span style="color:#8fb0c8">枪口初速</span><b>${def.v0 || '—'} m/s</b>
+          <span style="color:#8fb0c8">枪口动能</span><b style="color:#ffe08a">${card.muzzleEnergy ? fmtE(card.muzzleEnergy) : '—'}</b>
+          <span style="color:#8fb0c8">弹道系数</span><span>G1 BC ${def.bcG1 !== undefined ? def.bcG1 : '—'}</span>
+          <span style="color:#8fb0c8">侵彻</span><span>≈ ${def.penMM || '—'} mm 均质钢（RHA）</span>
+        </div>`;
+      html += `<div class="bagui-attach-title">弹道表 · 未归零（以枪口水平线为基准）</div>
+        <div style="display:grid;grid-template-columns:40px 62px 58px 52px 48px;gap:2px;font-size:9px;color:#7fa0bc;border-bottom:1px solid rgba(80,125,175,.25);padding-bottom:2px">
+          <span>距离</span><span>存速</span><span>动能</span><span>落差</span><span>飞行</span></div>`;
+      for (const p of card.points) {
+        html += `<div style="display:grid;grid-template-columns:40px 62px 58px 52px 48px;gap:2px;font-size:10px;padding:1px 0;border-bottom:1px solid rgba(80,125,175,.08)">
+          <span style="color:#8fb0c8">${p.distance} m</span>
+          <span>${p.velocity.toFixed(0)} m/s</span>
+          <span>${fmtE(p.energy)}</span>
+          <span style="color:${p.drop > 0.35 ? '#ffb0a0' : '#cfe4f8'}">${(p.drop * 100).toFixed(0)} cm</span>
+          <span style="color:#8fb0c8">${p.time.toFixed(2)} s</span>
+        </div>`;
+      }
+      html += `<div style="font-size:9px;color:#6f8fae;margin-top:3px">落差按 G1 阻力 + 重力积分；远距离要抬枪，命中点仍按实际弹道结算。</div>`;
+      if (def.pellets && def.pellets > 1) html += `<div>单次发射 ${def.pellets} 枚弹丸</div>`;
     }
     if (item.table === 'nade') {
       const trig = def.trigger === 'impact' ? '压感式（撞击即爆）' : '保险式（拔销后倒计时）';
@@ -1621,15 +1678,21 @@ else if (item.table === 'helmetShell') targetSlot = 'helmetShell';
       html += `<div>${this._esc(parts.join(' · '))}</div>`;
     }
     if (def.rpm) {
-      html += `<div>射速 ${def.rpm} RPM · 弹匣 ${def.mag || '—'} · 换弹 ${def.reload || '—'}s</div>`;
+      html += `<div>供弹：${def.mag || '—'} 发 · 换弹 ${def.reload || '—'} s${def.fireModes ? ' · ' + def.fireModes.map(m => ({ single: '单发', semi: '半自动', auto: '全自动', pump: '泵动' }[m] || m)).join('/') : ''}</div>`;
     }
-    if (item.table === 'weapons' || item.table === 'melee') {
+    if (item.table === 'weapons' && def.ammoType) {
+      const ad = inv.content.get('ammo', def.ammoType);
+      html += this._weaponBars(def, ad);
+      if (ad && ad.v0) {
+        const mv = Math.round(ad.v0 * (def.velocityMul || 1));
+        html += `<div style="font-size:10px;color:#8fb0c8">本枪枪口初速 ${mv} m/s（${ad.caliber}，枪管 ${def.barrelMm || '—'} mm）· 理论射速 ${def.rpm} 发/分</div>`;
+      }
+    } else if (item.table === 'melee' || def.damage) {
       const stats = [];
       if (def.range) stats.push((item.table === 'melee' ? '攻击距离 ' : '有效射程 ') + def.range + 'm');
       if (def.handling !== undefined) stats.push('操控 ' + def.handling);
       if (def.stability !== undefined) stats.push('稳定 ' + def.stability);
       if (def.recoil !== undefined) stats.push('后坐 ' + def.recoil);
-      if (def.adsSpread !== undefined) stats.push('开镜散布 ' + def.adsSpread);
       if (def.damage) stats.push('基础伤害 ' + def.damage + 'J');
       if (def.cooldown) stats.push('出刀间隔 ' + def.cooldown + 's');
       if (stats.length) html += `<div>${this._esc(stats.join(' · '))}</div>`;
@@ -1649,13 +1712,7 @@ else if (item.table === 'helmetShell') targetSlot = 'helmetShell';
       });
       if (def.bleedMul) html += `<div style="font-size:9px;color:#ff9a9a;margin-top:3px">伤口撕裂倍率 ×${def.bleedMul.toFixed(1)}：命中会额外撕开伤口，出血效率远高于普通刀</div>`;
     }
-    // ★ 开火模式预览
-    if (def.fireModes && def.fireModes.length) {
-      const labels = { single: '单发', semi: '半自动', auto: '全自动', pump: '泵动' };
-      const modeText = def.fireModes.map(m => labels[m] || m).join(' / ');
-      html += `<div>开火模式：${this._esc(modeText)}</div>`;
-    }
-    // ★ 冲压只在弹药数值行显示合计值，不再单独列出“穿透/冲压额外”两项
+    // 效果说明（燃烧/玻纤）：只描述实际状态，不写穿透等级。
     if (def.effects && def.effects.length) {
       const effNames = { incendiary: '燃烧', glassfiber: '玻纤滞留' };
       const effText = def.effects.map(e => (e && e.name ? e.name : (effNames[e] || e))).join(' · ');

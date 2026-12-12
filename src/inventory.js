@@ -1562,7 +1562,7 @@ _rollbackTransferredTree(targetInv, newUid, srcUid) {
 
   // 汇总一件武器全部配件的乘算修正；调用方只读，不要缓存成武器 def 的平行字段。
   getAttachmentStats(weaponItem) {
-    const out = { spreadMul: 1, recoilMul: 1, adsSpreadMul: 1, rangeMul: 1, soundMul: 1, magMul: 1, reloadMul: 1, zoom: 1, glintMul: 1, laser: false, light: false, thermal: false, magCapacity: 0, count: 0, list: [] };
+    const out = { spreadMul: 1, recoilMul: 1, adsSpreadMul: 1, rangeMul: 1, soundMul: 1, magMul: 1, reloadMul: 1, zoom: 1, glintMul: 1, velocityMul: 1, handlingMul: 1, laser: false, light: false, thermal: false, magCapacity: 0, count: 0, list: [] };
     if (!weaponItem || !weaponItem.attachments) return out;
     for (const slot in weaponItem.attachments) {
       const uid = weaponItem.attachments[slot];
@@ -1573,7 +1573,7 @@ _rollbackTransferredTree(targetInv, newUid, srcUid) {
       if (!def || !def.stats) continue;
       out.count++;
       out.list.push({ slot, item: a, def });
-      for (const k of ['spreadMul', 'recoilMul', 'adsSpreadMul', 'rangeMul', 'soundMul', 'magMul', 'reloadMul', 'glintMul']) {
+      for (const k of ['spreadMul', 'recoilMul', 'adsSpreadMul', 'rangeMul', 'soundMul', 'magMul', 'reloadMul', 'glintMul', 'velocityMul', 'handlingMul']) {
         if (typeof def.stats[k] === 'number') out[k] *= def.stats[k];
       }
       // 倍镜取最大倍率而不是叠乘；激光只标记是否安装
