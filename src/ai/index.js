@@ -21,6 +21,9 @@ export {
   createNpcDirector,
   BARK_EVENTS,
   ROLES,
+  NPC_ACTIONS,
+  NPC_EXPRESSIONS,
+  AI_GENERATED_WARNING,
 } from './npcDirector.js';
 
 export {

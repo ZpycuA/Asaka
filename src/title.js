@@ -147,7 +147,7 @@ export class TitleScreen {
           <div id="newgame-profiles" style="display:grid;grid-template-columns:1fr 1fr;gap:8px"></div>
           <div style="margin-top:12px;padding:11px 13px;border-radius:8px;border:1px solid rgba(150,190,230,.16);background:rgba(255,255,255,.025)">
             <div style="font-size:10px;letter-spacing:2px;color:#a78a56;margin-bottom:5px">随身的东西</div>
-            <div style="font-size:11px;line-height:1.8;color:#9fb3c6">一套旧装备（AR-556 / P9 / 三级纤维背心与壳盔）、<b style="color:#ffe0a0">4200 CP</b> 流动信用点、<b style="color:#ffe0a0">120 Assee</b>。<br>钱不多，枪是旧的。先找一间能锁门的房子。</div>
+            <div style="font-size:11px;line-height:1.8;color:#9fb3c6">一套旧装备（Zanta-16A / Glock 17 / 三级纤维背心与壳盔）、<b style="color:#ffe0a0">4200 CP</b> 流动信用点、<b style="color:#ffe0a0">120 Assee</b>。<br>钱不多，枪是旧的。先找一间能锁门的房子。</div>
           </div>
           <div style="display:flex;justify-content:space-between;align-items:center;margin-top:16px;gap:10px;flex-wrap:wrap">
             <div style="display:flex;gap:8px;flex-wrap:wrap">

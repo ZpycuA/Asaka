@@ -42,6 +42,7 @@ export class StoryPlayer {
     this._pendingRhythm = null;
     this._summaryOpen = false;
     this._appliedNodes = new Set();
+    this._aiInterludeOpen = false;
     this._bound = false;
     this._buildDom();
   }
@@ -128,6 +129,31 @@ export class StoryPlayer {
 
   _ensureExtras(){
     if (!this.root) return;
+    // AI 剧情插话层：警告条是内容的一部分，不可关闭；只能整体接受/忽略这段内容。
+    if (!document.getElementById('story-ai-interlude')) {
+      const wrap = document.createElement('div');
+      wrap.id = 'story-ai-interlude';
+      wrap.style.cssText = 'position:absolute;left:50%;bottom:22vh;transform:translateX(-50%);z-index:190;display:none;width:min(700px,92vw);padding:12px 14px;border-radius:10px;border:1px solid rgba(255,170,90,.55);background:rgba(18,12,8,.97);box-shadow:0 18px 60px rgba(0,0,0,.7);color:#f2e4d0;font-family:inherit';
+      wrap.innerHTML = '<div id="story-ai-warn" style="display:flex;align-items:center;gap:6px;padding:4px 8px;margin-bottom:8px;border-radius:4px;background:rgba(120,40,20,.55);border:1px solid rgba(255,130,80,.6);color:#ffd2b0;font-size:10px;letter-spacing:2px">⚠ 未经审核的 AI 生成内容（不可移除）</div>'
+        + '<div id="story-ai-head" style="font-size:11px;color:#ffc98a;letter-spacing:2px;margin-bottom:6px">AI 想延长这段对话</div>'
+        + '<div id="story-ai-lines" style="font-size:13px;line-height:1.9;max-height:34vh;overflow-y:auto"></div>'
+        + '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:10px">'
+        + '<button id="story-ai-accept" style="padding:7px 16px;border-radius:6px;border:1px solid rgba(255,190,120,.55);background:rgba(120,70,20,.45);color:#ffe4c0;font-family:inherit;cursor:pointer">接受并继续</button>'
+        + '<button id="story-ai-reject" style="padding:7px 14px;border-radius:6px;border:1px solid rgba(150,150,150,.4);background:rgba(50,50,55,.5);color:#c8c0b4;font-family:inherit;cursor:pointer">忽略这段 AI 内容</button>'
+        + '</div>';
+      this.root.appendChild(wrap);
+      this.elAiInterlude = wrap;
+      this.elAiHead = wrap.querySelector('#story-ai-head');
+      this.elAiLines = wrap.querySelector('#story-ai-lines');
+      this.elAiAccept = wrap.querySelector('#story-ai-accept');
+      this.elAiReject = wrap.querySelector('#story-ai-reject');
+    } else {
+      this.elAiInterlude = document.getElementById('story-ai-interlude');
+      this.elAiHead = document.getElementById('story-ai-head');
+      this.elAiLines = document.getElementById('story-ai-lines');
+      this.elAiAccept = document.getElementById('story-ai-accept');
+      this.elAiReject = document.getElementById('story-ai-reject');
+    }
     let timer = document.getElementById('story-timer');
     if (!timer) {
       timer = document.createElement('div');
@@ -553,6 +579,13 @@ export class StoryPlayer {
       if (node.choices && node.choices.length) this._showChoices(node);
       else this.elNext.classList.add('on');
     });
+
+    // AI 剧情延展只在玩家允许、且章节/节点没有明确禁用时申请；异步，不阻塞当前节点。
+    try {
+      if (this.app && typeof this.app.maybeAiStoryExtension === 'function') {
+        this.app.maybeAiStoryExtension(this.chapter && this.chapter.id, nodeId, node);
+      }
+    } catch (_) {}
   }
 
   _speak(node){
@@ -850,7 +883,51 @@ export class StoryPlayer {
     this._showNode(nextId);
   }
 
+  // AI 剧情延展：先申请，玩家接受后才把补充台词追加到当前节点之后。
+  // 警告条是面板的一部分，不可关闭；拒绝只会丢弃这段 AI 内容。
+  async showAiInterlude(payload = {}){
+    const lines = Array.isArray(payload.lines) ? payload.lines.filter(l => l && String(l.text || '').trim()) : [];
+    if (!lines.length) return false;
+    if (!this.elAiInterlude) this._ensureExtras();
+    if (!this.elAiInterlude) return false;
+    this._aiInterludeOpen = true;
+    this.elAiHead.textContent = payload.proposal || 'AI 想延长这段对话';
+    this.elAiLines.innerHTML = '';
+    this.elAiAccept.style.display = '';
+    this.elAiReject.style.display = '';
+    this.elAiAccept.textContent = '接受并继续';
+    this.elAiReject.textContent = '忽略这段 AI 内容';
+    this.elAiInterlude.style.display = 'block';
+    return new Promise((resolve) => {
+      const close = (accepted) => {
+        this.elAiInterlude.style.display = 'none';
+        this._aiInterludeOpen = false;
+        this.elAiAccept.onclick = null;
+        this.elAiReject.onclick = null;
+        resolve(accepted);
+      };
+      this.elAiReject.onclick = () => close(false);
+      this.elAiAccept.onclick = () => {
+        this.elAiAccept.style.display = 'none';
+        this.elAiReject.textContent = '继续剧情';
+        this.elAiHead.textContent = 'AI 补充的对话';
+        this.elAiLines.innerHTML = lines.map(l => {
+          const sp = l.speaker ? `<span style="color:#ffc98a">${this._escape(l.speaker)}：</span>` : '';
+          return `<div style="padding:3px 0;border-bottom:1px dashed rgba(255,180,110,.14)">${sp}${this._escape(l.text)}</div>`;
+        }).join('');
+        for (const l of lines) {
+          try {
+            this.state.history.push({ nodeId: this.nodeId, speaker: l.speaker || '', text: l.text, ai: true });
+            this.app.speak?.(l.text, { ai: true, npcId: l.speaker || 'story-ai' });
+          } catch (_) {}
+        }
+        this.elAiReject.onclick = () => close(true);
+      };
+    });
+  }
+
   _advance(){
+    if (this._aiInterludeOpen) return;
     if (!this.playing || this._backlogOpen) return;
     if (this._rhythm && (this._rhythm.open || this._rhythm._result)) return;
     if (performance.now() - this._openedAt < CLICK_GUARD) return;

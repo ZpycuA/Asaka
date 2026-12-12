@@ -979,6 +979,13 @@ this.scene.fog = new THREE.Fog(0xd0dce8, 60, 200);
     this.thermal = null;
     this._lastRenderT = 0;
     this._quality = 'high';
+    // 自动降档：连续低帧率时只往下降，不自动升，避免画质在两档之间反复跳。
+    this.autoQuality = true;
+    this.onQualityChange = null;
+    this._fpsAcc = 0;
+    this._fpsFrames = 0;
+    this._lowFpsStreak = 0;
+    this._qualityCooldown = 0;
 
     this.resize();
     window.addEventListener('resize', () => this.resize());
@@ -1134,6 +1141,30 @@ this._rimLight = rim;
     const now = (typeof performance !== 'undefined' ? performance.now() : Date.now());
     const dt = this._lastRenderT ? Math.min(0.1, (now - this._lastRenderT) / 1000) : 0.016;
     this._lastRenderT = now;
+    // 帧率采样：热像模式本来就多一次渲染，不参与降档判定；切后台回来的大 dt 也不计入。
+    if (!(this.thermal && this.thermal.active) && dt < 0.06) {
+      this._fpsAcc += dt;
+      this._fpsFrames++;
+      this._qualityCooldown = Math.max(0, this._qualityCooldown - dt);
+      if (this._fpsAcc >= 2.0) {
+        const fps = this._fpsFrames / this._fpsAcc;
+        this._fpsAcc = 0;
+        this._fpsFrames = 0;
+        if (fps < 38) this._lowFpsStreak++;
+        else this._lowFpsStreak = 0;
+        if (this.autoQuality && this._lowFpsStreak >= 2 && this._qualityCooldown <= 0) {
+          const order = ['low', 'medium', 'high', 'ultra'];
+          const idx = order.indexOf(this._quality);
+          if (idx > 0) {
+            const next = order[idx - 1];
+            this._lowFpsStreak = 0;
+            this._qualityCooldown = 20;
+            this.setQuality(next);
+            try { this.onQualityChange && this.onQualityChange(next, fps); } catch (_) {}
+          }
+        }
+      }
+    }
     if (this.thermal && this.thermal.active) {
       try {
         if (this.thermal.render(dt)) return;
@@ -2770,7 +2801,7 @@ class ProfileSystem {
     const keep = {};
     const persist = ['input.sensitivity','input.wheelSensitivity','input.throwPower',
       'input.adsToggle','input.autoAdsOnFire','input.autoBreathOnAds','input.breathHold',
-      'input.gyroSensitivity','input.gyroEnabled','world.squadProtect','visual.modelQuality'];
+      'input.gyroSensitivity','input.gyroEnabled','world.squadProtect','visual.modelQuality','visual.autoQuality'];
     for (const k of persist) if (k in this.current) keep[k] = this.current[k];
     this.currentProfileId = id;
     this.custom = false;
@@ -2942,6 +2973,14 @@ class Engine {
 
     // ---- 3. 渲染 ----
     this.renderer = new Renderer3D(canvas);
+    this.renderer.onQualityChange = (level, fps) => {
+      try { this.profile.set('visual.modelQuality', level); } catch (_) {}
+      try {
+        const names = { low: '低', medium: '中', high: '高', ultra: '极高' };
+        this.app && this.app._hint && this.app._hint('帧率偏低（' + Math.round(fps) + ' fps），画质已自动降到「' + (names[level] || level) + '」。', 'y');
+      } catch (_) {}
+      console.info('[Renderer] 自动降档到 ' + level + '（' + Math.round(fps) + ' fps）');
+    };
     try { this.renderer.setQuality(detectDefaultQuality()); } catch (e) { console.warn('[Engine] initial quality failed', e); }
     this.scenes   = new SceneManager(this.renderer);
     this.cameraCtl = new CameraController(this.renderer.camera, { followSpeed: 0.15 });

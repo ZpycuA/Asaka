@@ -30,7 +30,7 @@ import { kineticEnergy, velocityAtRange, dropAtRange, timeOfFlight, dragK, balli
 import { detectDefaultQuality, QUALITY_LEVELS } from './quality.js';
 import { RhythmGame } from './story/rhythm.js';
 import { StraightOnline } from './straight/index.js';
-import { NpcDirector, VoiceService } from './ai/index.js';
+import { NpcDirector, VoiceService, AI_GENERATED_WARNING } from './ai/index.js';
 import { getStaging } from './story/staging.js';
 import {
   makeClock, cloneClock, advanceClock, minutesUntilHour, formatClock, clockText,
@@ -3742,6 +3742,7 @@ _asceVoice(name, text, opts = {}) {
   // ★ 朗读走设置里的语音模型：浏览器内置 / 远程 TTS / 关闭。
   //   旧版写死 speechSynthesis，玩家无法选择模型；现在失败再回退浏览器。
   const _vs = this.engine.app && this.engine.app.voiceService;
+  if (_vs && _vs.provider === 'none') return;
   if (_vs && _vs.provider !== 'none') {
     try {
       _vs.speak(text, {
@@ -5223,6 +5224,35 @@ if (!this.engine.renderer.scene.children.includes(this.engine.renderer.camera)) 
     }
   }
 
+  // ★ AI 供弹具兜底：没有弹匣/弹链空/备弹影子为 0 时补齐，避免 AI 拿着空枪站桩。
+  //   优先补实体弹匣与真实备弹；只有在容器异常时才用影子备弹兜底。
+  _ensureAIWeaponAmmo(w, lootInv) {
+    if (!w || !w.def) return;
+    const feed = w.def.launcher ? 'internal' : (w.def.feed || 'mag');
+    if (feed === 'mag' && w.item && w.item.uid && w.def.stdMag && lootInv) {
+      const hasMag = !!(w.item.attachments && w.item.attachments.mag);
+      if (!hasMag) {
+        const queue = w.loaded && Array.isArray(w.loaded.queue) ? w.loaded.queue.slice() : [];
+        const magUid = lootInv.createItem('attach', w.def.stdMag, { loadedQueue: queue });
+        if (magUid) {
+          const r = lootInv.attachTo(w.item.uid, 'mag', magUid);
+          if (!r.ok) lootInv.destroyItem(magUid);
+        }
+      }
+    }
+    if (!w.loaded) w.loaded = { ammoType: w.def.ammoType, qty: 0, queue: [] };
+    if (!Array.isArray(w.loaded.queue)) w.loaded.queue = [];
+    if (w.loaded.queue.length === 0 && (w.magCap || 0) > 0) {
+      const id = w.specialAmmoId || w.def.ammoType;
+      for (let i = 0; i < w.magCap; i++) w.loaded.queue.push(id);
+    }
+    // 队列是唯一真相源：qty 记账漂移时以队列长度为准，避免“有弹却不开火”。
+    if (w.loaded.queue.length > 0) w.loaded.qty = w.loaded.queue.length;
+    if ((w._aiReserve || 0) <= 0 && !((w.reserve || 0) > 0)) {
+      w._aiReserve = Math.max(30, (w.magCap || 0) * 4);
+    }
+  }
+
   _buildWeapon(id){
   const def = this.engine.content.get('weapons', id);
   if (!def) return null;
@@ -5797,6 +5827,7 @@ _consumeAmmoInInventory(inv, ammoType, count) {
   const lootInv = new Inventory(this.engine.content);
   for (const pair of builtPairs) this._equipAIWeapon(lootInv, pair, spec);
   for (let i = 0; i < builtPairs.length; i++) built[i] = builtPairs[i].w;
+  for (const w of built) this._ensureAIWeaponAmmo(w, lootInv);
   const primary = built[0] || null;
   const secondary = built[1] || null;
   const meleeDef = this.engine.content.get('melee', spec.melee || 'knife');
@@ -5964,11 +5995,12 @@ _consumeAmmoInInventory(inv, ammoType, count) {
       continue;
     }
     const ammoId = w.specialAmmoId || w.def.ammoType;
-    const ammoUid = lootInv.createItem('ammo', ammoId, { qty: w.specialAmmoId ? 60 : 90 });
+    const reserveQty = w.specialAmmoId ? Math.max(60, (w.magCap || 0) * 4) : Math.max(90, (w.magCap || 0) * 4);
+    const ammoUid = lootInv.createItem('ammo', ammoId, { qty: reserveQty });
     if (ammoUid && !lootInv.addToContainer('chest', ammoUid).ok
         && !lootInv.addToContainer('bag', ammoUid).ok) lootInv.destroyItem(ammoUid);
     // ★ 影子备弹：与真实库存同步扣减，但即使容器状态异常也能保证换弹链不断。
-    w._aiReserve = w.def.launcher ? 8 : (w.specialAmmoId ? 60 : 90);
+    w._aiReserve = reserveQty;
   }
 
   // ★ 投掷物：按 spec.gear.nades / special.nades 生成真实物品。
@@ -6263,6 +6295,137 @@ _consumeAmmoInInventory(inv, ammoType, count) {
 
   // ★ AI 队友（API/本地模板）：把 NpcDirector 的档案变成真正的友方实体。
   //   只走现有 _spawnEnemy + isAlly 管线，不另造一套 AI 或数值。
+  // AI 队友的“演出”：模型没有面部骨骼，用头/手臂姿态 + 蹲伏/后撤表达动作与表情。
+  _applyNpcPerformanceByName(name, perf) {
+    if (!name || !perf) return null;
+    const key = String(name).trim().toLowerCase();
+    const field = this.field || (this.engine.app && this.engine.app.field);
+    const pool = [
+      ...(this.allies || []),
+      ...(this.enemies || []),
+      ...((field && field.npcs) || []),
+      ...((field && field.roomNpcs ? Object.values(field.roomNpcs) : [])),
+      ...(this._stagingActorMap ? Object.values(this._stagingActorMap) : []),
+    ];
+    const ally = pool.find(a => a && a.alive !== false && a.mesh && (
+      String(a.allyName || '').toLowerCase() === key
+      || String((a.spec && a.spec.name) || '').toLowerCase() === key
+      || String(a.charId || '').toLowerCase() === key
+      || String(a.name || '').toLowerCase() === key
+    ));
+    if (!ally) return null;
+    this._applyNpcPerformance(ally, perf);
+    return ally;
+  }
+
+  _applyNpcPerformance(ally, perf) {
+    if (!ally || !ally.mesh || !perf) return;
+    if (!ally._perfParts) {
+      const parts = {};
+      ally.mesh.traverse(o => {
+        if (!o || !o.isMesh || !o.userData) return;
+        const p = o.userData.part;
+        if (p === 'head' || p === 'larm' || p === 'rarm') parts[p] = o;
+      });
+      ally._perfParts = {
+        head: parts.head || null,
+        larm: parts.larm || null,
+        rarm: parts.rarm || null,
+        base: {
+          headX: parts.head ? parts.head.rotation.x : 0,
+          headY: parts.head ? parts.head.rotation.y : 0,
+          headZ: parts.head ? parts.head.rotation.z : 0,
+          larmX: parts.larm ? parts.larm.rotation.x : 0,
+          larmZ: parts.larm ? parts.larm.rotation.z : 0,
+          rarmX: parts.rarm ? parts.rarm.rotation.x : 0,
+          rarmZ: parts.rarm ? parts.rarm.rotation.z : 0,
+        },
+      };
+    }
+    ally._npcPerf = {
+      action: String(perf.action || 'none').toLowerCase(),
+      expression: String(perf.expression || 'neutral').toLowerCase(),
+      started: this.time,
+      until: this.time + 2.4,
+    };
+    if (ally._npcPerf.action === 'crouch' || ally._npcPerf.action === 'kneel') ally.isCrouching = true;
+    if (ally._npcPerf.action === 'stand') { ally.isCrouching = false; ally.prone = false; }
+    // 剧情暂停时 world.update 不跑，这里先摆一次静态姿势（动作/表情立刻可见）。
+    try { this._updateNpcPerformance(0); } catch (_) {}
+  }
+
+  _updateNpcPerformance(dt) {
+    const actors = [...(this.allies || []), ...(this.enemies || [])];
+    for (const a of actors) {
+      if (!a || !a._npcPerf || !a._perfParts) continue;
+      const p = a._npcPerf;
+      const parts = a._perfParts;
+      const base = parts.base;
+      const t = this.time - p.started;
+      const reset = () => {
+        if (parts.head) { parts.head.rotation.x = base.headX; parts.head.rotation.y = base.headY; parts.head.rotation.z = base.headZ; }
+        if (parts.larm) { parts.larm.rotation.x = base.larmX; parts.larm.rotation.z = base.larmZ; }
+        if (parts.rarm) { parts.rarm.rotation.x = base.rarmX; parts.rarm.rotation.z = base.rarmZ; }
+      };
+      if (this.time > p.until) { reset(); a._npcPerf = null; continue; }
+      reset();
+      switch (p.action) {
+        case 'nod': if (parts.head) parts.head.rotation.x += Math.sin(t * 9) * 0.18; break;
+        case 'wave': if (parts.rarm) { parts.rarm.rotation.z -= 1.0; parts.rarm.rotation.z += Math.sin(t * 7) * 0.3; } break;
+        case 'point': if (parts.rarm) parts.rarm.rotation.x -= 1.3; break;
+        case 'salute': if (parts.rarm) { parts.rarm.rotation.z -= 1.5; parts.rarm.rotation.x -= 0.2; } break;
+        case 'aim': if (parts.rarm) parts.rarm.rotation.x -= 1.35; break;
+        case 'lower_weapon': if (parts.rarm) parts.rarm.rotation.x += 0.32; break;
+        case 'look_around': if (parts.head) parts.head.rotation.y += Math.sin(t * 1.8) * 0.7; break;
+        case 'step_back': {
+          if (!a.body) break;
+          const ang = a.angle || 0;
+          a.body.velocity.x -= Math.cos(ang) * 2.2;
+          a.body.velocity.z -= Math.sin(ang) * 2.2;
+          break;
+        }
+        case 'kneel': a.isCrouching = true; break;
+        case 'crouch': a.isCrouching = true; break;
+        case 'stand': a.isCrouching = false; break;
+        default: break;
+      }
+      switch (p.expression) {
+        case 'serious': if (parts.head) parts.head.rotation.x -= 0.05; break;
+        case 'worried': if (parts.head) { parts.head.rotation.z += 0.12; parts.head.rotation.x += 0.08; } break;
+        case 'angry': if (parts.head) parts.head.rotation.x += 0.12; break;
+        case 'relieved': if (parts.head) parts.head.rotation.x -= 0.1; break;
+        case 'smiling': if (parts.head) parts.head.rotation.z += 0.05; break;
+        case 'tired': if (parts.head) parts.head.rotation.x += 0.15; break;
+        case 'alert': if (parts.head) parts.head.rotation.y += Math.sin(t * 3) * 0.3; break;
+        default: break;
+      }
+    }
+  }
+
+  // 联机世界同步：会话推进 + 本地真实坐标回写 + 名单 HUD。
+  _updateOnlineWorld(dt) {
+    const s = this.onlineSession;
+    if (!s || !s.net) return;
+    try { s.update(dt); } catch (e) { console.warn('[Online] update failed', e); }
+    const p = this.player;
+    if (p && p.body) {
+      try {
+        s.net.setLocalPose({
+          x: p.body.position.x,
+          z: p.body.position.z,
+          yaw: p.angle || 0,
+          hp: p.status ? Math.max(0, Math.min(100, p.status.healthQuality || 0)) : 100,
+        });
+      } catch (_) {}
+    }
+    this._onlineRosterAt = (this._onlineRosterAt || 0) + dt;
+    if (this._onlineRosterAt >= 0.5) {
+      this._onlineRosterAt = 0;
+      const app = this.engine && this.engine.app;
+      if (app && app._updateOnlineRoster) app._updateOnlineRoster(s.net);
+    }
+  }
+
   _spawnAiNpcAlly(profile) {
     if (!profile) return null;
     const p = this.player;
@@ -6988,6 +7151,8 @@ _refillTrainingLoadout() {
   // ★ 暴露提示已按反馈取消：位置是否暴露由 AI 行为和声音/激光反馈体现，
   //   不再在屏幕底部常驻一个“暴露 · 激光/热像仪”的 chip。
   this._updateThermal(dt);
+  this._updateNpcPerformance(dt);
+  this._updateOnlineWorld(dt);
   this._updateOutposts(dt);
   // ★ 3D 场景内的剧情触发：玩家走进 storyTrigger 范围后暂停世界、拉起剧情 UI。
   this._updateStoryTriggers(dt);
@@ -11285,15 +11450,6 @@ _raycastBullet(owner, ox, oy, oz, dirX, dirY, dirZ, baseEnergy, range, weaponDef
   const endY = useProjectile ? (oy + ny * projT) : (useAppendage ? (oy + ny * appendage.t) : (useDrone ? (oy + ny * droneT) : (hit ? hit.point.y : (oy + ny * actualDist))));
   const endZ = useProjectile ? (oz + nz * projT) : (useAppendage ? (oz + nz * appendage.t) : (useDrone ? (oz + nz * droneT) : (hit ? hit.point.z : (oz + nz * actualDist))));
 
-  if (weaponDef && weaponDef.laserWeapon) {
-    this._spawnLaserBeam(ox, oy, oz, endX, endY, endZ, isPlayer ? 0x66e8ff : 0xc060ff);
-  } else {
-    this._spawnTracer(ox, oy, oz, endX, endY, endZ, isPlayer ? 0xffe08a : 0xff8b7b);
-  }
-  if (!isPlayer) {
-    const hitPlayer = !!(hit && hit.body && hit.body.userData && hit.body.userData.type === 'player');
-    this._recordReplayShot(owner, endX, endY, endZ, hitPlayer);
-  }
   if (useProjectile && projHit) {
     this._detonateShotProjectile(projHit);
     return;
@@ -11301,6 +11457,10 @@ _raycastBullet(owner, ox, oy, oz, dirX, dirY, dirZ, baseEnergy, range, weaponDef
   if (useDrone) {
     this._damageMomentDrone(droneHit, baseEnergy);
     return;
+  }
+  if (!isPlayer) {
+    const hitPlayer = !!(hit && hit.body && hit.body.userData && hit.body.userData.type === 'player');
+    this._recordReplayShot(owner, endX, endY, endZ, hitPlayer);
   }
 
   // ★ 弹道物理：存速按 BC 积分，动能由**实际到达速度**算，不再用“有效射程指数衰减”的假曲线。
@@ -11326,6 +11486,8 @@ if (basePen > 0) {
 }
 const pen = currentPen;
 
+  // 命中结算包成闭包：真实弹道有飞行时间，伤害在子弹到达时装订，而不是开火帧直接扣血。
+  const applyImpact = () => {
   // ★ 命中覆耳羽/兽尾：不走躯干部位比例，直接按附加命中区结算。
   //   这两个部位没有头盔/护甲覆盖，动能几乎全部进入组织。
   if (useAppendage) {
@@ -11399,6 +11561,45 @@ const pen = currentPen;
     this._spawnSpark(endX, 0.1, endZ);
   } else if (hit && hit.body.userData.type === 'obstacle') {
     this._spawnSpark(endX, endY, endZ);
+  }
+  };
+
+  // ★ 飞行时间：100m 的 5.56 约 0.11s，300m 约 0.4s。开火帧只负责画曳光，
+  //   伤害在到达时才结算；到达时目标已移出弹着点则算脱靶。
+  const flightT = timeOfFlight(bV0, bBC, actualDist);
+  const travelOn = this.engine.profile.get('combat.bulletTravel', true);
+  const verifyStillThere = () => {
+    if (useAppendage) {
+      const ent = appendage.ent;
+      if (!ent || !ent.alive || !ent.body) return false;
+      const d = Math.hypot(ent.body.position.x - appendage.x, ent.body.position.y - appendage.y, ent.body.position.z - appendage.z);
+      return d < 1.4;
+    }
+    if (hit && hit.body && hit.body.userData && hit.body.userData.type !== 'obstacle') {
+      const ref = hit.body.userData.ref;
+      if (!ref || !ref.alive || !ref.body) return false;
+      const bh = ref.body;
+      const dh = Math.hypot(bh.position.x - hit.point.x, bh.position.z - hit.point.z);
+      const dv = Math.abs(bh.position.y - hit.point.y);
+      return dh < (bh.radius || 0.6) + 1.0 && dv < (bh.halfH || 1.2) + 0.7;
+    }
+    return true;
+  };
+
+  if (weaponDef && weaponDef.laserWeapon) {
+    this._spawnLaserBeam(ox, oy, oz, endX, endY, endZ, isPlayer ? 0x66e8ff : 0xc060ff);
+    applyImpact();
+    return;
+  }
+  const tracerColor = isPlayer ? 0xffe08a : 0xff8b7b;
+  if (travelOn && flightT > 0.02) {
+    this._spawnTracerFlight(ox, oy, oz, endX, endY, endZ, tracerColor, flightT, () => {
+      if (verifyStillThere()) applyImpact();
+      else this._spawnSpark(endX, Math.max(0.1, endY), endZ);
+    });
+  } else {
+    this._spawnTracer(ox, oy, oz, endX, endY, endZ, tracerColor);
+    applyImpact();
   }
 }
    
@@ -11764,6 +11965,12 @@ _applyArmorLayers(entity, energy, pen, hitPart, damageType) {
 
 _damageEnemy(enemy, energy, pen, hitPart = 'thorax', byPlayer = true, damageType = 'ballistic'){
   if (!enemy.alive) return;
+  // 联机 PVP：3D 命中同步给主机权威血量；同队/队友不吃这条。
+  if (enemy.onlinePlayer && !enemy.onlineAlly && this.onlineSession && this.onlineSession.net && byPlayer) {
+    try {
+      this.onlineSession.net.damagePlayer(enemy.remoteId, Math.max(4, energy / 40), this.onlineSession.net.selfId);
+    } catch (_) {}
+  }
   if (enemy.isMoment) this._momentProvoke('受到攻击');
   if (hitPart === true) hitPart = 'head';
   else if (hitPart === false || hitPart === undefined) hitPart = 'thorax';
@@ -17146,9 +17353,42 @@ _trySearchContainer(){
     this.tracers.push({ line, ttl: 0.08 });
   }
 
+  // 真实飞行曳光：线段沿弹道推进，到达后才回调伤害结算。
+  _spawnTracerFlight(x1, y1, z1, x2, y2, z2, color, duration, onArrive){
+    const geo = new THREE.BufferGeometry();
+    const positions = new Float32Array([x1, y1, z1, x1, y1, z1]);
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    const mat = new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.85 });
+    const line = new THREE.Line(geo, mat);
+    line.frustumCulled = false;
+    this.engine.renderer.scene.add(line);
+    this.tracers.push({
+      line, ttl: Math.max(0.08, duration) + 0.05,
+      flight: { x1, y1, z1, x2, y2, z2, duration: Math.max(0.02, duration), t: 0, onArrive, called: false },
+    });
+  }
+
   _updateTracers(dt){
     for (let i = this.tracers.length - 1; i >= 0; i--) {
       const t = this.tracers[i];
+      if (t.flight) {
+        const f = t.flight;
+        f.t += dt;
+        const a = Math.min(1, f.t / f.duration);
+        const tail = Math.max(0, a - 0.22);
+        const arr = t.line.geometry.attributes.position.array;
+        arr[0] = f.x1 + (f.x2 - f.x1) * tail;
+        arr[1] = f.y1 + (f.y2 - f.y1) * tail;
+        arr[2] = f.z1 + (f.z2 - f.z1) * tail;
+        arr[3] = f.x1 + (f.x2 - f.x1) * a;
+        arr[4] = f.y1 + (f.y2 - f.y1) * a;
+        arr[5] = f.z1 + (f.z2 - f.z1) * a;
+        t.line.geometry.attributes.position.needsUpdate = true;
+        if (a >= 1 && !f.called) {
+          f.called = true;
+          try { f.onArrive && f.onArrive(); } catch (e) { console.warn('[Bullet] impact failed', e); }
+        }
+      }
       t.ttl -= dt;
       if (t.ttl <= 0) {
         this.engine.renderer.scene.remove(t.line);
@@ -18500,9 +18740,12 @@ _trySearchContainer(){
   }
 
   /* ===================== 友方小队对话（纯文字，无框） ===================== */
-  _squadSay(name, text, kind = '') {
+  _squadSay(name, text, kind = '', opts = {}) {
     if (!text || this.replayMode) return;
-    const line = { name: name || '队友', text: String(text), t: this.time, kind };
+    const ai = !!opts.ai;
+    const body = String(text);
+    const shown = body;
+    const line = { name: name || '队友', text: shown, t: this.time, kind, ai };
     const last = this._squadChat[this._squadChat.length - 1];
     if (last && last.name === line.name && last.text === line.text && this.time - last.t < 3) return;
     this._squadChat.push(line);
@@ -18556,7 +18799,8 @@ _trySearchContainer(){
     // 真正的语音：优先走设置里的语音模型；浏览器合成作为兜底。
     let spoke = false;
     const _voiceApp = this.engine && this.engine.app;
-    if (_voiceApp && _voiceApp.voiceService && _voiceApp.voiceService.provider !== 'none') {
+    const _voiceOff = !!(_voiceApp && _voiceApp.voiceService && _voiceApp.voiceService.provider === 'none');
+    if (_voiceApp && _voiceApp.voiceService && !_voiceOff && _voiceApp.voiceService.provider !== 'none') {
       try {
         _voiceApp.voiceService.speak(String(line), {
           rate: voiceRate, pitch: voicePitch, volume: vol,
@@ -18566,7 +18810,7 @@ _trySearchContainer(){
         this._ttsSpokeAt = performance.now();
       } catch (_) { spoke = false; }
     }
-    if (!spoke && typeof window !== 'undefined'
+    if (!spoke && !_voiceOff && typeof window !== 'undefined'
         && window.speechSynthesis && typeof SpeechSynthesisUtterance !== 'undefined') {
       try {
         const u = new SpeechSynthesisUtterance(String(line));
@@ -18633,6 +18877,7 @@ _trySearchContainer(){
     const lines = this._squadChat.slice(-4);
     el.innerHTML = lines.map(l =>
       '<div class="sc-line"><span class="sc-name' + (l.kind === 'enemy' ? ' enemy' : '') + '">' + this._esc(l.name) + '</span>'
+      + (l.ai ? '<span style="color:#ff9a6a;font-size:9px;letter-spacing:1px;margin-right:4px">AI·未经审核</span>' : '')
       + '<span class="sc-text">' + this._esc(l.text) + '</span></div>'
     ).join('');
   }
@@ -19665,10 +19910,11 @@ _updateSoundSystem(dt) {
     el.textContent = name + '：' + line;
     clearTimeout(this._bossSpeechTimer);
     this._bossSpeechTimer = setTimeout(() => { if (el) el.style.display = 'none'; }, 4200);
-    // 朗读：优先设置里的语音模型；失败再回退浏览器合成。不阻塞游戏。
+    // 朗读：优先设置里的语音模型；明确选“关闭朗读”时不再回退浏览器。不阻塞游戏。
     const _bossApp = this.engine && this.engine.app;
+    const _bossVoiceOff = !!(_bossApp && _bossApp.voiceService && _bossApp.voiceService.provider === 'none');
     if (this.engine.profile.get('audio.bossVoice', true) && _bossApp && _bossApp.voiceService
-        && _bossApp.voiceService.provider !== 'none') {
+        && !_bossVoiceOff && _bossApp.voiceService.provider !== 'none') {
       try {
         _bossApp.voiceService.speak(line, {
           rate: 0.94,
@@ -19677,7 +19923,7 @@ _updateSoundSystem(dt) {
           npcId: spec.id || 'boss',
         });
       } catch (_) {}
-    } else if (this.engine.profile.get('audio.bossVoice', true) && typeof window !== 'undefined' &&
+    } else if (!_bossVoiceOff && this.engine.profile.get('audio.bossVoice', true) && typeof window !== 'undefined' &&
         window.speechSynthesis && typeof SpeechSynthesisUtterance !== 'undefined') {
       try {
         const u = new SpeechSynthesisUtterance(line);
@@ -22083,6 +22329,11 @@ async startMatch(kind){
   this._matchSettled = false;
   this._lastDeadAllies = [];
   this._settingsPausedWorld = false;
+  this._aiChatHistory = [];
+  this._aiStoryPending = false;
+  this._aiExtendedNodes = new Set();
+  this._aiExtendCount = 0;
+  this._aiExtendChapter = null;
   // ★ 每局先把天空/雾复位：上局是住所/神庙的室内雾，不能带进下一局。
   try {
     e.renderer.setClearColor(0xc8d4e0);
@@ -22233,6 +22484,12 @@ async startMatch(kind){
     this.world.onEnd = (success, stats) => this._onMatchEnd(success, stats);
 if (loadingBar) loadingBar.style.width = '70%';
 this.world.start();
+// ★ 联机：startOnlineMatch 已经把房间会话挂起；3D 世界建好后把名单变成真实实体。
+if (this._onlinePending) {
+  try { this._attachOnlineMatch(this._onlinePending); }
+  catch (e) { console.warn('[Online] attach failed', e); }
+  this._onlinePending = null;
+}
 // ★ 主模式出战：先做一次“出发前急救”，把读档带回来的倒地/濒死队友拉回可战状态。
 //   据点里能休息、能包扎，没有理由让上一局的濒死状态原样带进下一局开场。
 if (this.menuState.mode === 'asaka' && (this.world.matchAllies || !this.world.peaceful)) {
@@ -22365,6 +22622,9 @@ setTimeout(() => {
 _onMatchEnd(success, stats){
 try {
   this._matchSettled = true;
+  document.getElementById('online-roster')?.remove();
+  this._onlineRosterEl = null;
+  if (this.world) this.world.onlineSession = null;
   try { if (this.world && this.world._thermalHide) this.world._thermalHide(); } catch (_) {}
   try { if (this.world && this.world._renderOutpostHud) this.world._renderOutpostHud(null); } catch (_) {}
   // ★ 结算前先把本局走过的钟点写回主模式存档，避免“打完一局时间倒退”。
@@ -22933,6 +23193,8 @@ if (wasAsaka) {
     document.getElementById('story-ui')?.classList.remove('on');
     if (document.pointerLockElement) document.exitPointerLock();
     if (this.world && this.world._closeNadeWheel) this.world._closeNadeWheel(false);
+    document.getElementById('online-roster')?.remove();
+    this._onlineRosterEl = null;
 
     for (const id of ['pause-screen', 'result-screen', 'bagui-overlay', 'search-panel', 'training-modal', 'creative-modal', 'loadout-page', 'outpost-status']) {
       document.getElementById(id)?.classList.remove('on');
@@ -23218,8 +23480,7 @@ _bindCameraControls() {
     this.showTitle();
   }
 
-  // Straight 联机：独立大厅 + 主机权威小规模对局（PVP/PVE）+ 脚本 API。
-  // 它不冒充 3D 撤离地图：战术视图跑 NetGame 快照，进战区仍走 startMatch。
+  // Straight 联机：大厅负责房间/模式/脚本；开始后直接进入 3D 战区。
   openStraightOnline(){
     if (!this.straightOnline) {
       this.straightOnline = new StraightOnline(this, { name: '玩家' });
@@ -23227,7 +23488,7 @@ _bindCameraControls() {
         console.warn('[StraightOnline]', err && err.message ? err.message : err);
       });
       this.straightOnline.on('status', (s) => {
-        if (s === 'playing') this._hint && this._hint('联机对局开始：WASD 移动，鼠标瞄准，左键开火', 'p');
+        if (s === 'playing') this._hint && this._hint('联机对局开始：正在进入 3D 战区…', 'p');
       });
     }
     this._showScreen('straight-online');
@@ -23238,6 +23499,148 @@ _bindCameraControls() {
   closeStraightOnline(){
     try { this.straightOnline?.unmount(); } catch (_) {}
     this._showScreen('menu');
+  }
+
+  // 联机大厅“开始”后进入真正的 3D 战区：不再用 2D 俯视图冒充联机。
+  async startOnlineMatch(){
+    const s = this.straightOnline;
+    if (!s || !s.net || !s.net.started) return false;
+    this._onlinePending = s;
+    this._onlineModeId = s.net.modeId;
+    this._onlineIsPve = !!(s.net.mode && s.net.mode.type === 'pve');
+    const self = s.net.getSelf();
+    this._onlineSelfTeam = self ? self.team : null;
+    this.closeStraightOnline();
+    this.menuState.mode = 'straight';
+    this.menuState.matchAllies = false;
+    const bad = this.engine.content.get('maps', this.menuState.map);
+    if (!bad || bad.asakaOnly || bad.storyOnly || bad.training) this.menuState.map = 'factory';
+    try {
+      await this.startMatch('field');
+      if (!this.world || !this.world.running) this._onlinePending = null;
+      return true;
+    } catch (e) {
+      console.error('[Online] start 3D match failed', e);
+      this._showScreen('menu');
+      return false;
+    }
+  }
+
+  // 把联机名单变成 3D 实体：PVP 敌队=敌人、同队=队友；PVE 其他玩家=队友，敌人由地图刷。
+  _attachOnlineMatch(session){
+    const w = this.world;
+    if (!w || !session || !session.net) return;
+    const net = session.net;
+    const p = w.player;
+    if (!p || !p.body) return;
+    const mode = net.mode || { type: 'pvp', teams: [] };
+    const pvp = mode.type !== 'pve';
+    const self = net.getSelf();
+    const selfTeam = self ? self.team : null;
+    const players = net.getPlayers() || [];
+    w.onlineSession = session;
+    w._onlineAvatars = new Map();
+
+    if (pvp) {
+      for (let i = w.enemies.length - 1; i >= 0; i--) {
+        const e = w.enemies[i];
+        if (!e || e.onlinePlayer || e.isAlly) continue;
+        try { if (e.mesh) w.engine.renderer.scene.remove(e.mesh); } catch (_) {}
+        try { if (e.body) w.physics.remove(e.body); } catch (_) {}
+        w.enemies.splice(i, 1);
+      }
+    }
+
+    let idx = 0;
+    for (const pl of players) {
+      if (!pl || pl.id === net.selfId) continue;
+      const sameTeam = !!(mode.teams && mode.teams.length > 1 && pl.team === selfTeam);
+      const ally = !pvp || sameTeam;
+      const ang = (p.angle || 0) + (idx % 2 === 0 ? 1 : -1) * (Math.PI / 2 + idx * 0.35);
+      const dist = 4.5 + Math.floor(idx / 2) * 2.4;
+      const px = p.body.position.x + Math.cos(ang) * dist;
+      const pz = p.body.position.z + Math.sin(ang) * dist;
+      const sp = w._findFreeSpawnNear(px, pz, 0.8);
+      const spec = {
+        name: pl.name || ('PLAYER-' + (idx + 1)),
+        faction: ally ? 'player' : 'hostile',
+        group: ally ? 'player' : 'hostile',
+        rank: ally ? 'ally' : 'assault',
+        hp: 120, speed: 4.7, radius: 1.05, acc: 0.82,
+        color: ally ? 0x66ccff : 0xff7a5a,
+        weapons: ['ar556', 'p9'],
+        ai: {
+          aggression: pvp ? 0.85 : 0.6, composure: 0.75, perception: 0.85,
+          opportunism: 0.7, keepDistance: 16, meleeBias: 0.25, switchBias: 0.8, grenade: 0.55,
+        },
+        gear: {
+          armor: {
+            shell: { lv: 3, dur: 100, max: 100 }, visor: { lv: 2, dur: 100, max: 100 },
+            fiber: { lv: 3, dur: 100, max: 100 }, plate: { lv: 3, dur: 100, max: 100 },
+          },
+          nades: ['frag'],
+        },
+        charId: 'online_' + pl.id,
+      };
+      try {
+        w._spawnEnemy(spec, sp.x, sp.z, 1, {
+          faction: ally ? 'player' : 'hostile',
+          squad: ally ? 'ally' : 'online',
+          angle: p.angle || 0,
+          patrolRadius: 60,
+        });
+        const e = w.enemies[w.enemies.length - 1];
+        if (!e) continue;
+        e.remoteId = pl.id;
+        e.onlinePlayer = true;
+        e.onlineAlly = ally;
+        e.allyName = pl.name || spec.name;
+        if (ally) {
+          e.isAlly = true;
+          e.allyIndex = w.allies.length;
+          e.allyRole = 'assault';
+          e.state = 'follow';
+          e.patrolRadius = 800;
+          e.home = { x: sp.x, z: sp.z };
+          w.allies.push(e);
+        }
+        w._onlineAvatars.set(pl.id, e);
+        idx++;
+      } catch (err) {
+        console.warn('[Online] spawn player avatar failed', err);
+      }
+    }
+
+    this._createOnlineRoster(net);
+    try { this._hint('联机 3D 战区：' + (pvp ? 'PVP' : 'PVE') + ' · ' + (players.length) + ' 人', 'p'); } catch (_) {}
+  }
+
+  _createOnlineRoster(net){
+    if (typeof document === 'undefined') return;
+    let el = document.getElementById('online-roster');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'online-roster';
+      el.style.cssText = 'position:absolute;left:12px;top:170px;z-index:34;min-width:180px;max-width:260px;padding:6px 8px;border-radius:8px;background:rgba(6,12,20,.78);border:1px solid rgba(105,170,235,.35);color:#cfe8ff;font:10px/1.5 ui-monospace,monospace;pointer-events:none';
+      const host = document.getElementById('hud') || document.getElementById('game-screen');
+      host && host.appendChild(el);
+    }
+    this._onlineRosterEl = el;
+    this._updateOnlineRoster(net);
+  }
+
+  _updateOnlineRoster(net){
+    const el = this._onlineRosterEl || document.getElementById('online-roster');
+    if (!el || !net) return;
+    const players = net.getPlayers() || [];
+    const mode = net.mode || {};
+    const rows = players.slice(0, 12).map(p => {
+      const hp = Math.max(0, Math.min(100, Math.round(p.hp || 0)));
+      const color = p.alive === false ? '#7a7a7a' : (p.team === this._onlineSelfTeam ? '#7fe0a0' : '#ff9a7a');
+      return `<div style="display:flex;justify-content:space-between;gap:8px;color:${color}">`
+        + `<span>${String(p.name || p.id).slice(0, 12)}</span><span>${p.alive === false ? 'DOWN' : hp}</span></div>`;
+    }).join('');
+    el.innerHTML = `<div style="color:#ffd36a;letter-spacing:1px;margin-bottom:3px">${(mode.name || 'ONLINE')} · ${mode.type === 'pve' ? 'PVE' : 'PVP'} · 房间名单</div>` + rows;
   }
 
   enterStraightLobby(){
@@ -23276,13 +23679,16 @@ _bindCameraControls() {
   speak(text, opts = {}) {
     const clean = String(text == null ? '' : text).trim();
     if (!clean) return false;
+    // AI 生成内容一律带不可移除的口头警告；调用方不能通过设置关掉这一句。
+    const spoken = opts.ai ? ('以下内容为' + AI_GENERATED_WARNING + '。' + clean) : clean;
     const vs = this.voiceService;
+    if (vs && vs.provider === 'none') return false;
     if (vs && vs.provider !== 'none') {
-      try { vs.speak(clean, opts); return true; } catch (_) {}
+      try { vs.speak(spoken, opts); return true; } catch (_) {}
     }
     if (typeof window === 'undefined' || !window.speechSynthesis || typeof SpeechSynthesisUtterance === 'undefined') return false;
     try {
-      const u = new SpeechSynthesisUtterance(clean);
+      const u = new SpeechSynthesisUtterance(spoken);
       u.lang = opts.lang || 'zh-CN';
       u.rate = opts.rate !== undefined ? opts.rate : 1.0;
       u.pitch = opts.pitch !== undefined ? opts.pitch : 1.0;
@@ -23372,9 +23778,75 @@ _bindCameraControls() {
       btn.textContent = '生成一名 AI 队友（主模式战局内）';
       btn.addEventListener('click', () => this.summonAiTeammate());
       aiEl.appendChild(btn);
+      // AI 队友快捷指令：与脚本/语音可以共用同一套 order() 解析。
+      const cmdRow = document.createElement('div');
+      cmdRow.style.cssText = 'display:flex;gap:4px;flex-wrap:wrap';
+      for (const [label, text] of [['跟随', '跟我来'], ['守点', '守住这里'], ['掩护', '掩护我'], ['压制', '压制'], ['撤退', '撤退']]) {
+        const b = document.createElement('button');
+        b.className = 'icon-btn';
+        b.style.cssText = 'padding:4px 8px;font-size:10px';
+        b.textContent = label;
+        b.addEventListener('click', () => this.orderAiTeammates(text));
+        cmdRow.appendChild(b);
+      }
+      aiEl.appendChild(cmdRow);
+      // 和 AI 队友对话：结构化回复里的动作/表情会真的作用到模型上。
+      const chatRow = document.createElement('div');
+      chatRow.style.cssText = 'display:flex;gap:4px;margin-top:2px';
+      const chatInput = document.createElement('input');
+      chatInput.type = 'text';
+      chatInput.placeholder = '对 AI 队友说…';
+      chatInput.maxLength = 120;
+      chatInput.style.cssText = 'flex:1;min-width:0;background:rgba(10,20,32,.9);border:1px solid rgba(90,150,210,.45);color:#dcecf8;border-radius:5px;padding:4px 6px;font:inherit;font-size:11px';
+      const chatBtn = document.createElement('button');
+      chatBtn.className = 'icon-btn';
+      chatBtn.style.cssText = 'padding:4px 10px;font-size:10px';
+      chatBtn.textContent = '说';
+      const send = () => {
+        const t = chatInput.value.trim();
+        if (!t) return;
+        chatInput.value = '';
+        this.talkToAiTeammate(t);
+      };
+      chatBtn.addEventListener('click', send);
+      chatInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') send(); });
+      chatRow.appendChild(chatInput);
+      chatRow.appendChild(chatBtn);
+      aiEl.appendChild(chatRow);
+      // 剧情延展是单独开关：默认关闭；只有章节/节点没有写 aiNpc:false 才会申请。
+      const extLabel = document.createElement('label');
+      extLabel.style.cssText = 'display:flex;align-items:center;gap:8px;cursor:pointer;color:#cfe4f8;font-size:11px;padding:5px 7px;background:rgba(20,32,46,.5);border-radius:6px';
+      const ext = document.createElement('input');
+      ext.type = 'checkbox';
+      ext.style.cssText = 'width:15px;height:15px;cursor:pointer';
+      ext.checked = s.storyExtension !== false;
+      ext.addEventListener('change', () => {
+        this._aiSettings.storyExtension = ext.checked;
+        this._writeJson('LaiAsaka_AISettings_v1', this._aiSettings);
+      });
+      extLabel.appendChild(ext);
+      extLabel.appendChild(document.createTextNode('允许 AI 在未禁用的剧情里申请延长对话'));
+      aiEl.appendChild(extLabel);
+      // 玩家自定义初始提示词：会追加到角色档案与剧情参数之后。
+      const promptLabel = document.createElement('label');
+      promptLabel.style.cssText = 'display:flex;flex-direction:column;gap:4px;font-size:10px;color:#8fb0c8';
+      promptLabel.appendChild(document.createTextNode('初始提示词（可选，追加给 AI 队友 / 剧情延展）'));
+      const promptInput = document.createElement('textarea');
+      promptInput.value = this._aiSettings.initialPrompt || '';
+      promptInput.placeholder = '例如：说话更短；不主动提自己的过去；称呼玩家为“队长”。';
+      promptInput.rows = 2;
+      promptInput.maxLength = 1200;
+      promptInput.style.cssText = 'width:100%;box-sizing:border-box;resize:vertical;background:rgba(10,20,32,.9);border:1px solid rgba(90,150,210,.45);color:#dcecf8;border-radius:5px;padding:5px 6px;font:inherit;font-size:11px';
+      promptInput.addEventListener('change', () => {
+        this._aiSettings.initialPrompt = promptInput.value;
+        this._writeJson('LaiAsaka_AISettings_v1', this._aiSettings);
+        this.npcDirector.configure(this._aiSettings);
+      });
+      promptLabel.appendChild(promptInput);
+      aiEl.appendChild(promptLabel);
       const hint = document.createElement('div');
       hint.style.cssText = 'font-size:9px;color:#6f8fae;line-height:1.6';
-      hint.textContent = '没有 API 或调用失败时会用本地模板生成，不会卡住战局。AI 队友目前只加入主模式，Straight 不启用。';
+      hint.textContent = '没有 API 或调用失败时会用本地模板生成，不会卡住战局。剧情延展默认开启：章节/节点写 aiNpc:false 即可禁用；每章最多 2 次。所有 AI 文本/朗读都会带“未经审核”警告。';
       aiEl.appendChild(hint);
     }
 
@@ -23383,10 +23855,10 @@ _bindCameraControls() {
       const vs = this.voiceService;
       const s = this._voiceSettings || {};
       const provider = s.provider || 'browser';
-      vEl.appendChild(row('朗读模型', select([
+      vEl.appendChild(row('朗读方式', select([
+        { v: 'none', n: '关闭朗读（只显示字幕）' },
         { v: 'browser', n: '浏览器内置语音' },
-        { v: 'openai', n: '远程 TTS（OpenAI 兼容）' },
-        { v: 'none', n: '关闭朗读' },
+        { v: 'openai', n: '自定义 TTS 模型（OpenAI 兼容）' },
       ], provider, (v) => {
         this._voiceSettings.provider = v;
         this._writeJson('LaiAsaka_VoiceSettings_v1', this._voiceSettings);
@@ -23428,9 +23900,161 @@ _bindCameraControls() {
       vEl.appendChild(test);
       const hint = document.createElement('div');
       hint.style.cssText = 'font-size:9px;color:#6f8fae;line-height:1.6';
-      hint.textContent = '浏览器语音在部分移动端需要先点一下屏幕才会出声；远程 TTS 需要 key，失败会回退浏览器。';
+      hint.textContent = '朗读是可选项，与 AI 队友/剧情延展互不影响；关闭后字幕仍照常显示。浏览器语音在部分移动端需要先点一下屏幕才会出声；自定义 TTS 需要 key，失败会回退浏览器。';
       vEl.appendChild(hint);
     }
+  }
+
+  // AI 队友指令：复用 NpcDirector.order 的中文解析，再落到现有 AI 状态机上。
+  orderAiTeammates(text) {
+    const w = this.world;
+    if (!w || !w.running) { this._hint('先进入主模式战局。', 'y'); return 0; }
+    const npcs = (w.allies || []).filter(a => a && a.alive && a.aiNpc);
+    if (!npcs.length) { this._hint('当前没有 AI 队友。先在设置里生成一名。', 'y'); return 0; }
+    const commands = (this.npcDirector && this.npcDirector.order(npcs, text)) || [];
+    if (!commands.length) { this._hint('没有识别出可执行的指令。', 'y'); return 0; }
+    let applied = 0;
+    for (const cmd of commands) {
+      let targets = npcs;
+      if (cmd.npcId) {
+        const key = String(cmd.npcId).toLowerCase();
+        const hit = npcs.filter(a => String(a.charId || '').toLowerCase() === key
+          || String(a.allyName || '').toLowerCase() === key);
+        if (hit.length) targets = hit;
+      }
+      for (const ally of targets) {
+        if (this._applyOrderToAiNpc(ally, cmd)) applied++;
+      }
+    }
+    if (applied > 0) {
+      const ack = (this.npcDirector && this.npcDirector.barkSync(npcs[0].npcProfile || {}, 'orderAck', { targetName: '' })) || '收到。';
+      w._squadSay(npcs[0].allyName || 'AI 队友', ack, 'ally', { ai: true });
+      try { this.voiceService.speak('以下内容为' + AI_GENERATED_WARNING + '。' + ack, { npcId: npcs[0].charId || 'ai' }); } catch (_) {}
+      this._hint('AI 队友指令已下达：' + applied + ' 人。', 'p');
+    }
+    return applied;
+  }
+
+  _applyOrderToAiNpc(ally, cmd) {
+    if (!ally || !ally.alive || !this.world) return false;
+    const w = this.world;
+    const p = w.player;
+    switch (cmd.type) {
+      case 'follow':
+        ally.state = 'follow';
+        ally._prepUntil = 0;
+        if (p && p.body) ally.home = { x: p.body.position.x, z: p.body.position.z };
+        return true;
+      case 'hold':
+        ally.state = 'prep';
+        ally._prepUntil = w.time + 45;
+        ally.home = { x: ally.body.position.x, z: ally.body.position.z };
+        ally.patrolRadius = 4;
+        return true;
+      case 'defend':
+        ally.state = 'prep';
+        ally._prepUntil = w.time + 60;
+        if (cmd.position && Number.isFinite(cmd.position.x)) {
+          ally.home = { x: cmd.position.x, z: cmd.position.z };
+          ally.targetPos = { x: cmd.position.x, z: cmd.position.z };
+        } else {
+          ally.home = { x: ally.body.position.x, z: ally.body.position.z };
+        }
+        ally.patrolRadius = 10;
+        return true;
+      case 'cover': {
+        const target = ally.targetEntity || (w.enemies || []).find(e => e && e.alive);
+        if (!target || !target.body) return false;
+        const c = w._findCover ? w._findCover(w, ally, target) : null;
+        ally.state = 'combat';
+        if (c) { ally._coverX = c.x; ally._coverZ = c.z; ally._coverUntil = w.time + 6; }
+        return true;
+      }
+      case 'attack': {
+        let target = null;
+        if (cmd.targetId && cmd.targetId !== 'player') {
+          target = (w.enemies || []).find(e => e && e.alive && (String(e.id || '') === String(cmd.targetId)
+            || String(e.spec?.name || '') === String(cmd.targetId)));
+        }
+        if (!target) {
+          target = (w.enemies || []).filter(e => e && e.alive && w.isHostile('player', e.faction || e.spec?.faction))
+            .sort((a, b) => Math.hypot(a.body.position.x - ally.body.position.x, a.body.position.z - ally.body.position.z)
+              - Math.hypot(b.body.position.x - ally.body.position.x, b.body.position.z - ally.body.position.z))[0] || null;
+        }
+        ally.state = 'combat';
+        ally.targetEntity = target || ally.targetEntity;
+        if (ally.spec && ally.spec.ai) ally.spec.ai.aggression = cmd.style === 'suppress' ? 0.7 : 0.95;
+        return true;
+      }
+      case 'retreat':
+        ally.state = 'retreat';
+        ally._retreatUntil = w.time + 14;
+        return true;
+      case 'revive': {
+        const downed = (w.allies || []).find(a => a && a !== ally && !a.alive
+          && (!cmd.targetId || String(a.charId || '') === String(cmd.targetId) || String(a.allyName || '') === String(cmd.targetId)));
+        if (!downed) return false;
+        ally.state = 'aid';
+        ally._allyAidFor = downed;
+        return true;
+      }
+      case 'move':
+        if (cmd.position && Number.isFinite(cmd.position.x)) {
+          ally.state = 'investigate';
+          ally.targetPos = { x: cmd.position.x, z: cmd.position.z };
+          return true;
+        }
+        return false;
+      case 'loot':
+        ally.state = 'loot';
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  async talkToAiTeammate(text) {
+    const w = this.world;
+    if (!w || !w.running) { this._hint('先进入主模式战局。', 'y'); return null; }
+    const ally = (w.allies || []).find(a => a && a.alive && a.aiNpc);
+    if (!ally) { this._hint('当前没有 AI 队友。', 'y'); return null; }
+    if (!this.npcDirector) this._initAiServices();
+    if (!this.npcDirector.isEnabled()) { this._hint('AI 接入已关闭。', 'y'); return null; }
+    const profile = ally.npcProfile || {
+      name: ally.allyName, callsign: ally.allyName, role: 'rifleman',
+      personality: { tone: '克制', traits: [], speechStyle: '短句' },
+    };
+    this._aiChatHistory = this._aiChatHistory || [];
+    this._aiChatHistory.push({ role: 'player', text: String(text) });
+    if (this._aiChatHistory.length > 16) this._aiChatHistory.splice(0, this._aiChatHistory.length - 16);
+    let reply = null;
+    try {
+      reply = await this.npcDirector.generateReply({
+        npc: profile,
+        playerText: String(text),
+        history: this._aiChatHistory.slice(0, -1),
+        scene: {
+          game: 'Asaka',
+          location: w.mapId,
+          playerHp: w.player?.status ? Math.round(w.player.status.healthQuality || 0) : undefined,
+          companions: (w.allies || []).map(a => a && a.allyName).filter(Boolean),
+          recentEvents: this._aiRecentEvents(),
+        },
+        recentEvents: this._aiRecentEvents(),
+      });
+    } catch (e) {
+      console.warn('[AI] reply failed', e);
+      this._hint('AI 没有回应。', 'r');
+      return null;
+    }
+    if (!reply || !reply.lines || !reply.lines.length) return null;
+    this._aiChatHistory.push({ role: 'npc', text: reply.lines.map(l => l.text).join('') });
+    for (const line of reply.lines) {
+      w._squadSay(profile.name || ally.allyName || 'AI 队友', line.text, 'ally', { ai: true });
+      this._applyNpcPerformance(ally, line);
+      try { this.voiceService.speak('以下内容为' + AI_GENERATED_WARNING + '。' + line.text, { npcId: profile.id || 'ai' }); } catch (_) {}
+    }
+    return reply;
   }
 
   async summonAiTeammate() {
@@ -23442,10 +24066,23 @@ _bindCameraControls() {
     let profile = null;
     try {
       const existing = (this.world.allies || []).map(a => a.allyName).filter(Boolean);
+      const save = this.asakaSave.data || {};
+      const scene = {
+        game: 'Asaka',
+        chapterId: this.story && this.story.chapter ? this.story.chapter.id : null,
+        location: this.world.mapId,
+        playerLevel: Number(save.level || 1),
+        party: ((this.world.allies || []).map(a => a && a.allyName).filter(Boolean)),
+        affection: save.affection || {},
+        flags: save.flags ? Object.keys(save.flags).filter(k => save.flags[k]).slice(0, 12) : [],
+        characters: this._aiCharacterContext(),
+        recentEvents: this._aiRecentEvents ? this._aiRecentEvents() : [],
+      };
       profile = await this.npcDirector.generateTeammate({
         role: 'rifleman',
         playerLevel: Number((this.asakaSave.data && this.asakaSave.data.level) || 1),
         existingNames: existing,
+        scene,
       });
     } catch (e) {
       console.warn('[AI] generateTeammate failed', e);
@@ -23457,11 +24094,133 @@ _bindCameraControls() {
     if (!ally) { this._hint('附近没有空位放置 AI 队友。', 'r'); return null; }
     const greet = (profile.dialogue && (profile.dialogue.greeting || (profile.dialogue.orders || [])[0]))
       || (profile.callsign ? profile.callsign + '，报到。' : '报到。');
-    this.world._squadSay(profile.callsign || profile.name, greet);
-    try { this.voiceService.speak(greet, { npcId: profile.id }); } catch (_) {}
+    this.world._squadSay(profile.callsign || profile.name, greet, 'ally', { ai: true });
+    try { this.voiceService.speak('以下内容为' + AI_GENERATED_WARNING + '。' + greet, { npcId: profile.id }); } catch (_) {}
     const via = (profile.meta && profile.meta.provider === 'api') ? 'API' : '本地模板';
-    this._hint('AI 队友已加入：' + profile.name + '（' + via + '）', 'p');
+    this._hint('AI 队友已加入：' + profile.name + '（' + via + '）· 未经审核的 AI 生成内容', 'p');
     return ally;
+  }
+
+  _aiCharacterContext() {
+    const out = {};
+    try {
+      for (const c of (this.engine.content.all('characters') || [])) {
+        if (!c || !c.id) continue;
+        out[c.id] = {
+          name: this.engine.i18n.t(c.name || c.id),
+          tag: c.tag ? this.engine.i18n.t(c.tag) : '',
+          prazer: !!c.prazer,
+          A: c.A || 0,
+          weapon: c.weapon || '',
+        };
+      }
+    } catch (_) {}
+    return out;
+  }
+
+  // 最近发生的行为/数据：给 AI 剧情延展和对话提示词用，不把整份战报塞给模型。
+  _aiRecentEvents() {
+    const ev = [];
+    const log = (this.world && this.world.combatLog) || [];
+    for (const e of log.slice(-14)) {
+      if (!e) continue;
+      if (e.type === 'kill') {
+        ev.push('击杀：' + (e.target && e.target.name ? e.target.name : '目标') + '（' + Math.round(e.distance || 0) + 'm，' + (e.byPlayer ? '玩家' : '队友/其他') + '）');
+      } else if (e.type === 'damage_taken') {
+        ev.push('玩家受伤：' + (e.source && e.source.name ? e.source.name : '未知') + '，部位 ' + (e.part || '—') + '，约 ' + Math.round(e.amount || 0) + 'J');
+      } else if (e.type === 'nade_throw') {
+        ev.push('投掷：' + (e.name || '投掷物'));
+      }
+    }
+    const p = this.world && this.world.player;
+    if (p && p.status) {
+      ev.push('玩家生命质量：' + Math.round(p.status.healthQuality || 0) + '%');
+      if (p.status.isDowned && p.status.isDowned()) ev.push('玩家当前倒地');
+    }
+    for (const a of ((this.world && this.world.allies) || []).slice(0, 4)) {
+      if (!a) continue;
+      const q = a.status && a.status.healthQuality !== undefined ? Math.round(a.status.healthQuality) + '%' : '—';
+      ev.push('队友 ' + (a.allyName || a.spec?.name || '—') + '：' + q + (a.alive ? '' : '（倒地）'));
+    }
+    const chat = (this.world && this.world._squadChat) || [];
+    for (const c of chat.slice(-3)) ev.push('小队频道：' + c.name + '「' + c.text + '」');
+    return ev.slice(-12);
+  }
+
+  // 玩家允许时，AI 可以读取当前剧情/最近行为，申请把对话延长 1~3 句。
+  // 章节或节点写了 aiNpc:false / aiExtend:false 就完全跳过——这是“禁止 AI 加内容”的开关。
+  async maybeAiStoryExtension(chapterId, nodeId, node) {
+    if (!chapterId || !nodeId || !this.story || !this.story.playing) return null;
+    if (!this._aiSettings || this._aiSettings.storyExtension === false) return null;
+    if (!this.npcDirector || !this.npcDirector.isEnabled()) return null;
+    const ch = this.story.chapter || {};
+    if (ch.aiNpc === false || ch.aiExtend === false || ch.noAiNpc === true) return null;
+    if (node && (node.aiNpc === false || node.aiExtend === false || node.noAiNpc === true)) return null;
+    if (this._aiStoryPending) return null;
+    const key = String(chapterId) + ':' + String(nodeId);
+    if (!this._aiExtendedNodes) this._aiExtendedNodes = new Set();
+    if (this._aiExtendedNodes.has(key)) return null;
+    // 每章最多 2 次，避免 300+ 节点的章节变成 AI 连续插话。
+    if (this._aiExtendChapter !== chapterId) {
+      this._aiExtendChapter = chapterId;
+      this._aiExtendCount = 0;
+    }
+    if ((this._aiExtendCount || 0) >= 2) return null;
+    const now = Date.now();
+    if (this._aiExtendAt && now - this._aiExtendAt < 9000) return null;
+    this._aiExtendedNodes.add(key);
+    this._aiExtendAt = now;
+    this._aiExtendCount = (this._aiExtendCount || 0) + 1;
+    this._aiStoryPending = true;
+    try {
+      const speaker = node && node.speaker
+        ? (Array.isArray(node.speaker) ? this.story._pick(node.speaker) : node.speaker)
+        : (ch.title ? this.story._pick(ch.title) : '队友');
+      const nodeText = node && node.text
+        ? (Array.isArray(node.text) ? this.story._pick(node.text) : node.text)
+        : '';
+      const p = this.world && this.world.player;
+      const save = this.asakaSave && this.asakaSave.data ? this.asakaSave.data : {};
+      const scene = {
+        game: 'Asaka',
+        chapterId,
+        chapterTitle: ch.title ? (Array.isArray(ch.title) ? this.story._pick(ch.title) : ch.title) : chapterId,
+        nodeId,
+        speaker: String(speaker || ''),
+        nodeText: String(nodeText || '').slice(0, 500),
+        location: this.world ? this.world.mapId : '',
+        playerHp: p && p.status ? Math.round(p.status.healthQuality || 0) : undefined,
+        playerDowned: !!(p && p.status && p.status.isDowned && p.status.isDowned()),
+        affection: save.affection || {},
+        flags: save.flags ? Object.keys(save.flags).filter(k => save.flags[k]).slice(0, 12) : [],
+        companions: ((this.world && this.world.allies) || []).map(a => a && a.allyName).filter(Boolean),
+        storyHistory: (this.story.state && Array.isArray(this.story.state.history)
+          ? this.story.state.history.slice(-4).map(h => ({ speaker: h.speaker, text: h.text })) : []),
+        visited: (this.story.state && Array.isArray(this.story.state.visited)
+          ? this.story.state.visited.slice(-6) : []),
+        allowAi: true,
+      };
+      const npc = { name: speaker, callsign: speaker, role: 'story', personality: { tone: '克制', traits: [], speechStyle: '短句' } };
+      const res = await this.npcDirector.extendStory({ scene, recentEvents: this._aiRecentEvents(), npc });
+      if (!res || !Array.isArray(res.lines) || !res.lines.length) return null;
+      if (!this.story.playing || this.story.nodeId !== nodeId) return null;
+      const accepted = await this.story.showAiInterlude({
+        lines: res.lines,
+        proposal: 'AI 想让 ' + (speaker || '这段剧情') + ' 再补几句（' + (res.reason || '基于刚刚发生的事') + '）',
+      });
+      if (accepted) {
+        for (const l of res.lines) {
+          if (l.speaker) this.world?._applyNpcPerformanceByName?.(l.speaker, l);
+        }
+        this._hint('剧情已延长：AI 补充了 ' + res.lines.length + ' 句（未审核）。', 'y');
+      }
+      return accepted ? res.lines : null;
+    } catch (e) {
+      console.warn('[AI] story extension failed', e);
+      return null;
+    } finally {
+      this._aiStoryPending = false;
+    }
   }
 
   openSettingsModal(context){
@@ -23942,7 +24701,7 @@ _bindCameraControls() {
       if (it) it.belongsTo = 'captain';
       return uid;
     };
-    // 主武器：AR-556 + 标准弹匣；副武器 P9 + 弹匣。这里不是“制式券”，只是开局自持装备。
+    // 主武器：Zanta-16A + 标准弹匣；副武器 Glock 17 + 弹匣。这里不是“制式券”，只是开局自持装备。
     const ar = make('weapons', 'ar556', { loadedQty: 0 });
     const arMag = make('attach', 'mag_std_556', { loadedQueue: new Array(30).fill('5.56') });
     if (ar && arMag) inv.attachTo(ar, 'mag', arMag);
@@ -26494,6 +27253,7 @@ _bindCameraControls() {
     { key: 'visual.damageNumbers', name: '伤害数字', type: 'checkbox', group: 'gameplay' },
     { key: 'visual.hitMarkers', name: '命中标记', type: 'checkbox', group: 'gameplay' },
     { key: 'visual.minimap', name: '小地图', type: 'checkbox', group: 'gameplay' },
+    { key: 'combat.bulletTravel', name: '子弹飞行时间（命中延迟）', type: 'checkbox', def: true, group: 'gameplay' },
     { key: 'audio.pspaceVoice', name: 'P空间/Moments 警告语音', type: 'checkbox', def: true, group: 'gameplay' },
     { key: 'audio.enemyVoice', name: '敌兵语音（方向/距离衰减）', type: 'checkbox', def: true, group: 'gameplay' },
     { key: 'skills.enabled', name: '开启技能', type: 'checkbox', group: 'gameplay' },
@@ -26517,6 +27277,7 @@ _bindCameraControls() {
         { v: 'ultra', n: '极高 · 截图（2.0x，阴影 2048）' },
       ],
     },
+    { key: 'visual.autoQuality', name: '低帧率自动降档', type: 'checkbox', def: true, group: 'experience' },
     { key: 'input.sensitivity', name: '视角灵敏度', type: 'range', min: 0.5, max: 3.0, step: 0.1, group: 'experience' },
     { key: 'input.wheelSensitivity', name: '投掷轮盘灵敏度', type: 'range', min: 0.8, max: 4.0, step: 0.1, def: 2.4, group: 'experience' },
     { key: 'input.throwPower', name: '投掷力度', type: 'range', min: 0.7, max: 1.6, step: 0.05, def: 1.0, group: 'experience' }
@@ -26639,6 +27400,7 @@ _bindCameraControls() {
   _applyVisualQuality(level) {
     const lvl = level || this.engine.profile.get('visual.modelQuality', detectDefaultQuality());
     try {
+      this.engine.renderer.autoQuality = this.engine.profile.get('visual.autoQuality', true) !== false;
       this.engine.renderer.setQuality(lvl);
       if (this.world && this.world.running) this.engine.renderer.applyDetailVisibility();
     } catch (e) { console.warn('[GameApp] apply quality failed', e); }

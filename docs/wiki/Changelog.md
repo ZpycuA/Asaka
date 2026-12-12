@@ -5,6 +5,72 @@
 
 ---
 
+## 2026-12-12 · 热像黑屏修复
+
+**原因**
+- 热像合成 shader 的镜片判别写成了 `smoothstep(uLensR, uLensR*0.975, dist)`（edge0 > edge1），在部分 GPU 上未定义，镜片内被判为黑色；头盔晕影同样写反。
+- 环境温度下限 0.10 在有雾的热像通道里接近纯黑，没有热源时什么也看不见。
+
+**新行为**
+- 镜片内改为 `1.0 - smoothstep(0.975R, R, dist)`；头盔晕影改为 `1.0 - smoothstep(0.30, 0.92, dist)`。
+- 环境温度下限 0.42，浅色/深色材质仍有层次；热像通道异常时保留 10% 主画面亮度兜底；镜片外保留 20% 正常画面。
+
+**文件**
+`src/thermal.js`。
+
+**验证**
+- `node --input-type=module --check < src/thermal.js` 通过；未实机。
+
+---
+
+## 2026-12-12 · 第十二轮：联机改 3D、真实枪名、制式券分层、AI 卡死
+
+**原因（用户反馈）**
+- 联机大厅不应是 2D，要和 Straight 一样进 3D 战斗。
+- 有原型的枪全部改回现实名（自己命名的除外）。
+- 四档制式券要有明显差异，特种券不能发垃圾枪。
+- AI 会挤在一起、犹豫、不开枪，疑似不换弹/没弹匣/不压弹。
+
+**新行为**
+- 删除 2D `arena.js`；联机“开始”直接 `startMatch('field')`，`_attachOnlineMatch()` 把房间名单变成 3D 实体（PVP 同队/敌队，PVE 队友），并设 `NetGame.setLocalPose()` / `damagePlayer()`。
+- 枪名：Glock 17 / M1911A1 / S&W M686 / MP5A3 / UMP45 / VSS Vintorez / AKM / SVD / M870 / M32 MGL / M107 / M2HB / M240B / Mk18 CQBR；描述与剧情文案同步。
+- 制式券四档武器池按定位拆分，特种只发 Zanta-STER/M107/M32/Bricker/M240B。
+- AI：同阵营分离、生成时补弹匣/补满弹链、备弹至少 4 个弹匣；弹尽时换副武器→拔刀→脱离。
+
+**影响文件**
+`src/game.js`、`src/ai.js`、`src/content.js`、`src/locale/zh-CN.js`、`src/story/asaka.prologue.js`、`src/title.js`、`src/straight/lobby.js`、`src/straight/netgame.js`、`src/straight/arena.js`（删除）、`docs/target/20-联机3D与枪名-制式券-AI卡死.md`（新）、`docs/target/README.md`。
+
+**验证**
+- 已发布副本后执行：语法检查 11 个改动文件全过；straight-net 12/12；ai 20/20；content+inventory 8/8。
+- 未跑完整 125 条（缺 game.js/Three.js 运行环境）；未实机。
+
+---
+
+## 2026-12-12 · 第十一轮：AI 队友提示词/演出、可选朗读、剧情延展
+
+**原因（用户澄清）**
+- 朗读应独立可选：浏览器朗读或自定义语音模型，不属于 AI 队友。
+- AI 队友要有初始提示词、能读剧情参数、回复里能给自己安排动作/表情，整体可选。
+- 未禁用的剧情里，AI 可读取刚发生的行为/数据并申请/实现延长对话。
+- 所有 AI 回复必须带不可消除的“未经审核的 AI 生成内容”警告。
+
+**新行为**
+- `GameApp.speak()` 统一朗读；设置拆成独立「朗读（可选）」组，明确“关闭朗读”后不再回退浏览器。
+- `NpcDirector.buildInitialPrompt()`：角色档案 + 章节/节点/好感/旗标/角色表/最近行为 + 玩家初始提示词。
+- `generateReply()` / `extendStory()`：结构化 JSON（台词 + 动作 + 表情），动作/表情白名单；无 API 时本地模板，无信号时不硬编造。
+- 动作作用到头/手臂/蹲伏/后撤；对话输入、AI 队友指令按钮（跟随/守点/掩护/压制/撤退）走同一套 `order()`。
+- 剧情延展：默认开启、可关；每章最多 2 次、同节点一次；先申请再显示；章节/节点 `aiNpc:false` / `aiExtend:false` / `noAiNpc:true` 完全跳过。
+- 警告：剧情面板固定警告条（无关闭）、小队聊天 `AI·未经审核`、朗读前强制警告句。
+
+**影响文件**
+`src/ai/npcDirector.js`、`src/ai/index.js`、`src/story.js`、`src/game.js`、`index.html`、`tests/ai-story-extend.test.mjs`（新）、`docs/target/19-AI队友与剧情延展.md`（新）、`docs/target/README.md`。
+
+**验证**
+- `node --test tests/ai-*.test.mjs`：41 条通过（含新增 5 条）。
+- 未实机：真实 API、动作/表情观感、剧情延展面板。
+
+---
+
 ## 2026-12-12 · 第十轮：热像真实投影、G1 弹道、Straight 联机、AI 队友
 
 **原因（用户反馈）**

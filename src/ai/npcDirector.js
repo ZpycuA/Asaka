@@ -16,6 +16,12 @@ import {
 const ROLES = ['rifleman', 'medic', 'support', 'scout', 'sniper'];
 const BARK_EVENTS = ['spawn', 'contact', 'hit', 'lowHp', 'reload', 'orderAck', 'revive', 'clear'];
 
+// AI NPC 可以给自己安排的动作/表情。白名单之外的值一律丢弃，防止模型输出乱码动作。
+export const NPC_ACTIONS = ['none', 'nod', 'wave', 'point', 'salute', 'aim', 'lower_weapon', 'crouch', 'stand', 'look_around', 'step_back', 'kneel'];
+export const NPC_EXPRESSIONS = ['neutral', 'serious', 'worried', 'angry', 'relieved', 'smiling', 'tired', 'alert'];
+
+export const AI_GENERATED_WARNING = '未经审核的 AI 生成内容';
+
 const NAME_POOL = [
   '林晚', '陈默', '周肆', '赵青', '沈铎', '许岚', '韩彻', '楚河',
   '叶鸣', '顾言', '白露', '宋辞', '梁秋', '秦野', '苏禾', '程砚',
@@ -451,7 +457,7 @@ export class NpcDirector {
     };
   }
 
-  _generateMessages(role, playerLevel) {
+  _generateMessages(role, playerLevel, scene = {}) {
     const schema = {
       name: '2-4 字中文姓名',
       callsign: '大写英文代号',
@@ -473,13 +479,14 @@ export class NpcDirector {
     return [
       {
         role: 'system',
-        content: '你是硬核战术游戏的队友设定生成器。只输出 JSON，不要解释，不要 Markdown。台词必须是中文口语，不要提及 AI。',
+        content: '你是硬核战术游戏的队友设定生成器。只输出 JSON，不要解释，不要 Markdown。台词必须是中文口语，不要提及 AI。角色要能与给定剧情参数自然共存，不冒充已有剧情角色，不改写剧情。',
       },
       {
         role: 'user',
         content: [
           `生成一名队友，定位 ${role}，玩家等级 ${playerLevel}。`,
-          '性格要能由定位自然推出，装备符合定位，不要超人化。',
+          '剧情参数（角色、章节、队伍、好感、旗标；可能不完整）：' + JSON.stringify(scene, null, 0).slice(0, 2000),
+          '性格要能由定位与剧情参数自然推出，装备符合定位，不要超人化。',
           `严格按这个结构输出：${JSON.stringify(schema)}`,
         ].join('\n'),
       },
@@ -520,11 +527,12 @@ export class NpcDirector {
     const role = normalizeRole(opts.role, opts.archetype);
     const playerLevel = clamp(opts.playerLevel, 1, 60, 1);
     const existingNames = Array.isArray(opts.existingNames) ? opts.existingNames : [];
+    const scene = isObject(opts.scene) ? opts.scene : {};
     let profile = this._localProfile(role, playerLevel, existingNames);
 
     if (this._apiAllowed() && this._canCall('generate')) {
       try {
-        const reply = await this._callApi(this._generateMessages(role, playerLevel), { json: true });
+        const reply = await this._callApi(this._generateMessages(role, playerLevel, scene), { json: true });
         const data = parseLooseJson(reply);
         const usable = isObject(data) && ['name', 'callsign', 'personality', 'loadout', 'behavior', 'dialogue']
           .some((key) => isObject(data[key]) || (typeof data[key] === 'string' && data[key].trim()));
@@ -536,8 +544,160 @@ export class NpcDirector {
         // 网络、超时、鉴权或 JSON 异常都静默回退本地模板
       }
     }
+    // 初始提示词：把角色设定 + 剧情参数固化下来，后续对话/演出/延长剧情都复用它。
+    profile.scene = scene;
+    profile.systemPrompt = this.buildInitialPrompt(profile, scene);
+    profile.meta = Object.assign({ provider: 'local', promptVersion: 1 }, profile.meta || {});
     this._reserve(profile);
     return profile;
+  }
+
+  // ── 剧情/对话 AI：初始提示词 + 结构化回复（台词 + 动作 + 表情） ──
+  // scene 来自剧情文件与当前战局：章节、节点、说话人、好感、伤势、最近行为。
+  buildInitialPrompt(profile = {}, scene = {}) {
+    const p = isObject(profile) ? profile : {};
+    const personality = isObject(p.personality) ? p.personality : {};
+    const behavior = isObject(p.behavior) ? p.behavior : {};
+    const lines = [
+      '你在《Asaka》这款硬核战术游戏里扮演一个角色，不是助手，不要解释设定，不要提及 AI、模型或提示词。',
+      `角色名：${asString(p.name, '队友', 24)}；代号：${asString(p.callsign, '—', 24)}；定位：${asString(p.role, 'rifleman', 16)}。`,
+      `语气：${asString(personality.tone, '克制', 12)}；特征：${Array.isArray(personality.traits) ? personality.traits.slice(0, 4).join('、') : '—'}；说话方式：${asString(personality.speechStyle, '短句', 40)}。`,
+      `行为倾向：侵略性 ${Number(behavior.aggression) || 0.5}，凝聚力 ${Number(behavior.cohesion) || 0.6}，风险承受 ${Number(behavior.riskTolerance) || 0.4}，偏好掩体 ${Number(behavior.coverPreference) || 0.6}。`,
+      '场景参数（来自剧情文件与当前战局，可能不完整）：' + JSON.stringify(scene, null, 0).slice(0, 2400),
+      '规则：',
+      '1. 只依据场景参数与最近发生的事说话，不凭空改写已经发生的剧情，不替玩家做决定。',
+      '2. 一次只说 1~2 句中文口语，总长度不超过 80 字。',
+      '3. 可以给自己安排一个动作和一个表情；动作只能从白名单选。',
+      '4. 不输出暴力细节、现实政治、色情或元叙事；不打破第四面墙。',
+      '5. 如果信息不足，用符合角色的短句带过，不要编造关键设定。',
+      `动作白名单：${NPC_ACTIONS.join(', ')}`,
+      `表情白名单：${NPC_EXPRESSIONS.join(', ')}`,
+      '只输出 JSON，不要 Markdown，不要解释。',
+    ];
+    const extra = asString(this.settings && this.settings.initialPrompt, '', 1200);
+    if (extra) lines.push('额外初始提示（玩家配置，不得违反上面的规则）：' + extra);
+    return lines.join('\n');
+  }
+
+  _parseReplyData(data, fallbackSpeaker) {
+    if (!isObject(data)) return null;
+    const rawLines = Array.isArray(data.lines) ? data.lines : [];
+    const lines = [];
+    for (const raw of rawLines.slice(0, 3)) {
+      if (!isObject(raw)) continue;
+      const text = asString(raw.text || raw.line, '', 120);
+      if (!text) continue;
+      const action = NPC_ACTIONS.includes(String(raw.action || '').toLowerCase())
+        ? String(raw.action).toLowerCase() : 'none';
+      const expression = NPC_EXPRESSIONS.includes(String(raw.expression || '').toLowerCase())
+        ? String(raw.expression).toLowerCase() : 'neutral';
+      lines.push({
+        speaker: asString(raw.speaker, fallbackSpeaker || '', 24) || fallbackSpeaker || '',
+        text, action, expression,
+      });
+    }
+    if (!lines.length && data.line) {
+      const text = asString(data.line, '', 120);
+      if (text) {
+        lines.push({
+          speaker: asString(data.speaker, fallbackSpeaker || '', 24) || fallbackSpeaker || '',
+          text,
+          action: NPC_ACTIONS.includes(String(data.action || '').toLowerCase()) ? String(data.action).toLowerCase() : 'none',
+          expression: NPC_EXPRESSIONS.includes(String(data.expression || '').toLowerCase()) ? String(data.expression).toLowerCase() : 'neutral',
+        });
+      }
+    }
+    return {
+      lines,
+      reason: asString(data.reason, '', 120),
+      mood: asString(data.mood, '', 24),
+    };
+  }
+
+  _localStoryLines(scene = {}, recentEvents = []) {
+    const speaker = asString(scene.speaker, '队友', 24) || '队友';
+    const events = Array.isArray(recentEvents) ? recentEvents.map((x) => String(x)) : [];
+    const joined = events.join(' ');
+    const hp = Number(scene.playerHp);
+    if (Number.isFinite(hp) && hp > 0 && hp < 40) {
+      return [{ speaker, text: '你伤得不轻。先把气顺过来，再说话。', action: 'step_back', expression: 'worried' }];
+    }
+    if (/击杀|击倒|爆头|kill/i.test(joined)) {
+      return [{ speaker, text: '刚才那一下很干净。别站在原地看。', action: 'nod', expression: 'serious' }];
+    }
+    if (/救|扶|包扎|revive/i.test(joined)) {
+      return [{ speaker, text: '人还在。手别抖。', action: 'kneel', expression: 'relieved' }];
+    }
+    return [{ speaker, text: '……还有话没说完，但先记着。', action: 'look_around', expression: 'serious' }];
+  }
+
+  async generateReply(input = {}) {
+    const opts = isObject(input) ? input : {};
+    const npc = isObject(opts.npc) ? opts.npc : {};
+    const scene = isObject(opts.scene) ? opts.scene : {};
+    const history = Array.isArray(opts.history) ? opts.history.slice(-8) : [];
+    const playerText = asString(opts.playerText, '', 400);
+    const fallback = this._localStoryLines(scene, opts.recentEvents || [])[0];
+    if (!this._apiAllowed() || !this._canCall('reply')) {
+      return { ...fallback, meta: { provider: 'local' } };
+    }
+    try {
+      const messages = [
+        { role: 'system', content: this.buildInitialPrompt(npc, scene) },
+        ...history.map((h) => ({
+          role: h.role === 'player' ? 'user' : 'assistant',
+          content: asString(h.text, '', 400),
+        })).filter((m) => m.content),
+        {
+          role: 'user',
+          content: '玩家刚才说：' + (playerText || '（沉默）') + '\n请用 JSON 回复：{"lines":[{"speaker":"' + (npc.callsign || npc.name || '队友') + '","text":"1~2 句中文台词","action":"nod","expression":"serious"}]}',
+        },
+      ];
+      const reply = await this._callApi(messages, { json: true });
+      const parsed = this._parseReplyData(parseLooseJson(reply), npc.callsign || npc.name || '队友');
+      if (parsed && parsed.lines.length) return { ...parsed.lines[0], lines: parsed.lines, meta: { provider: 'api' } };
+    } catch (e) {
+      // 静默回退
+    }
+    return { ...fallback, meta: { provider: 'local' } };
+  }
+
+  // 剧情延展：读取章节/节点/最近行为，申请 1~3 句额外对话；没有 API 时给一句本地保守台词。
+  async extendStory(input = {}) {
+    const opts = isObject(input) ? input : {};
+    const scene = isObject(opts.scene) ? opts.scene : {};
+    const recentEvents = Array.isArray(opts.recentEvents) ? opts.recentEvents.slice(-12) : [];
+    const speaker = asString(scene.speaker, '队友', 24) || '队友';
+    if (scene.allowAi === false || scene.forbidden) return { lines: [], reason: 'disabled', meta: { provider: 'none' } };
+    if (!this._apiAllowed() || !this._canCall('extend')) {
+      const local = this._localStoryLines(scene, recentEvents);
+      if (!local.length || /还有话没说完/.test(local[0].text)) {
+        return { lines: [], reason: 'no-signal', meta: { provider: 'local' } };
+      }
+      return { lines: local, reason: 'local-template', meta: { provider: 'local' } };
+    }
+    try {
+      const messages = [
+        { role: 'system', content: this.buildInitialPrompt(opts.npc || { name: speaker }, scene) },
+        {
+          role: 'user',
+          content: [
+            '你刚刚经历了这一段剧情，现在申请把对话延长 1~3 句，只补充当下角色会说的话，不改变剧情走向。',
+            '最近发生的行为/数据：' + JSON.stringify(recentEvents),
+            '严格输出 JSON：{"lines":[{"speaker":"' + speaker + '","text":"中文台词","action":"nod","expression":"serious"}],"reason":"为什么这句值得留下"}',
+            '如果没有任何值得补充的内容，输出 {"lines":[],"reason":"无需延长"}。',
+          ].join('\n'),
+        },
+      ];
+      const reply = await this._callApi(messages, { json: true });
+      const parsed = this._parseReplyData(parseLooseJson(reply), speaker);
+      if (parsed && parsed.lines.length) {
+        return { lines: parsed.lines, reason: parsed.reason || 'api', meta: { provider: 'api' } };
+      }
+      return { lines: [], reason: parsed ? parsed.reason : 'api-empty', meta: { provider: 'api' } };
+    } catch (e) {
+      return { lines: this._localStoryLines(scene, recentEvents), reason: 'api-failed-fallback', meta: { provider: 'local' } };
+    }
   }
 
   _canCall(key) {

@@ -515,6 +515,34 @@ export class NetGame extends EventEmitter {
     return player ? this._serializePlayer(player) : null;
   }
 
+  // 3D 联机接线：把本地玩家的真实 3D 坐标/血量写回权威状态，避免“大厅 2D、战局另一套”。
+  setLocalPose(pose = {}) {
+    const player = this.selfId ? this.players.get(this.selfId) : null;
+    if (!player) return false;
+    if (Number.isFinite(Number(pose.x))) player.pos.x = clamp(Number(pose.x), -MAP_LIMIT, MAP_LIMIT);
+    if (Number.isFinite(Number(pose.z))) player.pos.z = clamp(Number(pose.z), -MAP_LIMIT, MAP_LIMIT);
+    if (Number.isFinite(Number(pose.y))) player.pos.y = Number(pose.y);
+    if (Number.isFinite(Number(pose.yaw))) player.yaw = Number(pose.yaw);
+    if (Number.isFinite(Number(pose.hp))) player.hp = Math.max(0, Math.min(player.maxHp || 100, Number(pose.hp)));
+    return true;
+  }
+
+  // 3D 命中结算入口：按 id 扣网络玩家血量，走现有的模式规则与事件广播。
+  damagePlayer(targetId, amount, attackerId = null) {
+    const target = this.players.get(targetId);
+    if (!target) return false;
+    const attacker = this.players.get(attackerId || this.selfId) || target;
+    if (this.isHost) return this._damagePlayer(target, Math.max(1, Number(amount) || 1), attacker);
+    // 客户端不直接改权威状态：交给主机处理。
+    if (!this.transport || !this.transport.open) return false;
+    return this._send(this.transport, createMessage('event', {
+      kind: 'client_damage',
+      targetId,
+      amount: Math.max(1, Number(amount) || 1),
+      time: this.time,
+    }));
+  }
+
   getSnapshot() {
     if (this._lastSnapshot) return cloneJson(this._lastSnapshot, this._lastSnapshot);
     return this.isHost ? this._buildSnapshot() : null;
@@ -851,6 +879,11 @@ export class NetGame extends EventEmitter {
         break;
       case 'event':
         if (player) {
+          if (msg.kind === 'client_damage' && msg.targetId) {
+            const target = this.players.get(String(msg.targetId));
+            if (target) this._damagePlayer(target, Math.max(1, Number(msg.amount) || 1), player);
+            break;
+          }
           this._emitAndBroadcastEvent({
             kind: msg.kind,
             ...(msg.data && typeof msg.data === 'object' ? msg.data : {}),

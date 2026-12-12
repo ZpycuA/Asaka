@@ -6,8 +6,6 @@
    房间列表持久化在 localStorage: LaiAsaka_StraightRooms_v1。
    ============================================================ */
 
-import { ArenaView } from './arena.js';
-
 const ROOMS_KEY = 'LaiAsaka_StraightRooms_v1';const NICK_KEY = 'LaiAsaka_StraightNick_v1';
 const SERVER_KEY = 'LaiAsaka_StraightServer_v1';
 const DEFAULT_SERVER = 'ws://127.0.0.1:8787';
@@ -189,10 +187,6 @@ export class StraightLobbyUI {
     this._bindDom();
     this._bindOnline();
     this.mounted = true;
-    if (this._els.arenaHost) {
-      this.arena = new ArenaView(this._els.arenaHost, this.online);
-      this.arena.mount();
-    }
 
     const net = this.online && this.online.net;
     if (net && net.getPlayers) this.players = net.getPlayers();
@@ -203,7 +197,6 @@ export class StraightLobbyUI {
 
   unmount() {
     if (!this.mounted) return;
-    if (this.arena) { try { this.arena.unmount(); } catch (_) {} this.arena = null; }
     for (const fn of this._unsubs) {
       try { fn(); } catch { /* ignore */ }
     }
@@ -304,11 +297,6 @@ export class StraightLobbyUI {
           </section>
         </main>
       </div>
-      <section class="sx-card sx-arena-card">
-        <h3>战术视图 <span>本地：WASD + 鼠标</span></h3>
-        <div data-ref="arenaHost" style="display:none"></div>
-        <div class="sx-hint">开始对局后这里变成可玩的俯视战场；它跑 NetGame 的主机权威快照，不是 3D 撤离地图。</div>
-      </section>
       <section class="sx-card sx-script">
         <div class="sx-scripth">
           <h3>脚本 API</h3><span>window.AsakaStraight</span>
@@ -317,7 +305,7 @@ export class StraightLobbyUI {
         <textarea data-ref="script" spellcheck="false">api.chat('hello from script');</textarea>
         <pre data-ref="scriptLog">// 输出显示在这里</pre>
       </section>
-      <footer class="sx-foot">没有服务器时请用“创建本地房间”：Loopback + 机器人会真实推进。</footer>
+      <footer class="sx-foot">没有服务器时请用“创建本地房间”：Loopback + 机器人会真实推进；点“开始”直接进入 3D 战区。</footer>
     `;
   }
 
@@ -526,7 +514,14 @@ export class StraightLobbyUI {
   async _onStart() {
     try {
       this.online.start();
-      this._appendSystem('主机已开始对局');
+      this._appendSystem('主机已开始对局：正在进入 3D 战区');
+      try {
+        if (this.online.app && typeof this.online.app.startOnlineMatch === 'function') {
+          this.online.app.startOnlineMatch();
+        }
+      } catch (err) {
+        this._appendSystem('进入 3D 战区失败：' + (err && err.message ? err.message : err));
+      }
       this.refresh();
     } catch (err) {
       this._showError(err && err.message ? err.message : String(err));
@@ -623,7 +618,6 @@ export class StraightLobbyUI {
     }
     if (this._els.ready) this._els.ready.disabled = !connected;
     if (this._els.leave) this._els.leave.disabled = state === 'idle';
-    if (this.arena) this.arena.setActive(state === 'playing');
   }
 
   _renderRoom() {

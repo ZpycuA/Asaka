@@ -111,7 +111,9 @@ export class ThermalProjector {
           float aspect = uRes.x / max(1.0, uRes.y);
           vec2 d = (uv - c) * vec2(aspect, 1.0);
           float dist = length(d);
-          float inside = uLens > 0.5 ? smoothstep(uLensR, uLensR * 0.975, dist) : 1.0;
+          // 注意：smoothstep 的 edge0 必须小于 edge1；反过来在部分 GPU 上是未定义行为，
+          // 会直接把镜片内判成黑色。这里用 1 - smoothstep 表示“内部为 1”。
+          float inside = uLens > 0.5 ? (1.0 - smoothstep(uLensR * 0.975, uLensR, dist)) : 1.0;
 
           vec2 tuv = uv;
           if (uLens > 0.5) {
@@ -119,6 +121,10 @@ export class ThermalProjector {
             tuv = c + (uv - c) * (1.0 + 0.075 * r * r);
           }
           vec3 th = texture2D(tThermal, clamp(tuv, 0.001, 0.999)).rgb * uGain;
+          vec3 mainCol = texture2D(tMain, clamp(uv, 0.001, 0.999)).rgb;
+          // 兜底：热像通道异常（材质/RT/驱动）时，至少保留 10% 的正常画面亮度，
+          // 避免整个镜片变成纯黑不可用；正常时这层几乎看不见。
+          th = max(th, mainCol * 0.10);
           th = pow(max(th, vec3(0.0)), vec3(1.12));
           float scan = 0.955 + 0.045 * sin(uv.y * uRes.y * 1.6 + uTime * 9.0);
           float grain = (hash(uv * uRes + uTime * 37.0) - 0.5) * 0.045;
@@ -126,11 +132,12 @@ export class ThermalProjector {
 
           vec3 col;
           if (uLens > 0.5) {
-            col = mix(vec3(0.0), th, inside);
+            // 镜片外不再纯黑：保留 20% 正常画面，避免开热像后完全失去周边视野。
+            col = mix(mainCol * 0.20, th, inside);
             float ring = 1.0 - smoothstep(0.0, 0.0035, abs(dist - uLensR));
             col += vec3(0.46, 0.38, 0.22) * ring * 0.45;
           } else {
-            float vig = smoothstep(0.92, 0.30, dist);
+            float vig = 1.0 - smoothstep(0.30, 0.92, dist);
             col = mix(vec3(0.0), th, clamp(vig, 0.0, 1.0));
           }
           gl_FragColor = vec4(col, 1.0);
@@ -164,7 +171,7 @@ export class ThermalProjector {
       });
     }
     this._mat.uniforms.uRes.value.set(this._w, this._h);
-    this._mat.uniforms.uLensR.value = 0.25 * Math.min(this._w, this._h) / this._h;
+    this._mat.uniforms.uLensR.value = Math.max(0.08, 0.25 * Math.min(this._w, this._h) / this._h);
   }
 
   _thermalMat(heat) {
@@ -217,7 +224,9 @@ export class ThermalProjector {
       const c = mat.color;
       const lum = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
       // 环境温度跟着材质明度走：深色金属/沥青更冷，浅色墙面稍暖。
-      return 0.10 + lum * 0.2;
+      // Three 的颜色管理会把 sRGB 十六进制转成线性，0.30 实际显示仍偏黑；
+      // 这里把下限抬到 0.42，保证没有热源时也能看清地形轮廓。
+      return 0.42 + lum * 0.20;
     }
     return 0.12;
   }

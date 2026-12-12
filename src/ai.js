@@ -366,6 +366,7 @@ export const AISystem = {
     }
 
     // 所有移动状态最后统一做障碍规避，避免卡在墙角/门框
+    this._separateFriends(world, enemy, dt);
     this._avoidObstacles(world, enemy, dt);
 
     const half = world.mapSpec.size / 2 - 2;
@@ -877,6 +878,41 @@ export const AISystem = {
       if (d < bestD) { bestD = d; best = c; }
     }
     return best;
+  },
+
+  // ★ 同阵营分离：避免两三个人挤成一团互相挡枪线，最后全都不开火。
+  //   只做很小的位置修正，不接管寻路；后面仍会过碰撞与地图边界。
+  _separateFriends(world, enemy, dt) {
+    if (!enemy || !enemy.body) return;
+    let sx = 0, sz = 0, n = 0;
+    const list = world.enemies || [];
+    for (const o of list) {
+      if (!o || o === enemy || !o.alive || !o.body) continue;
+      if (!!o.isAlly !== !!enemy.isAlly) continue;
+      const dx = enemy.body.position.x - o.body.position.x;
+      const dz = enemy.body.position.z - o.body.position.z;
+      const d = Math.hypot(dx, dz);
+      if (d > 0.05 && d < 2.0) {
+        const w = (2.0 - d) / 2.0;
+        sx += (dx / d) * w;
+        sz += (dz / d) * w;
+        n++;
+      }
+    }
+    if (!n) {
+      if (enemy._clumpT) enemy._clumpT = 0;
+      return;
+    }
+    enemy._clumpT = (enemy._clumpT || 0) + dt;
+    const push = Math.min(1.4, 0.35 + enemy._clumpT) * (enemy.spec && enemy.spec.speed ? enemy.spec.speed : 4);
+    enemy.body.position.x += (sx / n) * push * dt;
+    enemy.body.position.z += (sz / n) * push * dt;
+    // 挤在一起时不要还保持“原地瞄准”的姿态：给一点侧移，让枪线错开。
+    if (enemy._clumpT > 0.35) {
+      const side = enemy._flankSlot || (enemy._flankSlot = Math.random() < 0.5 ? -1 : 1);
+      enemy.body.position.x += (-sz / Math.max(0.01, Math.hypot(sx, sz))) * side * 0.9 * dt;
+      enemy.body.position.z += (sx / Math.max(0.01, Math.hypot(sx, sz))) * side * 0.9 * dt;
+    }
   },
 
   // 障碍规避：所有状态在写入速度后统一过一遍，防止 AI 顶着墙角“原地巡逻”
@@ -1822,6 +1858,42 @@ export const AISystem = {
     } else if (w) {
       enemy._reloadTimer = aiReload;
       enemy._isReloading = false;
+    }
+
+    // ★ 弹尽兜底：主武器空且没有任何备弹时，先换副武器，再拔近战；都没有就脱离。
+    //   旧版会继续端着空枪站在原地，看起来像“纠结/发呆”。
+    if (w && w.loaded && w.loaded.qty <= 0 && _ammoLeft <= 0) {
+      const sec = enemy.weapons && enemy.weapons.secondary;
+      const secAmmo = sec ? ((sec.loaded && sec.loaded.qty || 0) + (sec.reserve || 0) + (sec._aiReserve || 0)) : 0;
+      if (sec && secAmmo > 0 && !sec.disabled && enemy.weapon !== sec) {
+        enemy.currentSlot = 'secondary';
+        enemy.weapon = sec;
+        enemy._weaponLock = world.time + 0.5;
+        enemy.fireCd = Math.max(enemy.fireCd || 0, 0.25);
+        enemy._dryAt = 0;
+      } else if (enemy.weapons && enemy.weapons.melee && enemy.weapon !== enemy.weapons.melee) {
+        enemy.currentSlot = 'melee';
+        enemy.weapon = enemy.weapons.melee;
+        enemy.state = 'melee';
+        enemy.stateT = 0;
+        enemy._weaponLock = world.time + 0.3;
+        enemy._dryAt = 0;
+      } else if (!enemy._dryAt) {
+        enemy._dryAt = world.time;
+      } else if (world.time - enemy._dryAt > 2.5 && enemy.state !== 'retreat' && enemy.state !== 'flee') {
+        // 真的没弹：不要站桩，向队友/掩体方向退，等换枪或补给。
+        const p = world.player;
+        enemy.state = 'retreat';
+        enemy._retreatUntil = world.time + 6;
+        if (p && p.body) {
+          const dx = enemy.body.position.x - p.body.position.x;
+          const dz = enemy.body.position.z - p.body.position.z;
+          const d = Math.hypot(dx, dz) || 1;
+          enemy.targetPos = { x: enemy.body.position.x + dx / d * 10, z: enemy.body.position.z + dz / d * 10 };
+        }
+      }
+    } else {
+      enemy._dryAt = 0;
     }
 
     // ★ 长时间一枪不放（换弹卡住/双方都在等对方先露头/弹匣记账异常）：
