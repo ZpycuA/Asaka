@@ -1,3 +1,4 @@
+import {RhythmGame} from './story/rhythm.js';
 /* ============================================================
    LaiAsaka Engine · 据点 / 队伍 / 出战准备
    ------------------------------------------------------------
@@ -322,6 +323,8 @@ export class HomeScreen {
   }
 
   close(){
+    this._rehearsal?.destroy();
+    this._rehearsal = null;
     this.root.classList.remove('on');
     document.body.classList.remove('home-active');
     this._hideModal();
@@ -585,7 +588,10 @@ export class HomeScreen {
         + '<div class="char-desc" style="color:#ffe0a0;margin-top:4px">“' + esc(greet) + '”</div>'
         + '<div class="char-row" style="border-top:1px solid rgba(255,255,255,.08);margin-top:8px"><span>默契</span><b>' + compat + ' · ' + esc(COMPAT_WORD(compat)) + '</b></div>'
         + '<div class="char-bar"><i style="width:' + Math.max(0, Math.min(100, compat / 28 * 100)) + '%"></i></div>'
-        + '<div class="char-desc">默契是长期数值，来自结算音游；它不会显示成“好感”，也不会替代好感。</div>';
+        + '<div class="char-desc">' + (d.flags?.['rehearsed_' + id]
+          ? '首次排练的好感奖励已领取。再次完成排练仍可改变默契。'
+          : '完成一次双人排练并击中至少一个音符，好感 +1。中途退出不结算。') + '</div>'
+        + '<button class="home-btn primary" data-rehearse>双人排练 · 45 秒</button>';
     } else {
       content = '<div class="char-row"><span>Aselevel</span><b>' + (typeof ase === 'number' ? ase.toFixed(2) : '—') + '</b></div>'
         + '<div class="char-row"><span>模板</span><b>' + esc(char.tag ? this.app.engine.i18n.t(char.tag) : '—') + '</b></div>'
@@ -631,6 +637,38 @@ export class HomeScreen {
         ${petHtml}
       </div>
     </div>`;
+    this.elBody.querySelector('[data-rehearse]')?.addEventListener('click', async () => {
+      if (this._rehearsal) return;
+      const session = new RhythmGame({
+        app:this.app, character:id, duration:45, title:'双人排练 · ' + sel.name,
+        onFinish:result => {
+          if (this._rehearsal !== session) return;
+          session.destroy();
+          this._rehearsal = null;
+          if (!result.interrupted && result.hits > 0) {
+            d.flags ||= {};
+            const key = 'rehearsed_' + id;
+            if (!d.flags[key]) {
+              d.affection ||= {};
+              d.affection[id] = (d.affection[id] || 0) + 1;
+              d.flags[key] = true;
+            }
+            this.app.applyRhythmResult(result);
+          }
+          this.render();
+        }
+      });
+      this._rehearsal = session;
+      try { await session.start(); }
+      catch (error) {
+        if (this._rehearsal !== session) return;
+        session.destroy();
+        this._rehearsal = null;
+        console.error('排练启动失败',error);
+        const button = this.elBody.querySelector('[data-rehearse]');
+        if (button) button.textContent = '启动失败 · 重试';
+      }
+    });
     this.elBody.querySelectorAll('[data-char-sel]').forEach(btn => {
       btn.addEventListener('click', () => { this._selectedChar = btn.dataset.charSel; this._petChar = btn.dataset.charSel; this.render(); });
     });

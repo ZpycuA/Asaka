@@ -56,7 +56,15 @@ export class RhythmAudio {
     }
     try {
       this.ctx = new AC();
-      await this.ctx.resume();
+      const ctx = this.ctx;
+      let timer;
+      try {
+        await Promise.race([ctx.resume(), new Promise((_,reject) => {
+          timer = setTimeout(() => reject(new Error('audio start timed out')), 1200);
+        })]);
+        if (ctx !== this.ctx || this._stopped) return false;
+        if (ctx.state === 'suspended') throw new Error('audio suspended');
+      } finally { clearTimeout(timer); }
       this.master = this.ctx.createGain();
       this.master.gain.value = 0.9;
       this.master.connect(this.ctx.destination);
@@ -74,6 +82,8 @@ export class RhythmAudio {
       this._usingFallback = false;
       return true;
     } catch (e) {
+      try { this.ctx?.close()?.catch(()=>{}); } catch (_) {}
+      this.ctx = null;
       console.warn('[RhythmAudio] WebAudio 不可用，回退到静音时钟', e);
       this._usingFallback = true;
       this._fallbackStart = performance.now() / 1000;
@@ -99,18 +109,18 @@ export class RhythmAudio {
   // 暂停用 AudioContext.suspend()，不要 stop/restart：时钟停住，谱面不会回到开头。
   suspend() {
     if (!this.ctx) return;
-    try { this.ctx.suspend(); } catch (_) {}
+    try { this.ctx.suspend().catch(() => {}); } catch (_) {}
   }
 
   resume() {
     if (!this.ctx) return;
-    try { this.ctx.resume(); } catch (_) {}
+    try { this.ctx.resume().catch(() => {}); } catch (_) {}
   }
 
   // 没有 WebAudio 时，暂停必须手动把 fallback 起点往后推，否则恢复后音符会集体过期。
   shiftClock(seconds) {
     if (!this._usingFallback) return;
-    this._fallbackStart -= Math.max(0, Number(seconds) || 0);
+    this._fallbackStart += Math.max(0, Number(seconds) || 0);
   }
 
   _makeNoiseBuffer() {

@@ -137,8 +137,73 @@ export class Inventory {
   }
 
   /* ====================== 创建 / 销毁 ====================== */
+  // 技能物品不注册到市场或随机物资表。原装备树整棵暂存，不占用背包格。
+  beginMimic(def) {
+    if (this._mimic || !def) return false;
+    const slots = ['helmetShell', 'helmetVisor', 'vestFiber', 'vestPlate', 'helmetMount'];
+    const original = Object.fromEntries(slots.map(slot => [slot, this.equipped[slot]]));
+    const held = new Map();
+    const keep = uid => {
+      if (!uid || held.has(uid)) return;
+      const item = this.items.get(uid);
+      if (!item) throw new Error('缺少原装备 ' + uid);
+      held.set(uid, { item, parent: this.parentOf.get(uid) });
+      for (const children of [item.subSlots, item.attachments, item.mounts]) {
+        for (const child of Object.values(children || {})) keep(child);
+      }
+      if (item.innerGrid) for (const child of item.innerGrid.items.keys()) keep(child);
+    };
+    const temp = new Set();
+    const names = ['头盔', '面罩', '护甲', '插板'];
+    const ids = [];
+    try {
+      for (const uid of Object.values(original)) keep(uid);
+      for (const [i, table] of slots.slice(0,4).entries()) {
+        const name = 'BYinC · ' + names[i];
+        const definition = {
+          name, desc: '布雯的闪耀回归。拟载结束时自动归还原装备。',
+          armorLv: def.armorLv, maxDur: def.durability, rarity: def.rarity,
+          weight: def.weightKg / 4, value: 0, w: 1, h: 1,
+        };
+        const uid = this.createItem(table, 'byinc_' + table, { mimicDef: definition, lockValue: true });
+        if (!uid) throw new Error('拟载创建失败');
+        temp.add(uid);
+        ids.push(uid);
+      }
+    } catch (error) {
+      for (const uid of temp) { this.items.delete(uid); this.parentOf.delete(uid); }
+      console.warn('[Inventory]', error);
+      return false;
+    }
+    for (const uid of held.keys()) { this.items.delete(uid); this.parentOf.delete(uid); }
+    this._mimic = { original, held, temp };
+    for (const [i, slot] of slots.entries()) {
+      const uid = i < 3 ? ids[i] : null;
+      this.equipped[slot] = uid;
+      if (uid) this.parentOf.set(uid, 'eq:' + slot);
+    }
+    this.items.get(ids[2]).subSlots = { plate: ids[3] };
+    this.parentOf.set(ids[3], ids[2]);
+    return true;
+  }
+
+  endMimic() {
+    const state = this._mimic;
+    if (!state) return false;
+    for (const uid of state.temp) { this.items.delete(uid); this.parentOf.delete(uid); }
+    for (const [uid, entry] of state.held) {
+      this.items.set(uid, entry.item);
+      this.parentOf.set(uid, entry.parent);
+    }
+    Object.assign(this.equipped, state.original);
+    this._mimic = null;
+    return true;
+  }
+
+  isMimicItem(uid) { return this._mimic?.temp.has(uid) || false; }
+
   createItem(table, defId, extras = {}) {
-    const def = this.content.get(table, defId);
+    const def = extras.mimicDef || this.content.get(table, defId);
     if (!def) {
       console.warn('[Inv] 未找到定义:', table, defId);
       return null;
@@ -241,12 +306,14 @@ if (extras.loadedQueue && Array.isArray(extras.loadedQueue)) {
       item.mounts = new Array(Math.max(1, def.mountSlots | 0)).fill(null);
     }
 
+    if (extras.mimicDef) item.mimicDef = def;
     this.items.set(uid, item);
     this.parentOf.set(uid, null);
     return uid;
   }
 
   destroyItem(uid) {
+    if (this.isMimicItem(uid)) return false;
     const item = this.items.get(uid);
     if (!item) return false;
 
@@ -289,7 +356,7 @@ if (extras.loadedQueue && Array.isArray(extras.loadedQueue)) {
   getDef(itemOrUid) {
     const item = typeof itemOrUid === 'string' ? this.items.get(itemOrUid) : itemOrUid;
     if (!item) return null;
-    return this.content.get(item.table, item.defId);
+    return item.mimicDef || this.content.get(item.table, item.defId);
   }
 
   // 旧存档补新字段：电子属性、损坏状态、分类、重量
@@ -1003,7 +1070,34 @@ if (extras.loadedQueue && Array.isArray(extras.loadedQueue)) {
   }
 
   /* ====================== 容器操作 ====================== */
+  // 预排每件物品的位置，全部可放下才移动。保留 UID 和归属，不拆分或合并。
+  storeLoadout() {
+    const stash = this.containers.stash;
+    if (this._mimic || !stash?.isActive) return false;
+    const nested = ['pocket', 'bag', 'chest'].flatMap(name => this.containers[name]?.uids || []);
+    const ids = [...new Set([...nested, ...Object.values(this.equipped).filter(Boolean)])];
+    const plan = GridContainer.fromJSON(stash.toJSON());
+    const items = ids.map(uid => this.items.get(uid));
+    if (items.some(item => !item || plan.items.has(item.uid))) return false;
+    items.sort((a,b) => b.w*b.h - a.w*a.h);
+    for (const {uid,w,h} of items) {
+      const pos = this._findSlot(plan, w, h, false);
+      if (!pos) return false;
+      this._occupy(plan,uid,pos.x,pos.y,pos.rotated ? h : w,pos.rotated ? w : h,pos.rotated);
+    }
+    // 先清随身格，最后再卸下背包和胸挂。
+    for (const uid of ids) {
+      const pos = plan.items.get(uid);
+      this._detach(uid);
+      this._occupy(stash,uid,pos.x,pos.y,pos.w,pos.h,pos.rotated);
+      this.items.get(uid).rotated = pos.rotated;
+      this.parentOf.set(uid,'c:stash');
+    }
+    return true;
+  }
+
   addToContainer(name, uid, opts) {
+    if (this.isMimicItem(uid)) return { ok: false, reason: 'mimic_locked' };
   opts = opts || {};
   let container;
   let parentPath;
@@ -1039,6 +1133,7 @@ if (extras.loadedQueue && Array.isArray(extras.loadedQueue)) {
   const stackLimit = item.stackLimit || 1;
   if (!opts.noMerge && !Number.isFinite(opts.x) && stackLimit > 1 && item.dur === item.durMax) {
     for (const [otherUid] of container.items) {
+      if (otherUid === uid) continue;
       const other = this.items.get(otherUid);
       if (!other) continue;
       if (other.table !== item.table || other.defId !== item.defId) continue;
@@ -1140,6 +1235,7 @@ if (extras.loadedQueue && Array.isArray(extras.loadedQueue)) {
 
   /* ====================== 装备操作 ====================== */
   equip(slot, uid) {
+    if (this.isMimicItem(uid) || (this._mimic && Object.hasOwn(this._mimic.original, slot))) return { ok: false, reason: 'mimic_locked' };
     if (!EQUIP_SLOTS.includes(slot)) return { ok: false, reason: 'bad_slot' };
     const item = this.items.get(uid);
     if (!item) return { ok: false, reason: 'no_item' };
@@ -1204,6 +1300,7 @@ this.equipped[slot] = uid;
   }
 
   unequip(slot) {
+    if (this._mimic && Object.hasOwn(this._mimic.original, slot)) return null;
     if (!EQUIP_SLOTS.includes(slot)) return null;
     const uid = this.equipped[slot];
     if (!uid) return null;
@@ -1281,6 +1378,7 @@ this.equipped[slot] = uid;
   }
 
  transferItem(targetInv, uid, targetContainer, targetPos = null) {
+    if (this.isMimicItem(uid)) return { ok: false, reason: 'mimic_locked' };
   const item = this.items.get(uid);
   if (!item) return { ok: false, reason: 'no_item' };
   // 源弹链先留档：createItem 内部会用基础弹匣容量做一次 normalize，
@@ -1658,6 +1756,7 @@ _rollbackTransferredTree(targetInv, newUid, srcUid) {
   }
 
   attachToSubSlot(hostUid, subSlot, attachUid) {
+    if (this.isMimicItem(hostUid) || this.isMimicItem(attachUid)) return { ok: false, reason: 'mimic_locked' };
     const host = this.items.get(hostUid);
     const attach = this.items.get(attachUid);
     if (!host || !attach) return { ok: false, reason: 'no_item' };
@@ -1718,6 +1817,7 @@ _rollbackTransferredTree(targetInv, newUid, srcUid) {
   }
 
   detachSubSlot(hostUid, subSlot) {
+    if (this.isMimicItem(hostUid)) return null;
     const host = this.items.get(hostUid);
     if (!host || !host.subSlots) return null;
     const uid = host.subSlots[subSlot];
@@ -1852,8 +1952,19 @@ _rollbackTransferredTree(targetInv, newUid, srcUid) {
 
   /* ====================== 序列化 ====================== */
   serialize() {
+    // 存档始终写回原装备，实时拟载和其耐久只属于当前战局。
     const items = [];
-    for (const item of this.items.values()) {
+    const saved = this._mimic;
+    const entries = saved ? new Map(this.items) : this.items;
+    const parents = saved ? new Map(this.parentOf) : this.parentOf;
+    if (saved) {
+      for (const uid of saved.temp) { entries.delete(uid); parents.delete(uid); }
+      for (const [uid, entry] of saved.held) {
+        entries.set(uid, entry.item);
+        parents.set(uid, entry.parent);
+      }
+    }
+    for (const item of entries.values()) {
       const copy = JSON.parse(JSON.stringify(item));
       // innerGrid 里存的是对象，JSON.stringify 会把它还原成 {w, h, slots: Map, items: Map} 的错乱对象
       // 所以手动替换成可序列化格式
@@ -1863,7 +1974,7 @@ _rollbackTransferredTree(targetInv, newUid, srcUid) {
       items.push(copy);
     }
     const parentOf = [];
-    for (const [k, v] of this.parentOf) parentOf.push([k, v]);
+    for (const [k, v] of parents) parentOf.push([k, v]);
     const containers = {};
     for (const name in this.containers) {
       containers[name] = this.containers[name].toJSON();
@@ -1872,7 +1983,7 @@ _rollbackTransferredTree(targetInv, newUid, srcUid) {
       _version: 2,
       items,
       parentOf,
-      equipped: JSON.parse(JSON.stringify(this.equipped)),
+      equipped: { ...this.equipped, ...saved?.original },
       containers,
       uidCounter: _uidCounter,
     };
@@ -1880,6 +1991,7 @@ _rollbackTransferredTree(targetInv, newUid, srcUid) {
 
   deserialize(data) {
     if (!data) return;
+    this._mimic = null;
     this.items.clear();
     this.parentOf.clear();
 

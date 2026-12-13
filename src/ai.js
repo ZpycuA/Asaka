@@ -1,3 +1,10 @@
+export function engagementDistance(def,ai,rule,tactic) {
+  const reach = def.range || 45;
+  const intent = tactic === 'hunt' ? .19 : tactic === 'suppress' ? .52 : .36;
+  const ideal = Math.max(ai.keepDistance || 0, reach*intent);
+  return Math.min(reach*.86,rule.preferredMax || 60,Math.max(rule.preferredMin || 6,ideal));
+}
+
 import {updateAim} from './fieldGear.js';
 /* ============================================================
    LaiAsaka Engine · AI 系统（从 game.js 拆出）
@@ -92,7 +99,7 @@ export const AISystem = {
       this._limitEngagement(world, enemy, target, dist);
       // ★ 正在翻尸体/救人的单位，一旦看见玩家（近距离）必须立刻中断：
       //   旧版会继续蹲在尸体堆里，玩家看到的就是“看着我傻站着”。
-      if (canSee && dist < 24 && (enemy.state === 'loot' || enemy.state === 'aid')) {
+      if (canSee && (enemy.state === 'loot' || enemy.state === 'aid')) {
         enemy.state = 'combat';
         enemy.stateT = 0;
         if (!(enemy.reactionTimer > 0)) {
@@ -181,7 +188,9 @@ export const AISystem = {
     //   旧版远近视别速率差距不够大，近距离也要按同样的秒数累积警觉度。
     if (canSee) {
       const prox = dist < 12 ? (1 - dist / 12) : 0;
-      const rate = (1.1 + ai.perception * 2.2 + prox * 2.8) / (dist * 0.055 + 0.72);
+      const reach = enemy.weapon?.def?.range || 0;
+      const rate = (1.1 + (ai.perception ?? .5)*2.2 + prox*2.8) /
+        (.72 + Math.min(dist*.055, dist <= reach ? 1.25 : 6));
       enemy.awareness = Math.min(1.2, enemy.awareness + dt * rate);
       if (dist <= 5) enemy.awareness = Math.max(enemy.awareness, 0.78);
     } else {
@@ -1308,8 +1317,7 @@ export const AISystem = {
   _combatMove(world, enemy, dt, dist, ai, rule, target) {
     const wDef = (enemy.weapon && enemy.weapon.def) || {};
     const wRange = wDef.range || 45;
-    const preferred = Math.max(rule.preferredMin || 6, Math.min(rule.preferredMax || 60,
-      ai.keepDistance || wRange * 0.7));
+    const preferred = engagementDistance(wDef,ai,rule,enemy.planTactic);
     const contact = (enemy.body.radius || 1.2) + (target.body.radius || 1.2) + (rule.spacingMargin || 0.5);
     const sprint = (enemy.spec.speed || 4) * (enemy._aiSpeedMul || 1);
     const aim = enemy.angle;
@@ -1321,10 +1329,10 @@ export const AISystem = {
     //   旧版让它们 investigate 站在 16m 看戏，看起来像傻站；现在它们会在射程内压枪。
     if (enemy._overwatch) {
       if (enemy.prone) this._setProne(enemy, false);
-      if (d < 14) {
+      if (d < Math.min(14,preferred*.6)) {
         world._aiMoveTo(enemy, ex + (ex - target.body.position.x) / d * 4,
           ez + (ez - target.body.position.z) / d * 4, sprint * 0.9, dt);
-      } else if (d > 22) {
+      } else if (d > Math.max(22, preferred*1.3)) {
         world._aiMoveTo(enemy, ex + dx / d * 4, ez + dz / d * 4, sprint * 0.75, dt);
       } else {
         enemy.body.velocity.x *= 0.72;
@@ -1362,6 +1370,16 @@ export const AISystem = {
       return;
     }
     if (enemy.prone) this._setProne(enemy, false);
+
+    // Finish the first aim cycle before resuming an approach. Cover and evasion take priority.
+    const readyHere = enemy.weapon?.loaded?.qty > 0 && !enemy.weapon.disabled &&
+      !enemy._isReloading && d > contact && d < wRange*.92;
+    if (readyHere && !enemy.isMoment && !enemy._lineBlockedT && !enemy._flank &&
+        (enemy.planTactic === 'hold' || (world.time - enemy._aimSince < .85 && !enemy._huntOrder))) {
+      enemy.body.velocity.x *= Math.exp(-dt*18);
+      enemy.body.velocity.z *= Math.exp(-dt*18);
+      return;
+    }
 
     // ★ 队友在满血时也会因为“多个敌人 / 刚挨打”主动进掩体，
     //   不再等到 60% 血才第一次找掩体（那时往往已经来不及）。
@@ -3815,7 +3833,7 @@ AISystem._combat = function (world, enemy, dt, dist, canSee, ai) {
   if (!loaded || enemy._isReloading) return r;
   if (enemy.stunnedUntil && world.time < enemy.stunnedUntil) return r;
   const idle = world.time - (enemy._lastFireAt || 0);
-  if (idle <= 2.8 || dist > 34) return r;
+  if (idle <= 2.8 || dist > (w.def?.range || 0)) return r;
   const blocked = world._hasFriendlyInLine ? world._hasFriendlyInLine(enemy, target) : false;
   if (blocked) {
     if (world.time > (enemy._lineFlankAt || 0)) {
@@ -3833,7 +3851,9 @@ AISystem._combat = function (world, enemy, dt, dist, canSee, ai) {
     }
     return r;
   }
-  // 有弹、没被挡、2.8 秒没开火：强制一个点射，打破“面面相觑”。
+  // The recovery path must respect the same locks as the main combat state.
+  if (enemy.reactionTimer > 0 || enemy.fireCd > 0 || enemy.burstCooldown > 0 ||
+      enemy.isMoment || w.def?.melee || this._weaponClass(w.def) === 'sniper') return r;
   world.enemyFire(enemy, target);
   enemy._lastFireAt = world.time;
   enemy.fireCd = Math.max(enemy.fireCd || 0, 0.35 + Math.random() * 0.35);

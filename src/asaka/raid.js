@@ -403,7 +403,7 @@ export class RaidDirector {
     }
     if (id === 'extract') this._unlockExtracts();
     if (id === 'intel') this.world._log('谢廖沙顿倒下。办公室里有东西。', 'p');
-    if (id === 'breach' && this._route() === 'cut') {
+    if (id === 'breach' && this.powered) {
       this.world._hint('电断了。大门不会报警，但里面的人还在。', 'p');
     }
     this._renderHud();
@@ -483,7 +483,7 @@ export class RaidDirector {
     try { this.world._spawnSmokeField(x, z, 3.2, 7, null); } catch (_) {}
     try { this.world._spawnSpark(x, 1.2, z); } catch (_) {}
     try { this.world.engine.cameraCtl.shake(0.32, 0.3); } catch (_) {}
-    this.world._log(this._route() === 'cut' ? '门开了。没有警报。' : '门被炸开。警报响了。', this._route() === 'cut' ? 'g' : 'r');
+    this.world._log(this.powered ? '门开了。没有警报。' : '门被炸开。警报响了。', this.powered ? 'g' : 'r');
   }
 
   _alarm() {
@@ -640,8 +640,8 @@ export class RaidDirector {
           this._setStage('breach');
         } else if (act.key === 'breach') {
           this._openDoor();
-          // 只有“断电”路线能安静破门；正门/沉默路线都会触发警报。
-          if (this._route() !== 'cut') this._alarm();
+          // 以本局实际完成的任务为准。
+          if (!this.powered) this._alarm();
           this._setStage('boss');
         } else if (act.key === 'intel') {
           this.intelTaken = true;

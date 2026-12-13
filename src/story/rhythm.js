@@ -165,7 +165,7 @@ export class RhythmGame {
     st.id = 'rhythm-style-v2';
     st.textContent = `
 body.rhythm-active #hud,body.rhythm-active #mobile-controls,body.rhythm-active #story-ui,body.rhythm-active #exposure-chip{opacity:0!important;pointer-events:none!important}
-#rhythm-ui{position:fixed;inset:0;z-index:320;display:none;background:radial-gradient(circle at 50% 45%,#161024 0%,#06070c 60%,#020306 100%);color:#eaf2fb;font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;overflow:hidden;touch-action:none}
+#rhythm-ui{position:fixed;inset:0;z-index:2147483600;display:none;background:radial-gradient(circle at 50% 45%,#161024 0%,#06070c 60%,#020306 100%);color:#eaf2fb;font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;overflow:hidden;touch-action:none}
 #rhythm-ui.on{display:block}
 #rhythm-ui.rh-result-on #rhythm-canvas,#rhythm-ui.rh-result-on .rh-head,#rhythm-ui.rh-result-on .rh-top-right,#rhythm-ui.rh-result-on .rh-hud-bottom{opacity:0;pointer-events:none}
 #rhythm-canvas{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none}
@@ -335,6 +335,7 @@ body.rhythm-active #hud,body.rhythm-active #mobile-controls,body.rhythm-active #
 
   _bind() {
     this._onKeyDown = (ev) => {
+      if (this.open || this._result) ev.stopImmediatePropagation();
       if (!this.open || this._finished) return;
       if (ev.key === 'Escape') { ev.preventDefault(); this._togglePause(); return; }
       if (this.paused) return;
@@ -347,6 +348,7 @@ body.rhythm-active #hud,body.rhythm-active #mobile-controls,body.rhythm-active #
       this._pressLane(lane, 'key');
     };
     this._onKeyUp = (ev) => {
+      if (this.open || this._result) ev.stopImmediatePropagation();
       if (!this.open) return;
       const k = String(ev.key || '').toLowerCase();
       const keys = this.lanes === 7 ? KEY7 : KEY6;
@@ -389,6 +391,7 @@ body.rhythm-active #hud,body.rhythm-active #mobile-controls,body.rhythm-active #
     };
     this.canvas.addEventListener('pointerup', endPointer);
     this.canvas.addEventListener('pointercancel', endPointer);
+    this.canvas.addEventListener('lostpointercapture', endPointer);
 
     const closePause = this.root.querySelector('#rh-resume');
     if (closePause) closePause.onclick = () => this._setPaused(false);
@@ -414,6 +417,7 @@ body.rhythm-active #hud,body.rhythm-active #mobile-controls,body.rhythm-active #
   /* ===================== 生命周期 ===================== */
   async start() {
     if (this.open) return;
+    this.app?.engine?.input?.releaseAll();
     this.open = true;
     this.paused = false;
     this._finished = false;
@@ -431,32 +435,27 @@ body.rhythm-active #hud,body.rhythm-active #mobile-controls,body.rhythm-active #
     this.bubble = { text: this.cfg.quote[0], ttl: 4 };
     this._nextTalk = 11;
     this._resize();
-    await this._audio.start({ bpm: this.chart.bpm, duration: this.duration });
+    const audio = this._audio;
+    const audible = await audio.start({ bpm: this.chart.bpm, duration: this.duration });
+    if (!this.open || this._finished) return;
+    if (audio !== this._audio) return;
+    if (this.paused) {
+      this._pauseFallbackTs = performance.now() / 1000;
+      audio.suspend();
+    }
+    if (!audible) this.bubble = {text:'当前为静音演奏，跟随下落的音符拍击。',ttl:5};
     this._audio.update();
     this._lastTs = 0;
     this._loop();
   }
 
   restart() {
-    if (this._raf) { cancelAnimationFrame(this._raf); this._raf = null; }
-    this._finished = false;
-    this.paused = false;
-    this.open = true;
-    this._result = null;
-    this._pauseFallbackTs = 0;
-    this.effects = [];
-    this.sparks = [];
-    this.elResult.classList.remove('on');
-    this.root.classList.add('on');
-    this.root.classList.remove('rh-result-on');
-    this.elPause.classList.remove('on');
-    this._resetScore();
-    this.bubble = { text: this.cfg.quote[0], ttl: 4 };
-    this._nextTalk = 11;
+    if (this._raf) cancelAnimationFrame(this._raf);
+    this._raf = null;
+    this.open = false;
     this._audio.stop();
     this._audio = new RhythmAudio(this.settings);
-    this._lastTs = 0;
-    this._audio.start({ bpm: this.chart.bpm, duration: this.duration }).then(() => this._loop());
+    return this.start();
   }
 
   _resetScore() {
@@ -769,7 +768,7 @@ body.rhythm-active #hud,body.rhythm-active #mobile-controls,body.rhythm-active #
   }
 
   _setPaused(paused) {
-    if (this._finished) return;
+    if (this._finished || this.paused === !!paused) return;
     this.paused = !!paused;
     this.elPause.classList.toggle('on', this.paused);
     // 用 suspend/resume 保留 AudioContext 时钟；stop/restart 会让谱面回到 0 秒。
@@ -1324,6 +1323,7 @@ body.rhythm-active #hud,body.rhythm-active #mobile-controls,body.rhythm-active #
 
   abort() {
     if (!this.open && !this._result) return;
+    this._result = null;
     this._finished = true;
     this.open = false;
     this.root.classList.remove('fever-on');
@@ -1337,6 +1337,7 @@ body.rhythm-active #hud,body.rhythm-active #mobile-controls,body.rhythm-active #
 
   destroy() {
     this.abort();
+    this.onFinish = null;
     if (this._onKeyDown) window.removeEventListener('keydown', this._onKeyDown, true);
     if (this._onKeyUp) window.removeEventListener('keyup', this._onKeyUp, true);
     if (this._onResize) window.removeEventListener('resize', this._onResize);

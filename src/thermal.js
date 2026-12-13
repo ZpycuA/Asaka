@@ -95,6 +95,7 @@ export class ThermalProjector {
         uRes: { value: new THREE.Vector2(1, 1) },
         uTime: { value: 0 },
         uLens: { value: 1 },
+        uHelmet: { value: 0 },
         uLensC: { value: new THREE.Vector2(0.5, 0.5) },
         uLensR: { value: 0.24 },
         uGain: { value: 1.0 },
@@ -111,6 +112,7 @@ export class ThermalProjector {
         uniform vec2 uRes;
         uniform float uTime;
         uniform float uLens;
+        uniform float uHelmet;
         uniform vec2 uLensC;
         uniform float uLensR;
         uniform float uGain;
@@ -134,7 +136,12 @@ export class ThermalProjector {
           vec3 col;
           if (uLens > 0.5) {
             // 镜片外不再纯黑：保留 20% 正常画面，避免开热像后完全失去周边视野。
-            col = mix(mainCol * 0.20, th, inside);
+            vec3 outside = mainCol * 0.20;
+            if (uHelmet > 0.5) {
+              float h = dot(mainCol, vec3(0.2126,0.7152,0.0722)) * 1.08;
+              outside = mix(vec3(0.006,0.009,0.014),vec3(0.98),smoothstep(0.0,1.15,sqrt(max(0.0,h))));
+            }
+            col = mix(outside, th, inside);
             float ring = 1.0 - smoothstep(0.0, 0.0035, abs(dist - uLensR));
             col += vec3(0.46, 0.38, 0.22) * ring * 0.45;
           } else {
@@ -195,9 +202,12 @@ export class ThermalProjector {
       this.active = false;
       this._lensMesh = null;
       this._tubeMesh = null;
+      this.onLens = null;
       return;
     }
     this.mode = opts.mode || 'scope';
+    this.helmet = !!opts.helmet;
+    this.onLens = opts.onLens;
     this.range = opts.range || (this.mode === 'mount' ? 180 : 600);
     this._hotRoots = (opts.hotRoots || []).filter(h => h && h.root);
     this._lensMesh = opts.lensMesh || null;
@@ -334,6 +344,8 @@ export class ThermalProjector {
 
     const prevTarget = renderer.getRenderTarget();
     const prevAutoClear = renderer.autoClear;
+    const viewport = renderer.getViewport(this._viewport ||= new THREE.Vector4());
+    const clipped = renderer.getScissorTest();
     try {
     renderer.autoClear = true;
 
@@ -343,6 +355,7 @@ export class ThermalProjector {
     if (this.mode === 'scope' && !lens) lens = { x: 0.5, y: 0.5, r: 0.25 };
     if (lens) {
       this.lensScreen = lens;
+        this.onLens?.(lens);
       this._mat.uniforms.uLensC.value.set(lens.x, lens.y);
       this._mat.uniforms.uLensR.value = lens.r;
     } else {
@@ -377,7 +390,14 @@ export class ThermalProjector {
     renderer.setRenderTarget(this._rtThermal);
     try {
       renderer.render(scene, camera);
-    } finally {
+        if (this.mode === 'scope' && this.helmet) {
+          // Reuse the second target for the shorter-range helmet image.
+          scene.fog.near = 99;
+          scene.fog.far = 207;
+          renderer.setRenderTarget(this._rtMain);
+          renderer.render(scene, camera);
+        }
+      } finally {
       // 3) 还原场景设置、枪模可见性与原始材质（任何异常都不能把枪模永久藏掉）。
       scene.fog = this._origFog;
       renderer.setClearColor(this._savedClear, this._savedClearAlpha);
@@ -386,8 +406,8 @@ export class ThermalProjector {
     }
 
     // 4) 正常画面（主画面在镜片外仍要正确，不是拿热像冒充）
-    if (this.mode === 'scope') {
-      renderer.setRenderTarget(this._rtMain);
+    if (this.mode === 'scope' && !this.helmet) {
+        renderer.setRenderTarget(this._rtMain);
       renderer.render(scene, camera);
     }
     renderer.setRenderTarget(prevTarget);
@@ -397,10 +417,22 @@ export class ThermalProjector {
     this._mat.uniforms.tThermal.value = this._rtThermal.texture;
     this._mat.uniforms.uLens.value = this.mode === 'scope' ? 1 : 0;
     this._mat.uniforms.uGain.value = this.mode === 'scope' ? 1.25 : 1.08;
-    renderer.render(this._quadScene, this._quadCam);
+    this._mat.uniforms.uHelmet.value = this.helmet ? 1 : 0;
+      if (!prevTarget) {
+        const size = renderer.getDrawingBufferSize(this._buffer ||= new THREE.Vector2());
+        const ratio = renderer.getPixelRatio();
+        renderer.setViewport(0,0,size.x/ratio,size.y/ratio);
+        renderer.setScissorTest(false);
+        this._mat.uniforms.uRes.value.copy(size);
+      }
+      renderer.render(this._quadScene, this._quadCam);
     return true;
     } finally {
       renderer.setRenderTarget(prevTarget);
+      if (!prevTarget) {
+        renderer.setViewport(viewport);
+        renderer.setScissorTest(clipped);
+      }
       renderer.autoClear = prevAutoClear;
     }
   }

@@ -670,7 +670,16 @@ class InputSystem {
   }
 
   registerAction(name, cfg){ this.actions.set(name, cfg || {}); return this; }
-  setActionState(name, active) { this.virtualActions.set(name, active); }
+  setActionState(name, active, pointerId = 0) {
+    let held = this.virtualActions.get(name);
+    if (active) {
+      if (!held) this.virtualActions.set(name, held = new Set());
+      held.add(pointerId);
+    } else if (held) {
+      held.delete(pointerId);
+      if (!held.size) this.virtualActions.delete(name);
+    }
+  }
   isKeyDown(k){ return this.keys.has(k.toLowerCase()); }
 
   // ★ 一次松开所有输入。转场/暂停/失焦时必须调用：
@@ -689,7 +698,7 @@ class InputSystem {
 
   isActive(name){
     if (this.virtualActions.has(name)) {
-      return this.virtualActions.get(name) === true;
+      return this.virtualActions.get(name).size > 0;
     }
     const cfg = this.actions.get(name);
     if (!cfg) return false;
@@ -1190,6 +1199,54 @@ this._rimLight = rim;
 /* ============================================================
    [12] MeshFactory
    ============================================================ */
+
+// GLB surfaces are cached per cast member. Gameplay owns the joints and hit boxes.
+// Only replace matching surfaces, so existing blink, tail and limb tracks stay live.
+const castAssets = new Map();
+export function loadCastSurfaces(id) {
+  if (!Object.hasOwn(looks,id)) return Promise.resolve(null);
+  if (!castAssets.has(id)) {
+    const url = new URL('../assets/actors/' + id + '.glb', import.meta.url);
+    const task = new GLTFLoader().loadAsync(url.href).then(({scene}) => {
+      const surfaces = new Map();
+      scene.traverse(node => {
+        if (node.isMesh) surfaces.set(node.name,node.geometry);
+      });
+      for (const key of ['head','eyes','fringe','uniform','larm','rarm','lleg','rleg']) {
+        if (!surfaces.has(key)) throw Error('missing surface ' + key);
+      }
+      return surfaces;
+    }).catch(error => {
+      console.warn('使用内置角色模型',id,error);
+      castAssets.delete(id);
+      return null;
+    });
+    castAssets.set(id,task);
+  }
+  return castAssets.get(id);
+}
+
+export function applyCastSurfaces(group,surfaces) {
+  if (!surfaces || group.userData.castDisposed) return false;
+  let applied = 0;
+  group.traverse(node => {
+    if (!node.isMesh || node.userData.isGlow) return;
+    const key = node.name || node.userData.part;
+    const source = surfaces.get(key);
+    if (!source || !key || key.startsWith('__')) return;
+    const previous = node.geometry;
+    node.geometry = source.clone();
+    applied++;
+    for (const child of node.children) {
+      if (child.userData.isGlow) child.geometry = node.geometry;
+    }
+    previous.dispose();
+  });
+  if (!applied) return false;
+  group.userData.castAsset = true;
+  return true;
+}
+
 class MeshFactory {
   constructor(){
     this.builders = new Map();
@@ -1230,7 +1287,7 @@ const buildHumanoid = (spec, opts) => {
   const gunMat = new THREE.MeshStandardMaterial({ color: 0x2b3542, roughness: 0.5, metalness: 0.5 });
 
   // 头部（球）· 视觉中心 2.10，覆盖 1.875~2.325
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.225, lodSegments(16, 8, 24), lodSegments(16, 6, 20)), skinMat);
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.225, spec.studio?48:lodSegments(16, 8, 24), spec.studio?32:lodSegments(16, 6, 20)), skinMat);
   head.position.y = 2.10;
   head.userData.part = 'head';
   g.add(head);
@@ -1248,7 +1305,7 @@ const buildHumanoid = (spec, opts) => {
   g.add(abdomen);
 
   // Local +Z is forward. Keep the original four part keys for existing poses.
-  const segments = lodDetailEnabled() ? 10 : 6;
+  const segments = spec.studio ? 28 : lodDetailEnabled() ? 10 : 6;
   function profile(points) {
     return new THREE.LatheGeometry(points.map(([r,y]) => new THREE.Vector2(r,y)), segments);
   }
@@ -1485,6 +1542,9 @@ const buildHumanoid = (spec, opts) => {
   }
   if (rank !== 'dummy') {
     dressActor(g,spec,{head,thorax,abdomen,larm,rarm,lleg,rleg},lodDetailEnabled());
+    if (!spec.studio && looks[spec.charId] && lodDetailEnabled() && typeof window !== 'undefined') {
+      g.castReady = loadCastSurfaces(spec.charId).then(surfaces => applyCastSurfaces(g,surfaces));
+    }
   }
 
   // 手持武器（枪管指向局部 +z）

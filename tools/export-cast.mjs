@@ -13,11 +13,11 @@ globalThis.FileReader ??= class {
   }
 };
 
-const output = new URL('../assets/transfer/',import.meta.url);
+const output = new URL('../assets/actors/',import.meta.url);
 await mkdir(output,{recursive:true});
 const factory = new MeshFactory();
 for (const charId of Object.keys(looks)) {
-  const root = factory.build('player',{charId,prazer:charId!=='buwen'});
+  const root = factory.build('player',{charId,prazer:charId!=='buwen',studio:true,civilian:true});
   root.name = charId;
   const joints = [];
   root.traverse(node => {

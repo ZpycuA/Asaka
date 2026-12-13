@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { RaidDirector } from '../src/asaka/raid.js';
@@ -88,7 +89,7 @@ test('RaidDirector：front 路线破门会触发警报', () => {
   assert.equal(alarms, 1, '正门破门应触发一次警报');
 });
 
-test('RaidDirector：drain 路线从东侧缺口进，不破门', () => {
+test('RaidDirector：drain 路线从东侧备用入口进入也会推进阶段', () => {
   const { world } = makeWorld('drain');
   const d = new RaidDirector(makeApp('drain'), world, cfg);
   d._setStage('entry');
@@ -208,4 +209,64 @@ test('RaidDirector：排水路线生成可开启的排水闸门，而不是留�
   d._openDrainDoor();
   assert.equal(d.drainDoor.open, true);
   assert.equal(d.drainDoor.obs, null);
+});
+
+for (const route of ['cut', 'front', 'drain']) {
+  test('factory_slice 实图目标坐标到南门解锁 · ' + route, () => {
+    const map = JSON.parse(readFileSync(new URL('../maps/factory_slice.json', import.meta.url), 'utf8'));
+    const { world } = makeWorld(route);
+    world.extracts = map.extracts;
+    const boss = { spec: { boss: true }, alive: true };
+    world.enemies.push(boss);
+    const director = new RaidDirector(makeApp(route), world, map.raid);
+    director._startCinematic = () => {}; // Only exercise objective transitions.
+    const move = key => {
+      const { x, z } = map.raid.objectives[key];
+      Object.assign(world.player.body.position, { x, z });
+    };
+    const interact = (key, action = key) => {
+      move(key);
+      assert.equal(director._currentAction()?.key, action);
+      assert.ok(director.tryInteract());
+    };
+    try {
+      director.start();
+      assert.equal(director.stage, {cut:'power', front:'breach', drain:'entry'}[route]);
+      if (route === 'cut') interact('power');
+      if (route === 'drain') {
+        interact('entry', 'drain');
+        assert.ok(director.drainDoor.open);
+        assert.ok(!director.doorOpen);
+      } else interact('breach');
+      move('boss');
+      director.update(.2);
+      assert.equal(director.stage, 'boss');
+      boss.alive = false;
+      director.update(.2);
+      assert.equal(director.stage, 'intel');
+      const target = map.raid.objectives.extract;
+      const south = world.extracts.find(e => e.x === target.x && e.z === target.z);
+      assert.ok(south?.locked);
+      interact('intel');
+      assert.ok(director.intelTaken);
+      assert.equal(director.stage, 'extract');
+      assert.equal(south.locked, false);
+    } finally {
+      director.destroy();
+    }
+  });
+}
+
+test('工厂简报选项本身不等于已完成支线目标',()=>{
+  const {world}=makeWorld('cut');
+  const layout=JSON.parse(readFileSync(new URL('../maps/factory_slice.json',import.meta.url),'utf8'));
+  const director=new RaidDirector(makeApp('cut'), world, layout.raid);
+  let events=0;
+  world.addAlert=()=>{events++;};
+  const {x,z}=layout.raid.objectives.breach;
+  Object.assign(world.player.body.position,{x,z});
+  director._setStage('power');
+  assert.ok(director.tryInteract());
+  assert.equal(director.powered,false);
+  assert.equal(events,1);
 });

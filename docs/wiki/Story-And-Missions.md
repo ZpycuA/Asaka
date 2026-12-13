@@ -196,7 +196,7 @@ requires: {
   - `asaka.first_deployment`（据点大门首次触发：第一次出击简报）；
   - `asaka.after_first`（首次出战成功回据点触发：第一次回来的违和与工厂线索）；
   - `asaka.factory_brief`（据点大门触发：NF-17C 工厂突袭计划，选择潜入/强攻/断电）；
-  - `asaka.factory_after`（工厂 raid 成功回据点触发：谢廖沙顿之死、女儿画册、银行编号）；
+  - `asaka.factory_after`（工厂 raid 成功回据点触发：女儿的画册、货运单与银行编号）；
   - `asaka.bank`（城东大陆银行站点触发：雪乃、主人电话、画册编号交易）；
   - `asaka.buwen`（城东废车场站点触发：布雯·叶的杀/放/收编）；
   - `asaka.krona`（城南检查线告示触发：陲延镇、黑奈契、沙城雪夜）；
@@ -233,7 +233,7 @@ requires: {
 | `asaka.lingna_route` | 据点战术板（好感够时） | `affectionMin.lingna ≥ 12` 且未见本章 | 写 `lingna_line` 节点 |
 | `asaka.yukino_route` | 大陆银行室内「总经理」站点 | `common_route_done` 且未见本章 | 写 `yukino` 节点 |
 
-> 新章节只写 flags 与任务，不改 `AsakaSave.data.flow.stage`；读档时 `continueAsaka` 按 flags 补挂缺失任务。工厂 raid 由 `GameApp.startAsakaRaid('factory')` 进入正式地图 `factory`，Boss 为 `boss_nipsel_leader`；只撤离、没打掉 Boss 不算完成。个人线不影响主线攻占进度，可在进入沙城之前反复从战术板/银行进入。雪乃线是付费交易，不靠 `affection`。
+> 新章节只写 flags 与任务，不改 `AsakaSave.data.flow.stage`；读档时 `continueAsaka` 按 flags 补挂缺失任务。工厂 raid 由 `GameApp.startAsakaRaid('factory')` 进入主线地图 `factory_slice`，Boss 为 `boss_nipsel_leader`；办公室目标完成后需取货运单，从南门撤离才写入 factory_done。个人线不影响主线攻占进度，可在进入沙城之前反复从战术板/银行进入。雪乃线是付费交易，不靠 `affection`。
 
 仍是后续：
 

@@ -969,7 +969,12 @@ export class StoryPlayer {
       duration: cfg.duration || 90,
       onFinish: (result) => this._finishRhythm(result, cfg, node),
     });
-    this._rhythm.start();
+    const session = this._rhythm;
+    session.start().catch(error => {
+      if (this._rhythm !== session) return;
+      console.warn('[Story] 合奏启动失败，继续剧情', error);
+      this._finishRhythm(null, cfg, node);
+    });
   }
 
   _finishRhythm(result, cfg, node){

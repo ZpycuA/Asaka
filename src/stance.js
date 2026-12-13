@@ -7,12 +7,18 @@ export function stanceTransform(actor) {
   const bend = actor.prone ? 0 : (actor.isCrouching ? 1.26 : 0);
   const tilt = actor.prone ? Math.PI/2 : roll*2*Math.PI + .24*bend - slide*.85;
   const lean = (actor.leanAmount || 0) * .4;
-  const hip = actor.prone ? .31 : 1-.94*(1-Math.cos(bend)) + fold*.46;
+  const hip = actor.prone ? .31 : 1-.94*(1-Math.cos(bend)) + fold*.46 + .51*Math.max(0,-Math.cos(tilt));
   return {tilt,lean,hip,bend,slide,fold};
 }
 
-export function startMove(actor, kind, time) {
-  const {x,z} = actor.body.velocity;
+export function startMove(actor, kind, time, explicit = false) {
+  let {x,z} = actor.body.velocity;
+  if (explicit && Math.hypot(x,z) < 4) {
+    const len = Math.hypot(x,z);
+    const yaw = actor.angle || 0;
+    x = 5 * (len > .3 ? x/len : Math.sin(yaw));
+    z = 5 * (len > .3 ? z/len : -Math.cos(yaw));
+  }
   const speed = Math.hypot(x,z);
   const cost = kind === 'slide' ? 9 : 15;
   if (actor.maneuver || actor.prone || actor.isCrouching || speed < 3 ||

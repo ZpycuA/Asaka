@@ -432,7 +432,7 @@ export class DeploymentBoard {
             <div class="dp-kicker" data-dp-bind="kicker">ASAKA · DEPLOYMENT</div>
             <h2 class="dp-title"><span data-dp-bind="title">出战准备</span><span class="dp-title-en" data-dp-bind="titleEn">TACTICAL BOARD</span></h2>
             <div class="dp-subline"><span data-dp-bind="map">城北旧城区</span><span class="dp-sep">/</span><span data-dp-bind="zone">未选择插入区</span></div>
-            <div class="dp-subline" style="margin-top:4px;opacity:.78;font-size:9px;letter-spacing:1px">生效：插入区 = 出生点 · 阵型 = 初始站位 · 战术 = AI 行为 · 目标 = 只标记，不判定占领</div>
+            <div class="dp-subline" style="margin-top:4px;opacity:.78;font-size:9px;letter-spacing:1px">选择目标可查看占领范围和撤离参考。未选中的据点也能占领。</div>
           </div>
           <button type="button" class="dp-close" data-dp-act="close" aria-label="关闭">
             <span class="dp-close-x" aria-hidden="true">×</span><span data-dp-bind="close">关闭</span>
@@ -821,6 +821,9 @@ export class DeploymentBoard {
         z,
         kind: this._txt(o.kind, 'objective'),
         captured: !!o.captured,
+        radius: numOrNull(o.radius),
+        hold: numOrNull(o.hold),
+        reward: numOrNull(o.reward),
       });
     }
     return out;
@@ -1524,6 +1527,18 @@ export class DeploymentBoard {
         + '<span class="dp-obj-meta">' + esc(kind) + ' · ' + Math.round(dist) + ' m</span>'
         + '</button>';
     }
+    const selected = this._selectedObjective();
+    if (selected) {
+      const exit = this._nearestExit(selected);
+      const details = [];
+      if (selected.captured) details.push('已控制 · 附近已转为安全区，后续出战保留。');
+      else if (selected.radius > 0 && selected.hold > 0) {
+        details.push('在半径 ' + selected.radius + ' m 内停留 ' + selected.hold + ' 秒，首次占领 +' + selected.reward + ' cp。');
+        details.push('附近有敌人时进度回退，离圈清零。占领后附近转为安全区。');
+      }
+      if (exit) details.push('最近撤离点直线距离 ' + Math.round(exit.distance) + ' m。虚线仅供参考，未绕开障碍。');
+      if (details.length) html += '<div style="margin:8px 0;color:#c7d6bf;font-size:12px;line-height:1.6">' + details.map(esc).join('<br>') + '</div>';
+    }
     const noneOn = !this._objectiveId;
     html += '<button type="button" class="dp-obj' + (noneOn ? ' on' : '') + '" data-dp-objective=""'
       + ' aria-pressed="' + (noneOn ? 'true' : 'false') + '">'
@@ -2072,6 +2087,7 @@ export class DeploymentBoard {
     this._drawRegions(ctx, rect);
     this._drawObstacles(ctx, rect);
     this._drawZones(ctx, rect);
+    this._drawObjectivePlan(ctx, rect);
     this._drawExtracts(ctx, rect);
     this._drawObjectives(ctx, rect);
     this._drawEnemies(ctx, rect);
@@ -2488,6 +2504,42 @@ export class DeploymentBoard {
     }
   }
 
+  _nearestExit(obj) {
+    let nearest = null;
+    for (const exit of this._layout.extracts) {
+      const distance = Math.hypot(exit.x - obj.x, exit.z - obj.z);
+      if (!nearest || distance < nearest.distance) nearest = { exit, distance };
+    }
+    return nearest;
+  }
+
+  _drawObjectivePlan(ctx, rect) {
+    const obj = this._selectedObjective();
+    if (!obj) return;
+    const p = this._screenOf(obj.x, obj.z);
+    const nearest = this._nearestExit(obj);
+    ctx.save();
+    if (nearest) {
+      const end = this._screenOf(nearest.exit.x, nearest.exit.z);
+      ctx.strokeStyle = '#91e6b5';
+      ctx.setLineDash([6, 5]);
+      ctx.beginPath();
+      ctx.moveTo(p.x, p.y);
+      ctx.lineTo(end.x, end.y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    if (!obj.captured && obj.radius > 0) {
+      ctx.strokeStyle = GOLD;
+      ctx.fillStyle = 'rgba(255,198,105,.15)';
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, obj.radius * rect.s, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
   _drawExtracts(ctx, rect) {
     const s = rect.s;
     const list = this._layout.extracts;
@@ -2556,7 +2608,7 @@ export class DeploymentBoard {
       ctx.fill();
       ctx.restore();
 
-      if (on) {
+      if (on && !obj.radius) {
         ctx.save();
         ctx.strokeStyle = 'rgba(255,217,138,.22)';
         ctx.lineWidth = 1;

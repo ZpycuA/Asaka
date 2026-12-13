@@ -525,7 +525,6 @@ export class BagUI {
     const inv = this.inv; 
     const world = this.engine.app && this.engine.app.world;
     const mimicLock = !!(world && world.player && world.player._mimicLock);
-    const mimicSlots = ['helmetShell', 'helmetVisor', 'vestFiber', 'vestPlate'];
 
     html += '<div class="bagui-sec"><h3>我的装备</h3><div class="bagui-grid-wrap" style="width:100%;height:auto;display:flex;flex-wrap:wrap;gap:4px;justify-content:center;background:transparent;border:none">';
     const equipList = [
@@ -535,19 +534,6 @@ export class BagUI {
   ['backpack', '背包'], ['chestRig', '胸挂'],
 ];
     for (const [slot, label] of equipList) {
-      // ★ 叶·拟载：护具槽显示当前生效的 BYinC 拟载装备（新数值）并锁定
-      if (mimicLock && mimicSlots.includes(slot)) {
-        const armorKey = { helmetShell: 'shell', helmetVisor: 'visor', vestFiber: 'fiber', vestPlate: 'plate' }[slot];
-        const a = (world.player.armor && world.player.armor[armorKey]) || { lv: 7, dur: 520, max: 520 };
-        const pct = Math.max(0, Math.min(100, (a.dur / (a.max || 520)) * 100));
-        html += `<div class="bagui-slot has-item" data-mimic-slot="${slot}" style="width:60px;height:60px;background:linear-gradient(180deg,rgba(255,215,0,.22),rgba(60,45,10,.9));border:1px solid rgba(255,215,0,.85);border-radius:4px;display:flex;flex-direction:column;align-items:center;justify-content:center;position:relative;box-shadow:0 0 10px rgba(255,215,0,.35);cursor:not-allowed" title="BYinC 拟载护具 Lv${a.lv} · 原装备已锁定，${Math.round(pct)}% 耐久">
-          <div style="font-size:14px;line-height:1">💎</div>
-          <div style="font-size:8px;color:#ffe066;font-weight:700;white-space:nowrap">Lv${a.lv} BYinC</div>
-          <div style="width:44px;height:3px;background:rgba(0,0,0,.65);border-radius:2px;overflow:hidden;margin-top:2px"><i style="display:block;height:100%;width:${pct}%;background:linear-gradient(90deg,#ffd700,#fff2a0)"></i></div>
-          <div style="font-size:8px;color:#ffb0b0;margin-top:1px">🔒 ${Math.round(pct)}%</div>
-        </div>`;
-        continue;
-      }
       html += this._equipSlotHtml(inv.equipped[slot], slot, label, inv);
     }
     html += '</div></div>';
@@ -954,7 +940,7 @@ export class BagUI {
       return `<div class="bagui-slot empty${searching ? ' searching' : ''}" data-corpse-search-uid="${uid}" data-src-type="equip" data-src-slot="${slot}" style="width:60px;height:60px;background:rgba(10,18,30,.8);border:1px dashed rgba(120,170,220,.4);border-radius:4px;display:flex;align-items:center;justify-content:center;cursor:pointer;color:#8fb0c8;font-size:13px;font-weight:700">${searching ? '<span class="bagui-spin">⟳</span>' : '?'}</div>`;
     }
     const def = inv.getDef(item);
-    const name = (item.damaged ? '[损坏] ' : '') + this.engine.i18n.t(def ? (def.name || def.n || '?') : '?');
+    const name = (item.mimicDef ? '锁定 · ' : '') + (item.damaged ? '[损坏] ' : '') + this.engine.i18n.t(def ? (def.name || def.n || '?') : '?');
     const rarity = item.rarity || 'L0';
     const durPct = item.durMax > 0 ? Math.max(0, Math.min(100, Math.round(item.dur / item.durMax * 100))) : -1;
     const durBar = durPct >= 0 ? `<div class="bagui-item-dur"><i style="width:${durPct}%;background:${durPct > 60 ? '#6fe07a' : durPct > 30 ? '#ffd93d' : '#ff5a5a'}"></i></div>` : '';
@@ -1301,6 +1287,7 @@ export class BagUI {
   }
 
   _quickEquip(uid) {
+    if (this.inv.isMimicItem(uid)) return;
   // ★ 仓库视图：双击 = 左/右快速转移（背包 ↔ 仓库），不是装备。
   if (this._stashMode) { this._quickTransferStash(uid); return; }
   // 插板双击 = 直接装进当前护甲（没有护甲则提示）
@@ -1612,7 +1599,7 @@ else if (item.table === 'helmetShell') targetSlot = 'helmetShell';
           html += `<div class="bagui-attach-title">内嵌插板 · ${this._esc(this.engine.i18n.t(pDef ? pDef.name : '?'))} · ${pPct}%</div>`;
           html += `<div class="bagui-grid-wrap" data-container="sub:${uid}:plate" style="width:${pw * CELL}px;height:${ph * CELL}px;position:relative;background:rgba(10,18,30,.8);border:1px solid rgba(80,125,175,.2);border-radius:4px">`;
           html += this._itemHtml(pUid, { x: 0, y: 0, w: pw, h: ph, rotated: false }, `sub:${uid}:plate`, inv);
-          html += `</div><div style="font-size:9px;color:#6f8fae;margin-top:2px">把插板拖到背包/胸挂即可取出</div>`;
+          html += `</div><div style="font-size:9px;color:#6f8fae;margin-top:2px">${item.mimicDef ? '拟载期间锁定' : '把插板拖到背包/胸挂即可取出'}</div>`;
         } else {
           html += `<div style="margin-top:6px;padding:5px 6px;background:rgba(20,32,46,.7);border-left:3px solid #7fd0ff;border-radius:4px">
             <div style="color:#9fd8ff">内嵌插板：${pItem ? this._esc(this.engine.i18n.t(pDef ? pDef.name : '?')) : '—'} · ${pPct}%</div>
@@ -2075,7 +2062,7 @@ else if (item.table === 'helmetShell') targetSlot = 'helmetShell';
       html += `<button class="bagui-btn" id="bagui-sell-btn" style="background:rgba(200,80,80,.6);border-color:rgba(255,100,100,.8);margin-top:8px">卖出 (${sellValue} cp)</button>`;
     }
 
-    if (isInMatch && inv === this.inv && !isInStash) {
+    if (isInMatch && inv === this.inv && !isInStash && !inv.isMimicItem(uid)) {
       html += `<button class="bagui-btn" id="bagui-discard-btn" style="background:rgba(100,100,100,.5);border-color:rgba(200,200,200,.5)">丢弃到地面</button>`;
     }
 
@@ -2084,7 +2071,7 @@ else if (item.table === 'helmetShell') targetSlot = 'helmetShell';
       html += '<button class="bagui-btn" data-stow>摘下面罩并收纳</button>';
 
     }
-    const roster = own && this.mode === 'asaka' && world?.peaceful && !world.replayMode
+    const roster = own && !inv.isMimicItem(uid) && this.mode === 'asaka' && world?.peaceful && !world.replayMode
       && !item.looted && !item.storyOnly && !def.storyOnly && inv.parentOf.get(uid) !== 'c:loot'
       ? this.engine.app.getPartyRoster() : [];
     if (roster.length) {
@@ -2644,6 +2631,7 @@ else if (item.table === 'helmetShell') targetSlot = 'helmetShell';
 
   /* ===== 拖拽 ===== */
   _onDown(e, uid, el) {
+    if (this.inv.isMimicItem(uid)) return;
     if (e.button !== undefined && e.button > 0) return;
     e.preventDefault(); 
     const rect = el.getBoundingClientRect();
@@ -3805,6 +3793,11 @@ _swapGridItems(inv, uidA, cNameA, posA, uidB, cNameB, posB) {
     const rim = new THREE.DirectionalLight(0x88aaff, 0.8); rim.position.set(-4, 3, -3); scene.add(rim);
 
     const mesh = this.engine.meshes.build('player', {...spec, charId});
+    if (mesh.castReady) {
+      mesh.castReady.then(ready => {
+        if (ready && this._previewCanvas === canvas && canvas.isConnected) draw();
+      });
+    }
     scene.add(mesh);
     // Share the main context. Keep just a snapshot between inventory redraws.
     const ratio = Math.min(1.5, devicePixelRatio || 1, 768/Math.max(w,h));
@@ -3812,30 +3805,35 @@ _swapGridItems(inv, uidA, cNameA, posA, uidB, cNameB, posB) {
     canvas.width = Math.ceil(w*ratio);
     canvas.height = Math.ceil(h*ratio);
     canvas.style.cssText = 'width:100%;height:100%;transform:scaleY(-1)';
-    const target = new THREE.WebGLRenderTarget(canvas.width, canvas.height);
-    target.texture.colorSpace = THREE.SRGBColorSpace;
-    const old = renderer.getRenderTarget();
-    const clear = renderer.getClearColor(new THREE.Color());
-    const alpha = renderer.getClearAlpha();
-    try {
-      renderer.setRenderTarget(target);
-      renderer.setClearColor(0,0);
-      renderer.clear();
-      renderer.render(scene,camera);
-      const ctx = canvas.getContext('2d');
-      const pixels = ctx.createImageData(canvas.width,canvas.height);
-      renderer.readRenderTargetPixels(target,0,0,canvas.width,canvas.height,new Uint8Array(pixels.data.buffer));
-      ctx.putImageData(pixels,0,0);
-      this._previewKey = keyId;
-      this._previewCanvas = canvas;
-      host.replaceChildren(canvas);
-      this._appendPreviewName(host,spec);
-    } finally {
-      renderer.setRenderTarget(old);
-      renderer.setClearColor(clear,alpha);
-      target.dispose();
-      mesh.traverse(o => { o.geometry?.dispose(); o.material?.dispose(); });
-    }
+    const draw = () => {
+      const target = new THREE.WebGLRenderTarget(canvas.width, canvas.height);
+      target.texture.colorSpace = THREE.SRGBColorSpace;
+      const old = renderer.getRenderTarget();
+      const clear = renderer.getClearColor(new THREE.Color());
+      const alpha = renderer.getClearAlpha();
+      try {
+        renderer.setRenderTarget(target);
+        renderer.setClearColor(0,0);
+        renderer.clear();
+        renderer.render(scene,camera);
+        const ctx = canvas.getContext('2d');
+        const pixels = ctx.createImageData(canvas.width,canvas.height);
+        renderer.readRenderTargetPixels(target,0,0,canvas.width,canvas.height,new Uint8Array(pixels.data.buffer));
+        ctx.putImageData(pixels,0,0);
+        this._previewKey = keyId;
+        this._previewCanvas = canvas;
+        host.replaceChildren(canvas);
+        this._appendPreviewName(host,spec);
+      } finally {
+        renderer.setRenderTarget(old);
+        renderer.setClearColor(clear,alpha);
+        target.dispose();
+      }
+    };
+    const dispose = () => mesh.traverse(o => { o.geometry?.dispose(); o.material?.dispose(); });
+    draw();
+    if (mesh.castReady) mesh.castReady.then(dispose);
+    else dispose();
   }
 
   _appendPreviewName(host, spec) {

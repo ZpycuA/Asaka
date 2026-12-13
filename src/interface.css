@@ -163,3 +163,20 @@ body .char-frame{aspect-ratio:2/3;background:white;border-radius:3px}
 @keyframes field-flow{to{background-position:200% 0}}
 @media(prefers-reduced-motion:reduce){#fx-coupling[data-guard^=L]::before{animation:none}}
 @media(max-height:520px){#device-panel{top:22%!important;max-height:46vh;overflow:auto;right:6px!important}#bagui-overlay .bagui-main{flex-direction:row}#bagui-overlay .bagui-right{min-height:0;flex:1}}
+
+/* Keep the primary thumb grid independent of how many devices are equipped. */
+.mobile-ui,#mobile-controls{--key:clamp(36px,min(11vh,11vw),56px);--edge:max(9px,env(safe-area-inset-right));--base:max(12px,env(safe-area-inset-bottom))}
+.touch-rack,#touch-tools:not([hidden]){position:absolute;display:grid;gap:5px;grid-template-columns:repeat(3,var(--key));right:var(--edge);bottom:var(--base);pointer-events:none}
+#mobile-controls :is(.touch-rack,#touch-tools) .mobile-btn,.touch-more{position:relative!important;inset:auto!important;width:var(--key)!important;height:var(--key)!important;box-sizing:border-box;pointer-events:auto;overflow:hidden;line-height:1.1;text-align:center;font:600 11px system-ui!important;border-radius:14px!important}
+.touch-more{color:#ffe6ac;border:1px solid #ccaa74;background:#192532ed}
+#touch-tools:not([hidden]){right:calc(var(--edge) + 3 * var(--key) + 24px);background:#081827ed;padding:7px;border-radius:14px;pointer-events:auto;max-height:65vh;overflow-y:auto;z-index:45;overscroll-behavior:contain}
+#mobile-controls #touch-tools .mobile-btn{touch-action:pan-y!important}
+#mobile-controls [data-action-id=fire_left]{left:var(--edge)!important;bottom:calc(var(--base) + 155px)!important;width:var(--key)!important;height:var(--key)!important}
+.mobile-ui #weapon-bar{left:50%;right:auto;transform:translateX(-50%);bottom:6px;max-width:calc(100vw - 6 * var(--key) - 68px);overflow-x:auto;justify-content:flex-start}
+body:has(.mobile-ui) #device-panel{right:var(--edge,9px)!important;top:auto!important;bottom:calc(4 * clamp(36px,min(11vh,11vw),56px) + 38px + env(safe-area-inset-bottom));max-height:max(40px,calc(100vh - 4 * clamp(36px,min(11vh,11vw),56px) - 105px));overflow:auto}
+@media(orientation:portrait){
+ .mobile-ui #weapon-bar{bottom:calc(4 * var(--key) + 32px + var(--base));width:94vw;max-width:94vw}
+ #touch-tools:not([hidden]){right:var(--edge);bottom:calc(var(--base) + 4 * var(--key) + 24px);max-height:39vh;z-index:70}
+ body:has(#touch-tools:not([hidden])) #device-panel{visibility:hidden}
+ body:has(.mobile-ui) #device-panel{bottom:calc(4 * clamp(36px,11vw,56px) + 105px)}
+}

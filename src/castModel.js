@@ -59,7 +59,7 @@ const dark=0x252635, ivory=0xfff4e1, brass=0xe6bc73;
 export function dressActor(group,spec,bones,detail) {
   const {head,thorax,abdomen,larm,rarm,lleg,rleg}=bones;
   const style=looks[spec.charId];
-  const n=detail?12:7;
+  const n=spec.studio?32:detail?12:7;
   const skin=style?0xffd8c1:head.material.color.getHex();
   const coat=style?.coat ?? thorax.material.color.getHex();
   const trim=style?.trim ?? 0x607180;
@@ -90,21 +90,42 @@ export function dressActor(group,spec,bones,detail) {
   crown.oval(0x9d5852,0,-.114,.18,.028,.004,.004)
     .oval(skin,0,-.071,.197,.012,.013,.012);
   crown.add(hair,[[.075,.211,.216],[.14,.189,.185],[.198,.134,.138],[.24,.043,.05],[.242,0,0]]);
-  const locks=detail?17:9;
+  const locks=spec.studio?32:detail?17:9;
   for(let i=0;i<locks;i++){
     const x=(i/(locks-1)-.5)*.38;
     const side=x<0?-1:1;
     const z=Math.sqrt(.046-x*x);
-    const w=detail?.035:.059;
+    const w=spec.studio?.022:detail?.035:.059;
     const end=Math.abs(x)>.145?-.21:.025+.026*Math.sin(i*4);
     crown.add(i%5===2?pale:hair,[
       [end,0,0,x+side*.015,z+.012],[.079,w,.027,x,z],
       [.158,w*.98,.042,x*.72,z*.76],[.225,0,0,x*.19,.035]
     ]);
   }
+  if (spec.studio && style) {
+    // Curved lids, catchlights, lower lashes and small temple braids.
+    for (const side of [-1,1]) {
+      const cx = side*.075;
+      for (let i=0;i<15;i++) {
+        const t = (i-7)/7;
+        eyes.oval(dark,cx+side*t*.043,.029-.012*t*t+.004*t,.203,.005,.0045,.003);
+        eyes.oval(0x834f54,cx+side*t*.041,-.032+.012*t*t,.199,.004,.0015,.002);
+      }
+      eyes.oval(pale,cx+.009,-.013,.214,.005,.004,.002);
+      for (let i=0;i<9;i++) {
+        const a = i*.58;
+        crown.add(i%3===1 ? pale : hair,[
+          [-.29+.045*Math.sin(a),0,0,side*(.18+.02*Math.cos(a)),.094],
+          [-.132,.016,.015,side*(.193+i*.003),.103+i*.005],
+          [.019,.021,.021,side*(.18+i*.003),.112+i*.003],
+          [.16,.014,.015,side*.133,.12],[.207,0,0,side*.065,.068]
+        ]);
+      }
+    }
+  }
   crown.mount(head,'fringe');
   const fall=style?.fall ?? .26;
-  const back=new Sections(detail?8:5);
+  const back=new Sections(spec.studio?20:detail?8:5);
   for(let i=0;i<11;i++){
     const t=(i-5)/5;
     const y=-(fall*(.85+.13*Math.cos(i*8)));
@@ -192,6 +213,20 @@ export function dressActor(group,spec,bones,detail) {
     if(spec.charId==='lingna') {
       torso.add(dark,[[1.286,.226,.166],[1.39,.214,.159]]);
       torso.add(trim,[[1.406,.019,.01,-.114,.159],[1.64,.019,.01,.12,.177],[1.85,.027,.025,.226,.117]]);
+    }
+  }
+  if (spec.studio && style) {
+    // Piping follows the uniform contours. Keep it in one vertex-colour mesh.
+    for (const side of [-1,1]) {
+      for (let j=0;j<3;j++) {
+        const x = j*.011;
+        torso.add(j===1?brass:trim,[[1.32,.006,.006,side*(.058+x),.15],
+          [1.53,.008,.008,side*(.08+x),.162],[1.72,.008,.008,side*(.118+x),.162],
+          [1.835,.009,.008,side*(.173+x),.115]]);
+      }
+      for(let j=0;j<6;j++) torso.oval(brass,side*.043,1.385+j*.071,.183,.012,.012,.006);
+      torso.add(trim,[[1.71,.012,.01,side*.05,.176],[1.83,.052,.026,side*.101,.139],
+        [1.924,.046,.027,side*.10,.082],[1.962,0,0,side*.094,.067]]);
     }
   }
   torso.mount(group,'uniform');

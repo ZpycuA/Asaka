@@ -764,7 +764,7 @@ const VALUABLES = {
     w: 1, h: 1, weight: 0.01, value: 450, rarity: 'L2', stackLimit: 1, icon: '✉️',
   },
   bank_ledger: {
-    name: '第七区结算账本', desc: '大陆银行城北支行金库里的黑皮账本。每一页都只有编号、日期和金额，但编号和谢廖沙顿画册里的那一页对得上。',
+    name: '第七区结算账本', desc: '大陆银行城北支行金库里的黑皮账本。每一页都只有编号、日期和金额，但编号和工厂货运单对得上。',
     w: 2, h: 1, weight: 0.35, value: 2400, rarity: 'L4', stackLimit: 1, icon: '📒', storyOnly: true,
   },
 };
@@ -2383,7 +2383,7 @@ c.registerAll('attach', ATTACH);
       title: '大陆银行的账',
       chapter: '第二章 · 存款的客人',
       category: 'main',
-      desc: '谢廖沙顿画册里的编号、巡逻车上的封条，都指向城东的大陆银行。带着它们去开一个账户，看看是谁在替这笔账签字。',
+      desc: '工厂货运单上的编号和巡逻车上的封条，都指向城东的大陆银行城北支行。带着它们去开一个账户，看看是谁在替这笔账签字。',
       stages: [
         { text: '去城东的大陆银行' },
         { text: '和总经理谈一笔交易' },

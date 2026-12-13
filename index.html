@@ -555,7 +555,7 @@ body.field-mode #minimap-container{cursor:pointer}
 #ally-care .ac-med button{padding:3px 7px;border-radius:5px;background:rgba(40,110,80,.8);border:1px solid rgba(120,240,180,.6);color:#d8ffe8;font-size:9px;font-family:inherit;cursor:pointer}
 #ally-care .ac-med button:disabled{opacity:.4;cursor:not-allowed}
 #face-shield{position:absolute;inset:0;pointer-events:none;border-radius:8% 8% 15% 15%;box-shadow:inset 0 -5px 0 #111e27ba,inset 0 -7px 0 #96bfd766,inset 0 0 5vmin #40759a42;background:linear-gradient(118deg,#c5eeff0c,transparent 30%,transparent 80%,#bbe6ff0b)}
-#hud.replay-hud #face-shield{display:none}
+#hud.replay-hud #face-shield[hidden]{display:none}
 #squad-controls{position:absolute;left:10px;bottom:min(322px,47vh);z-index:28;display:flex;gap:3px;flex-wrap:wrap;width:min(340px,65vw)}
 #squad-controls button{pointer-events:auto;min-height:34px;padding:5px 9px;background:#102433ea;border:1px solid #668394;border-radius:5px;color:#d9f0ff;font:600 11px system-ui;cursor:pointer}
 #squad-controls button:active{background:#326583}
