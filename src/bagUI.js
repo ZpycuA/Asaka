@@ -188,7 +188,10 @@ export class BagUI {
     document.getElementById('bagui-close').addEventListener('click', () => this.close());
     window.addEventListener('pointermove', (e) => this._onMove(e));
     window.addEventListener('pointerup', (e) => this._onUp(e));
-    window.addEventListener('pointercancel', (e) => this._onUp(e));
+    window.addEventListener('pointercancel', e => {
+      if (this._drag?.pointerId === e.pointerId) this._cancelDrag();
+    });
+    window.addEventListener('blur', () => this._cancelDrag());
     document.addEventListener('contextmenu', (e) => {
       if (this.open && e.target && e.target.closest && e.target.closest('#bagui-overlay')) {
         e.preventDefault();
@@ -261,12 +264,8 @@ export class BagUI {
   this.engine.app.world._syncWeaponsFromInventory();
   if (this.engine.app.world._syncArmorFromInventory) this.engine.app.world._syncArmorFromInventory();
     }
-    if (this._charPreviewRenderer) {
-      this._charPreviewRenderer.dispose();
-      this._charPreviewRenderer = null;
-    }
-    this._charPreviewCharId = null;
-    this._charPreviewScene = null;
+    this._previewCanvas = null;
+    this._previewKey = null;
     if (this.engine.app && this.engine.app.world) {
       this.engine.app.world._closeSearch();
     }
@@ -554,7 +553,6 @@ export class BagUI {
     html += '</div></div>';
     if (inv === this.inv && inv.equipped.helmetVisor && !mimicLock && !world?.replayMode) {
       html += '<div class="shield-tools" role="group" aria-label="面罩操作"><b>面罩</b>'
-        + (world?.running ? '<button data-shield>' + (world._shieldOpen ? '放下' : '掀起') + '</button>' : '')
         + '<button data-stow>摘下并收纳</button></div>';
     }
 
@@ -1449,19 +1447,49 @@ else if (item.table === 'helmetShell') targetSlot = 'helmetShell';
     return `<div class="bagui-attach-title">性能（条 = 同类别相对值）</div>${rows.join('')}`;
   }
 
+  _roundGrid(inv, queue, cap, label, uid, editable) {
+    if (!cap) return '';
+    let html = `<div class="bagui-attach-title">${label} · ${queue.length}/${cap} · 左上为下一发</div><div class="round-grid">`;
+    for (let i = 0; i < cap; i++) {
+      const id = queue[i];
+      const def = id && inv.resolveLoadedDef(id);
+      const name = id ? this._esc(def ? this.engine.i18n.t(def.name) : id) : '';
+      if (i === 0 && id && editable) {
+        html += `<button type="button" class="filled" data-action="unload-one" data-uid="${uid}" data-ammo="${this._esc(id)}" title="取出下一发">${name} · 取出</button>`;
+      } else {
+        html += `<span title="${i+1} ${name}" class="${id ? 'filled' : ''}">${name || i+1}</span>`;
+      }
+    }
+    return html + '</div>';
+  }
+
+  _scrollDrag(drag) {
+    let last = performance.now();
+    const step = now => {
+      if (this._drag !== drag) return;
+      const col = drag.srcEl.closest('.bagui-left,.bagui-right');
+      if (!col) return;
+      const rect = col.getBoundingClientRect();
+      if (!rect.height) return;
+      const zone = Math.min(56, rect.height / 4);
+      const speed = Math.min(1, Math.max(0, (drag.y - rect.bottom + zone) / zone))
+        + Math.min(0, Math.max(-1, (drag.y - rect.top - zone) / zone));
+      if (drag.x >= rect.left && drag.x <= rect.right) {
+        col.scrollTop += speed * Math.min(50, now-last) * .34;
+      }
+      last = now;
+      drag.frame = requestAnimationFrame(step);
+    };
+    drag.frame = requestAnimationFrame(step);
+  }
+
   _bindShield(root, uid) {
     const app = this.engine.app;
-    const act = remove => {
+    const act = () => {
       const w = app?.world;
       if (!uid || uid !== this.inv.equipped.helmetVisor || w?.replayMode) return;
       if (w?.running && (w.player?._mimicLock || w.player?._controllingDrone || w.player?.status?.isDowned())) {
         this._toast('现在无法操作面罩');
-        return;
-      }
-      if (!remove) {
-        if (!w?.running) return;
-        w._toggleFaceShield();
-        this.close();
         return;
       }
       const slot = stowShield(this.inv, uid);
@@ -1472,10 +1500,8 @@ else if (item.table === 'helmetShell') targetSlot = 'helmetShell';
       if (!w?.running || w.peaceful) app?._syncActiveInventoryToSave?.();
       this._toast('面罩已放入' + this._cname(slot));
     };
-    const lift = root.querySelector('[data-shield]');
     const stow = root.querySelector('[data-stow]');
-    if (lift) lift.onclick = () => act(false);
-    if (stow) stow.onclick = () => act(true);
+    if (stow) stow.onclick = act;
   }
 
   _renderDetail(mx, my) {
@@ -1804,28 +1830,16 @@ else if (item.table === 'helmetShell') targetSlot = 'helmetShell';
         }
         html += `</div>`;
         html += `<div style="display:flex;gap:4px;flex-wrap:wrap">`;
-        if (canDirect) html += `<button class="bagui-btn bagui-mini" data-action="unload-all" data-uid="${uid}">全部扣下</button>`;
+        if (canDirect) html += `<button class="bagui-btn bagui-mini" data-action="unload-all" data-uid="${uid}">全部取出</button>`;
         if (isReloading && inv === this.inv) html += `<span style="color:#ffd93d;font-size:10px;align-self:center">换弹中…</span>`;
         html += `</div>`;
         if (!canDirect && inv === this.inv && total > 0 && Object.values(inv.equipped || {}).includes(uid)) {
-          html += `<button class="bagui-btn bagui-mini" data-action="unload-action" data-uid="${uid}" style="margin-top:4px">卸下弹链（0.75s）</button>`;
+          html += `<button class="bagui-btn bagui-mini" data-action="unload-action" data-uid="${uid}" style="margin-top:4px">取出全部弹药（0.75 秒）</button>`;
         }
       }
       html += `</div>`;
 
-      // 榴弹炮：4 个弹膛格，按发射顺序显示当前装填物；配合下方“装 1”逐发压入。
-      if (def.launcher) {
-        html += `<div class="bagui-attach-title">40mm 弹膛 · 逐发（左→右 = 发射顺序）</div>
-          <div style="display:flex;gap:4px;margin:3px 0 4px">`;
-        for (let ci = 0; ci < magCap; ci++) {
-          const cid = queue[ci] || null;
-          const cad = cid ? (inv.resolveLoadedDef ? inv.resolveLoadedDef(cid) : inv.content.get('nade', cid)) : null;
-          html += `<div style="flex:1;min-width:0;height:44px;border:1px solid ${cid ? 'rgba(255,200,90,.55)' : 'rgba(120,150,180,.3)'};border-radius:4px;background:${cid ? 'rgba(70,52,20,.75)' : 'rgba(12,20,30,.6)'};display:flex;align-items:center;justify-content:center;text-align:center;font-size:9px;color:${cid ? '#ffe0a0' : '#6f8fae'};padding:2px;overflow:hidden">${cad ? this._esc(this.engine.i18n.t(cad.name)) : '空'}</div>`;
-        }
-        html += `</div>`;
-        if (!canDirect) html += `<div style="color:#8fb0c8;font-size:9px">战局内可逐发压入；点击下方“装 1”会装到弹膛末尾。</div>`;
-      }
-
+      html += this._roundGrid(inv, queue, magCap, def.launcher ? '弹膛' : '供弹顺序', uid, inv === this.inv && !isReloading);
       // 兼容口径的弹药列表：榴弹炮列出背包里的投掷物实物，普通枪列出兼容弹药。
       if (inv === this.inv || !inMatchNow2) {
         const avail = inv.listCompatibleAmmo(item);
@@ -1936,6 +1950,7 @@ else if (item.table === 'helmetShell') targetSlot = 'helmetShell';
       const queue = nm ? nm.loaded.queue : [];
       const world = this.engine.app ? this.engine.app.world : null;
       const locked = !!(world && world.isItemLocked && world.isItemLocked(uid));
+      html += this._roundGrid(inv, queue, cap, '弹匣内部', uid, inv === this.inv && !locked);
       const ownerUid = inv.parentOf ? inv.parentOf.get(uid) : null;
       const owner = ownerUid ? inv.items.get(ownerUid) : null;
       const ownerDef = owner ? inv.getDef(owner) : null;
@@ -2067,7 +2082,7 @@ else if (item.table === 'helmetShell') targetSlot = 'helmetShell';
     const own = inv === this.inv && !this._lootTarget;
     if (inv === this.inv && inv.equipped.helmetVisor === uid && !world?.player?._mimicLock && !world?.replayMode) {
       html += '<button class="bagui-btn" data-stow>摘下面罩并收纳</button>';
-      if (world?.running) html += '<button class="bagui-btn" data-shield>' + (world._shieldOpen ? '放下面罩' : '掀起面罩') + '</button>';
+
     }
     const roster = own && this.mode === 'asaka' && world?.peaceful && !world.replayMode
       && !item.looted && !item.storyOnly && !def.storyOnly && inv.parentOf.get(uid) !== 'c:loot'
@@ -2670,6 +2685,9 @@ else if (item.table === 'helmetShell') targetSlot = 'helmetShell';
       if (this._drag.srcEl) this._drag.srcEl.style.opacity = 0.3;
     }
     
+    this._drag.x = e.clientX;
+    this._drag.y = e.clientY;
+    if (!this._drag.frame) this._scrollDrag(this._drag);
     if (this._drag.ghost) {
       this._drag.ghost.style.left = (e.clientX - this._drag.offsetX) + 'px';
       this._drag.ghost.style.top = (e.clientY - this._drag.offsetY) + 'px';
@@ -2712,16 +2730,18 @@ else if (item.table === 'helmetShell') targetSlot = 'helmetShell';
     }
     
     const tgt = document.elementFromPoint(px, py);
-    if (!tgt) { 
-      if (srcEl) srcEl.style.opacity = 1; 
-      if (this.engine.app && this.engine.app.world && this.engine.app.world.running) {
-        if (this.engine.app.world._dropItemToGround(uid)) {
-          this.refresh();
-          return;
-        }
-      }
-      return; 
+    const grid = srcEl?.closest('.bagui-left .bagui-grid-wrap[data-container]');
+    const bounds = grid?.getBoundingClientRect();
+    const world = this.engine.app?.world;
+    const outside = bounds && (px < bounds.left - 6 || px > bounds.right + 6);
+    if (outside && !tgt?.closest('.bagui-grid-wrap,button,[data-slot],.bagui-detail') &&
+        world?.running && !(this._lootTarget && tgt?.closest('.bagui-right')) &&
+        this.inv.items.has(uid) &&
+        !world.isItemLocked?.(uid) && !world.replayMode) {
+      if (world._dropItemToGround(uid)) this.refresh();
+      return;
     }
+    if (!tgt) return;
     
     const wrap = tgt.closest('.bagui-grid-wrap');
 
@@ -3744,6 +3764,7 @@ _swapGridItems(inv, uidA, cNameA, posA, uidB, cNameB, posB) {
   }
 
   _cancelDrag() {
+    if (this._drag?.frame) cancelAnimationFrame(this._drag.frame);
     if (this._drag && this._drag.ghost) this._drag.ghost.remove();
     if (this._drag && this._drag.srcEl) this._drag.srcEl.style.opacity = 1;
     document.querySelectorAll('.bagui-grid-wrap').forEach(x => x.style.boxShadow = 'none');
@@ -3757,93 +3778,64 @@ _swapGridItems(inv, uidA, cNameA, posA, uidB, cNameB, posB) {
   _renderCharPreview() {
     const host = document.getElementById('bagui-preview');
     if (!host) return;
-    const charId = this.engine.app && this.engine.app.menuState ? this.engine.app.menuState.char : 'captain';
+    const charId = this.engine.app.world?.player?.charSpec?.id || this.engine.app.menuState?.char || 'captain';
     const spec = this.engine.content.get('characters', charId);
     if (!spec) return;
 
-    // ★ 手机端不再为背包预览新建 WebGL 上下文。
-    //   旧版每次 refresh（拖一件物品就刷新一次）都 new WebGLRenderer + dispose，
-    //   在同一页面上反复申请/释放上下文，HarmonyOS 浏览器会把主 3D 上下文顶掉，
-    //   表现就是“开着背包，天空突然变黑”。预览不是玩法必需品，手机用 2D 卡片代替。
-    const app = this.engine.app;
-    const isTouch = (typeof window !== 'undefined')
-      && (('ontouchstart' in window) || ((navigator && navigator.maxTouchPoints) || 0) > 0);
-    const isMobile = !!(app && (app.platform === 'mobile' || isTouch));
-    if (isMobile) {
-      if (this._charPreviewRenderer) {
-        try { this._charPreviewRenderer.dispose(); } catch (_) {}
-        this._charPreviewRenderer = null;
-      }
-      this._charPreviewCharId = null;
-      const initial = String(this.engine.i18n.t(spec.name) || '队长').slice(0, 1);
-      host.innerHTML = '<div style="display:flex;flex-direction:column;align-items:center;justify-content:center;height:100%;gap:8px">'
-        + '<div style="width:92px;height:92px;border-radius:50%;border:1px solid rgba(120,190,255,.5);background:radial-gradient(circle at 50% 35%,rgba(70,130,190,.55),rgba(8,16,26,.9));display:flex;align-items:center;justify-content:center;font-size:34px;color:#dff0ff;font-weight:800">' + this._esc(initial) + '</div>'
-        + '<div style="font-size:11px;color:#a8d8ff;letter-spacing:2px">' + this._esc(this.engine.i18n.t(spec.name)) + '</div>'
-        + '<div style="font-size:9px;color:#6f8fae;letter-spacing:1px">角色 3D 预览在手机端关闭（防止 WebGL 上下文丢失）</div>'
-        + '</div>';
-      return;
-    }
-
-    // ★ 桌面端复用同一个预览 renderer/scene：只有换角色才重建。
-    //   旧版每次刷新都 dispose + new，会不断申请上下文。
-    if (this._charPreviewRenderer && this._charPreviewCharId === charId && this._charPreviewScene) {
-      const cv = this._charPreviewRenderer.domElement;
-      host.innerHTML = '';
-      host.appendChild(cv);
-      try {
-        const w = host.clientWidth || 200;
-        const h = host.clientHeight || 240;
-        this._charPreviewRenderer.setSize(w, h, false);
-        this._charPreviewRenderer.render(this._charPreviewScene, this._charPreviewCamera);
-      } catch (_) {}
+    const w = host.clientWidth || 200, h = host.clientHeight || 240;
+    const keyId = charId + ':' + w + ':' + h;
+    if (this._previewKey === keyId && this._previewCanvas) {
+      host.replaceChildren(this._previewCanvas);
       this._appendPreviewName(host, spec);
       return;
     }
-
-    if (this._charPreviewRenderer) {
-      try { this._charPreviewRenderer.dispose(); } catch (_) {}
-      this._charPreviewRenderer = null;
-    }
-
-    const w = host.clientWidth || 200;
-    const h = host.clientHeight || 240;
-    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    renderer.setSize(w, h, false);
-    renderer.setClearColor(0x000000, 0);
-    this._charPreviewRenderer = renderer;
-    this._charPreviewCharId = charId;
-    this._charPreviewCamera = null;
     this._charPreviewW = w;
     this._charPreviewH = h;
-
+    const renderer = this.engine.renderer.renderer;
     const scene = new THREE.Scene();
-    this._charPreviewScene = scene;
+
+
     const camera = new THREE.PerspectiveCamera(35, w / h, 0.1, 100);
-    camera.position.set(0, 1.2, 6.5);
-    camera.lookAt(0, 1.0, 0);
+    camera.position.set(0,1.24,Math.max(4.5, 2.4*h/w));
+    camera.lookAt(0,1.24,0);
     this._charPreviewCamera = camera;
 
     scene.add(new THREE.AmbientLight(0xffffff, 1.2));
     const key = new THREE.DirectionalLight(0xfff4e0, 1.4); key.position.set(3, 6, 4); scene.add(key);
     const rim = new THREE.DirectionalLight(0x88aaff, 0.8); rim.position.set(-4, 3, -3); scene.add(rim);
 
+    const mesh = this.engine.meshes.build('player', {...spec, charId});
+    scene.add(mesh);
+    // Share the main context. Keep just a snapshot between inventory redraws.
+    const ratio = Math.min(1.5, devicePixelRatio || 1, 768/Math.max(w,h));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.ceil(w*ratio);
+    canvas.height = Math.ceil(h*ratio);
+    canvas.style.cssText = 'width:100%;height:100%;transform:scaleY(-1)';
+    const target = new THREE.WebGLRenderTarget(canvas.width, canvas.height);
+    target.texture.colorSpace = THREE.SRGBColorSpace;
+    const old = renderer.getRenderTarget();
+    const clear = renderer.getClearColor(new THREE.Color());
+    const alpha = renderer.getClearAlpha();
     try {
-      const mesh = this.engine.meshes.build('player', {
-        color: spec.color !== undefined ? spec.color : 0x5a6b7c,
-        radius: spec.radius || 1.2,
-        prazer: spec.prazer || false,
-        forceGlow: true,
-      });
-      scene.add(mesh);
-    } catch (e) {}
-
-    renderer.render(scene, camera);
-    host.innerHTML = '';
-    host.appendChild(renderer.domElement);
-    renderer.domElement.style.maxWidth = '100%';
-    renderer.domElement.style.maxHeight = '100%';
-    this._appendPreviewName(host, spec);
+      renderer.setRenderTarget(target);
+      renderer.setClearColor(0,0);
+      renderer.clear();
+      renderer.render(scene,camera);
+      const ctx = canvas.getContext('2d');
+      const pixels = ctx.createImageData(canvas.width,canvas.height);
+      renderer.readRenderTargetPixels(target,0,0,canvas.width,canvas.height,new Uint8Array(pixels.data.buffer));
+      ctx.putImageData(pixels,0,0);
+      this._previewKey = keyId;
+      this._previewCanvas = canvas;
+      host.replaceChildren(canvas);
+      this._appendPreviewName(host,spec);
+    } finally {
+      renderer.setRenderTarget(old);
+      renderer.setClearColor(clear,alpha);
+      target.dispose();
+      mesh.traverse(o => { o.geometry?.dispose(); o.material?.dispose(); });
+    }
   }
 
   _appendPreviewName(host, spec) {

@@ -1350,7 +1350,7 @@ c.registerAll('attach', ATTACH);
       low: ['我受伤了。'],
       death: ['撤……'],
     },
-    prazer: true, A: 1.3,
+    mixedPopulation: true, prazer: true, A: 1.3,
     gear: { armor: { shell: { defId: 'lv2', lv: 2 }, visor: { defId: 'lv2', lv: 2 }, fiber: { defId: 'lv3', lv: 3 }, plate: { defId: 'lv3', lv: 3 } } },
   },
   unknown_leader: {
@@ -1365,7 +1365,7 @@ c.registerAll('attach', ATTACH);
       low: ['我还能指挥。'],
       death: ['队伍……交给你们。'],
     },
-    prazer: true, A: 2.2,
+    mixedPopulation: true, prazer: true, A: 2.2,
     gear: { armor: { shell: { defId: 'lv4', lv: 4 }, visor: { defId: 'lv4', lv: 4 }, fiber: { defId: 'lv4', lv: 4 }, plate: { defId: 'lv5', lv: 5 } }, nades: ['frag', 'flashbang'] },
   },
   // ================= Boss =================

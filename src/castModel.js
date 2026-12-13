@@ -117,6 +117,13 @@ export function dressActor(group,spec,bones,detail) {
     ]);
   }
   const locksMesh=back.mount(head,'back-hair');
+  if (!style && spec.silhouette === 1) {
+    new Sections(n).add(dark,[[1.66,.32,.23],[1.82,.34,.26],[1.97,.23,.21]])
+      .mount(group,'storm-collar');
+  } else if (!style && spec.silhouette === 2) {
+    new Sections(n).add(coat,[[1.13,.28,.14,0,-.25],[1.68,.31,.18,0,-.26],[1.95,.19,.12,0,-.23]])
+      .mount(group,'field-pack');
+  }
   const ears=[];
   if(fur) for(const side of [-1,1]){
     const h=spec.charId==='lingna'?.276:.217;

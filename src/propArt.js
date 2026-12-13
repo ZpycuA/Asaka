@@ -45,4 +45,22 @@ export function prism(group, long, length) {
   const line=new THREE.Mesh(new THREE.BoxGeometry(.017,.003,length*.63),lineMat);
   line.position.set(0,.026,-.136-length*.315);
   group.add(line);
+  if (!long) return;
+  const silver = new THREE.MeshStandardMaterial({color:0xe2f3ff,metalness:.68,roughness:.16});
+  const blue = new THREE.MeshStandardMaterial({color:0x3291db,emissive:0x0d3552,roughness:.12,metalness:.45});
+  for (const side of [-1,1]) {
+    const bevel = new THREE.Mesh(new THREE.BoxGeometry(.002,.009,length*.69),silver);
+    bevel.position.set(side*.008,.001,-.12-length*.345);
+    bevel.rotation.z = -side*.31;
+    group.add(bevel);
+    const jewel = new THREE.Mesh(new THREE.OctahedronGeometry(.017),blue);
+    jewel.position.set(side*.014,.018,-.139);
+    group.add(jewel);
+  }
+  for(let i=0;i<5;i++){
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(.025,.002,5,16), i===4 ? blue : silver);
+    ring.position.set(0,-.01,-.069+.025*i);
+    ring.rotation.y=.25;
+    group.add(ring);
+  }
 }

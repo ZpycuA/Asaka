@@ -1,3 +1,4 @@
+import {stanceTransform} from './stance.js';
 import { dressActor, looks } from './castModel.js';
 /* ============================================================
    LaiAsaka Engine · Core
@@ -1293,6 +1294,55 @@ const buildHumanoid = (spec, opts) => {
   };
 
   // ★ 兵种可视化：同一套人形骨架，用护甲件/头盔/披风/光效区分兵种与 Boss。
+
+  const zones = [head,thorax,abdomen,larm,rarm,lleg,rleg,leftKnee,rightKnee,larm.children[0],rarm.children[0]];
+  const inverse = new THREE.Matrix4(), localRay = new THREE.Ray(), point = new THREE.Vector3();
+  const bounds = zones.map(zone => {
+    zone.geometry.computeBoundingBox();
+    return zone.geometry.boundingBox.clone().expandByScalar(.028);
+  });
+  g.partHit = (ox,oy,oz,x,y,z,limit) => {
+    const dx = g.position.x-ox, dz = g.position.z-oz;
+    if (Math.abs(dx*z-dz*x)>2.6 || Math.hypot(dx,dz)>limit+2.6) return null;
+    g.updateMatrixWorld(true);
+    let part = null;
+    for (let i=0;i<zones.length;i++) {
+      const bone = zones[i];
+      inverse.copy(bone.matrixWorld).invert();
+      localRay.origin.set(ox,oy,oz);
+      localRay.direction.set(x,y,z);
+      localRay.applyMatrix4(inverse);
+      if (!localRay.intersectBox(bounds[i],point)) continue;
+      point.applyMatrix4(bone.matrixWorld);
+      const t = Math.hypot(point.x-ox,point.y-oy,point.z-oz);
+      if (t >= limit) continue;
+      limit = t;
+      const id = bone.userData.part;
+      part = id.endsWith('leg') ? 'legs' : id.endsWith('arm') ? 'larm' : id;
+    }
+    return part ? {part,t:limit} : null;
+  };
+  g.rotation.order = 'YXZ';
+  const pivot = new THREE.Vector3();
+  g.poseActor = actor => {
+    const {tilt,lean,hip,bend,slide,fold} = stanceTransform(actor);
+    g.rotation.x += tilt;
+    g.rotation.z += lean;
+    pivot.set(0,1,0).applyQuaternion(g.quaternion);
+    g.position.x -= pivot.x;
+    g.position.y += hip-pivot.y;
+    g.position.z -= pivot.z;
+    for (const leg of [lleg,rleg]) {
+      leg.rotation.x = leg.rotation.x*(1-bend*.65) - bend + slide*.65 - fold*.65;
+      leg.children[0].rotation.x = leg.children[0].rotation.x*(1-bend*.7)+bend*1.61-slide*1.8;
+    }
+    for (const arm of [larm,rarm]) {
+      if (actor.prone || actor.ads || fold) arm.rotation.x = actor.prone ? -1.05 : -.72;
+      arm.children[0].rotation.x = actor.ads || actor.prone ? -1.12 : -.38-fold;
+    }
+    head.rotation.x = actor.prone ? -.94 : fold*.48;
+  };
+
   //   只影响视觉，不参与碰撞与伤害判定。
   const rank = spec.rank || '';
   const isBoss = spec.boss === true || rank === 'boss';
@@ -2066,7 +2116,7 @@ _solveGround(b){
       }
     }
   }
-   raycast(ox, oy, oz, dx, dy, dz, maxDist, filter){
+   raycast(ox, oy, oz, dx, dy, dz, maxDist, filter, articulated = false){
   const len = Math.hypot(dx, dy, dz) || 1;
   const nx = dx / len, ny = dy / len, nz = dz / len;
   let closestT = maxDist;
@@ -2074,14 +2124,20 @@ _solveGround(b){
   for (const b of this.bodies) {
     if (!b.alive) continue;
     if (filter && !filter(b)) continue;
-    let t;
-    if (b.shape === 'aabb') t = this._rayAABB(ox, oy, oz, nx, ny, nz, b, closestT);
-    else                    t = this._rayCylinder(ox, oy, oz, nx, ny, nz, b, closestT);
+    let t, part;
+    const actor = articulated && b.userData?.ref;
+    if (actor?.mesh?.partHit && actor.alive && !actor.isDownedState && !actor.status?.isDowned?.()) {
+      const hit = actor.mesh.partHit(ox,oy,oz,nx,ny,nz,closestT);
+      if (!hit) continue;
+      t = hit.t;
+      part = hit.part;
+    }
+    else if (b.shape === 'aabb') t = this._rayAABB(ox, oy, oz, nx, ny, nz, b, closestT);
+    else t = this._rayCylinder(ox, oy, oz, nx, ny, nz, b, closestT);
     if (t >= 0 && t < closestT) {
       closestT = t;
       closest = {
-        body: b,
-        t,
+        body: b, t, part,
         point: { x: ox + nx * t, y: oy + ny * t, z: oz + nz * t },
       };
     }

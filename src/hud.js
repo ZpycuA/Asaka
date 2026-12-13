@@ -870,20 +870,8 @@ _renderDamageIndicator(){
 _updateCouplingFX(p) {
   const el = document.getElementById('fx-coupling');
   if (!el) return;
-  
-  if (p.protectionHold && p.coupling > 0) {
-    let color = 'rgba(255,255,255,0.4)';
-    let innerColor = 'rgba(255,255,255,0.1)';
-    if (p.protection === 'L1') { color = 'rgba(80,255,150,0.6)'; innerColor = 'rgba(80,255,150,0.1)'; }
-    if (p.protection === 'L2') { color = 'rgba(80,170,255,0.6)'; innerColor = 'rgba(80,170,255,0.1)'; }
-    if (p.protection === 'L3') { color = 'rgba(200,120,255,0.6)'; innerColor = 'rgba(200,120,255,0.1)'; }
-    
-    el.style.boxShadow = `inset 0 0 80px 20px ${color}`;
-    el.style.background = `radial-gradient(circle, transparent 60%, ${innerColor} 100%)`;
-  } else {
-    el.style.boxShadow = 'none';
-    el.style.background = 'none';
-  }
+  const guard = p.protectionHold && p.coupling > 0 ? p.protection : '';
+  if (el.dataset.guard !== guard) el.dataset.guard = guard;
 }
 
  _applyVisibility(){

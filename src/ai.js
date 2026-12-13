@@ -1,3 +1,4 @@
+import {updateAim} from './fieldGear.js';
 /* ============================================================
    LaiAsaka Engine · AI 系统（从 game.js 拆出）
    ------------------------------------------------------------
@@ -311,6 +312,7 @@ export const AISystem = {
     }
 
     // ★ 离开交火状态就起身，避免 AI 趴着巡逻/搜索/撤退。
+    if (enemy.state !== 'combat') { enemy.ads = false; enemy._aimTarget = null; }
     if (enemy.state !== 'combat' && enemy._sniperAimStart) enemy._sniperAimStart = 0;
     if (enemy.prone && enemy.state !== 'combat' && enemy.state !== 'melee') {
       this._setProne(enemy, false);
@@ -1648,6 +1650,8 @@ export const AISystem = {
     // ★ 狙击手（敌我双方）需要“架枪/索敌”时间：刚看到目标时不准，持续瞄准后才稳定。
     //   没装遮光罩的倍镜会周期性反光；敌方看到我方反光会躲，我方也会躲敌方反光。
     const _sniperCls = this._weaponClass(enemy.weapon && enemy.weapon.def);
+    const skill = enemy._aimSkill = updateAim(enemy,enemy.targetEntity,world.time,canSee,ai,dist);
+    const regularSniper = _sniperCls === 'sniper' && !enemy.isAlly && !enemy.spec.boss && !enemy.isMoment;
     if (_sniperCls === 'sniper' && canSee) {
       // ★ 换目标必须重新架枪：旧版只记“第一次看见”，切目标后第一发仍然满精度。
       if (enemy._sniperTarget !== enemy.targetEntity) {
@@ -1785,12 +1789,14 @@ export const AISystem = {
       || enemy._momentOrder === 'flank' || enemy._momentOrder === 'withdraw'));
     const momentHoldFire = !!(enemy.isMoment && enemy._momentHoldFire === true);
 
+    const ready = !regularSniper || world.time-enemy._sniperAimStart >= 2.25-.75*skill;
     if (enemy.burstCooldown > 0) {
       enemy.burstCooldown -= dt;
-    } else if (enemy.fireCd <= 0 && !lineBlocked && !momentMoving && !momentHoldFire
+    } else if (ready && enemy.fireCd <= 0 && !lineBlocked && !momentMoving && !momentHoldFire
         && enemy.weapon && !enemy.weapon.disabled && enemy.weapon.loaded.qty > 0
         && !(enemy.stunnedUntil && world.time < enemy.stunnedUntil)) {
       world.enemyFire(enemy, target);
+      if (regularSniper) enemy._sniperAimStart = world.time;
       enemy._lastFireAt = world.time;
       enemy._burstSpread = Math.min(2.2, (enemy._burstSpread || 1) + 0.22);
       enemy.burstCount++;
@@ -1801,7 +1807,8 @@ export const AISystem = {
       if (enemy.burstCount >= maxBurst) {
         enemy.burstCount = 0;
         const cdMin = wr.aiBurstCdMin || 0.5, cdMax = wr.aiBurstCdMax || 1.3;
-        enemy.burstCooldown = cdMin + Math.random() * Math.max(0, cdMax - cdMin);
+        const pause = cdMin + Math.random() * Math.max(0, cdMax - cdMin);
+        enemy.burstCooldown = pause * (enemy.isAlly && enemy.ads ? 1-.65*skill : 1);
       }
     }
 
