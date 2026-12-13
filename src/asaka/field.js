@@ -1,3 +1,4 @@
+import { signedTurn } from '../equipment.js';
 /* ============================================================
    LaiAsaka · 主模式 3D 现场（街区 / 土地管理部 / 住所 / 神庙）
    ------------------------------------------------------------
@@ -2094,6 +2095,7 @@ body.field-mode #minimap-container::after{content:'点开地图';position:absolu
     //   入队后的队友由 GameWorld 生成同一套实体；这里只服务尚未入队的静态 NPC。
     const scale = opts.small ? 0.9 : (opts.tall ? 1.08 : 1);
     const group = this.world.engine.meshes.build('humanoid', {
+      charId: opts.charId, prazer: !!opts.prazer, civilian: true,
       color: opts.color || 0x6a6f74,
       skinColor: opts.skinColor || 0xe0bda6,
       rank: opts.rank || '',
@@ -2101,19 +2103,6 @@ body.field-mode #minimap-container::after{content:'点开地图';position:absolu
     if (scale !== 1) group.scale.setScalar(scale);
     const head = group.children.find(o => o.userData && o.userData.part === 'head') || group.children[0];
     const body = group.children.find(o => o.userData && o.userData.part === 'thorax') || group.children[0];
-    if (opts.prazer) {
-      const fur = new THREE.MeshStandardMaterial({ color: opts.color || 0x6a6f74, roughness: 0.8 });
-      for (const sx of [-1, 1]) {
-        const ear = new THREE.Mesh(new THREE.ConeGeometry(0.09, 0.26, 6), fur);
-        ear.position.set(sx * 0.15, 2.33, 0);
-        ear.rotation.z = sx * 0.18;
-        group.add(ear);
-      }
-      const tail = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.06, 0.9, 6), fur);
-      tail.position.set(0, 0.95, 0.34);
-      tail.rotation.x = -0.5;
-      group.add(tail);
-    }
     if (opts.name) {
       const sprite = this._textSprite(opts.name, { color: '#ffe0a0', bg: 'rgba(8,10,14,.72)', size: 42 });
       sprite.position.set(0, 2.55, 0);
@@ -2572,9 +2561,12 @@ body.field-mode #minimap-container::after{content:'点开地图';position:absolu
       }
       if (d < 7) {
         const ang = Math.atan2(px - n.x, pz - n.z);
-        n.group.rotation.y += (ang - n.group.rotation.y) * Math.min(1, dt * 4);
+        n.group.rotation.y += signedTurn(n.group.rotation.y, ang) * (1 - Math.exp(-dt * 4));
       }
-      if (n.humanoid) n.group.position.y = Math.sin(this._t * 1.4 + n.x) * 0.012;
+      if (n.humanoid) {
+        if (!this.world._storyPlaying) n.group.walkPose?.(n.group.position,dt,false);
+        n.group.animateCast?.(dt,n.group.motionStrength || 0);
+      }
       else n.body.position.y = 1.02 + Math.sin(this._t * 1.4 + n.x) * 0.012;
     }
     // 接头自动触发：走进市场口范围就通知 GameApp（是否播章节由它判断）。

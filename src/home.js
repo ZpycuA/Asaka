@@ -190,7 +190,7 @@ export class HomeScreen {
     st.textContent = `
 #home-screen{position:fixed;inset:0;z-index:140;display:none;color:#e9eef5;font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;background:#07090d}
 #home-screen.on{display:block}
-.home-bg{position:absolute;inset:0;background:linear-gradient(180deg,rgba(5,7,10,.55),rgba(5,7,10,.94)),url('assets/home-bg.jpg') center/cover no-repeat;filter:saturate(.9) brightness(.55)}
+.home-bg{position:absolute;inset:0;background:linear-gradient(180deg,rgba(5,7,10,.55),rgba(5,7,10,.94)),url('assets/safehouse.png') center/cover no-repeat;filter:saturate(.9) brightness(.55)}
 .home-bg:after{content:'';position:absolute;inset:0;background:radial-gradient(circle at 50% 35%,transparent 0%,rgba(2,4,7,.75) 70%)}
 .home-shell{position:relative;z-index:2;height:100%;display:flex;flex-direction:column;padding:22px 28px 18px}
 .home-head{display:flex;justify-content:space-between;align-items:flex-end;border-bottom:1px solid rgba(216,170,80,.22);padding-bottom:12px}
@@ -346,6 +346,7 @@ export class HomeScreen {
   render(){
     const d = this._data();
     if (!d) return;
+    this.root.dataset.tab = this._tab;
     const cur = this.app.engine.content.get('missions', d.missions.current);
     const titles = { team: '队伍', stash: '仓库', terminal: '终端', shrine: '神庙 · 供奉', pet: '靠近' };
     this.elSub.textContent = (titles[this._tab] || '据点') + (cur ? ' · 当前主线：' + this.app.engine.i18n.t(cur.title || cur.id) : '');
@@ -597,7 +598,7 @@ export class HomeScreen {
     }
 
     const canPet = aff >= 0;
-    const charBtns = roster.map(r => '<button class="char-tab' + (r.id === id ? ' on' : '') + '" data-char-sel="' + r.id + '">' + esc(r.name) + '</button>').join('');
+    const charBtns = roster.map(r => '<button class="char-tab' + (r.id === id ? ' on' : '') + '" data-char-sel="' + esc(r.id) + '"><i class="cast-disc" data-face="' + esc(r.id) + '"></i>' + esc(r.name) + '</button>').join('');
     const catBtns = CATS.map(([k, n]) => '<button class="char-tab' + (cat === k ? ' on' : '') + '" data-cat="' + k + '">' + n + '</button>').join('');
     const petHtml = this._tab === 'pet'
       ? `<div class="pet-zone">

@@ -1,3 +1,4 @@
+import { faceOf } from './gallery.js';
 /* ============================================================
    LaiAsaka Engine · 剧情播放器（机制层）
    ------------------------------------------------------------
@@ -561,6 +562,7 @@ export class StoryPlayer {
       this.state.history.push({ nodeId, speaker, text: this._pick(node.text) });
     }
     this.elSpeaker.textContent = speaker;
+    this.root.dataset.face = faceOf(speaker);
     this.elSpeaker.classList.toggle('narration', !speaker);
     this.root.dataset.speaker = speaker ? 'character' : 'narration';
     try { this.app.world?.setStorySpeaker?.(speaker || ''); } catch (_) {}

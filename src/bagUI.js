@@ -1,3 +1,4 @@
+import { stowShield } from './equipment.js';
 /* ============================================================
    LaiAsaka Engine · Bag UI (Grid & Loot Edition)
    v2.3.0 · © 2026 ZpycuA · 游戏代码 Apache-2.0 · 游戏资产 CC BY-NC 4.0
@@ -551,6 +552,11 @@ export class BagUI {
       html += this._equipSlotHtml(inv.equipped[slot], slot, label, inv);
     }
     html += '</div></div>';
+    if (inv === this.inv && inv.equipped.helmetVisor && !mimicLock && !world?.replayMode) {
+      html += '<div class="shield-tools" role="group" aria-label="面罩操作"><b>面罩</b>'
+        + (world?.running ? '<button data-shield>' + (world._shieldOpen ? '放下' : '掀起') + '</button>' : '')
+        + '<button data-stow>摘下并收纳</button></div>';
+    }
 
     for (const name of ['chest', 'pocket', 'bag', 'safe']) {
       const c = inv.containers[name];
@@ -559,6 +565,7 @@ export class BagUI {
     }
     
     el.innerHTML = html;
+    this._bindShield(el, inv.equipped.helmetVisor);
     this._bindItemEvents(el);
   }
 
@@ -1442,6 +1449,35 @@ else if (item.table === 'helmetShell') targetSlot = 'helmetShell';
     return `<div class="bagui-attach-title">性能（条 = 同类别相对值）</div>${rows.join('')}`;
   }
 
+  _bindShield(root, uid) {
+    const app = this.engine.app;
+    const act = remove => {
+      const w = app?.world;
+      if (!uid || uid !== this.inv.equipped.helmetVisor || w?.replayMode) return;
+      if (w?.running && (w.player?._mimicLock || w.player?._controllingDrone || w.player?.status?.isDowned())) {
+        this._toast('现在无法操作面罩');
+        return;
+      }
+      if (!remove) {
+        if (!w?.running) return;
+        w._toggleFaceShield();
+        this.close();
+        return;
+      }
+      const slot = stowShield(this.inv, uid);
+      if (!slot) { this._toast('随身容器没有空位，面罩仍戴在头上'); return; }
+      this.selectedUid = null;
+      w?._syncFaceShield?.();
+      this.refresh();
+      if (!w?.running || w.peaceful) app?._syncActiveInventoryToSave?.();
+      this._toast('面罩已放入' + this._cname(slot));
+    };
+    const lift = root.querySelector('[data-shield]');
+    const stow = root.querySelector('[data-stow]');
+    if (lift) lift.onclick = () => act(false);
+    if (stow) stow.onclick = () => act(true);
+  }
+
   _renderDetail(mx, my) {
     const el = document.getElementById('bagui-detail');
     if (!el) return;
@@ -2029,8 +2065,9 @@ else if (item.table === 'helmetShell') targetSlot = 'helmetShell';
     }
 
     const own = inv === this.inv && !this._lootTarget;
-    if (own && world?.running && inv.equipped.helmetVisor === uid) {
-      html += '<button class="bagui-btn" data-shield>' + (world._shieldOpen ? '放下面罩' : '掀起面罩') + '</button>';
+    if (inv === this.inv && inv.equipped.helmetVisor === uid && !world?.player?._mimicLock && !world?.replayMode) {
+      html += '<button class="bagui-btn" data-stow>摘下面罩并收纳</button>';
+      if (world?.running) html += '<button class="bagui-btn" data-shield>' + (world._shieldOpen ? '放下面罩' : '掀起面罩') + '</button>';
     }
     const roster = own && this.mode === 'asaka' && world?.peaceful && !world.replayMode
       && !item.looted && !item.storyOnly && !def.storyOnly && inv.parentOf.get(uid) !== 'c:loot'
@@ -2044,10 +2081,7 @@ else if (item.table === 'helmetShell') targetSlot = 'helmetShell';
       html += '</div>';
     }
     el.innerHTML = html;
-    el.querySelector('[data-shield]')?.addEventListener('click', () => {
-      world._toggleFaceShield();
-      this.close();
-    });
+    this._bindShield(el, uid);
     el.querySelectorAll('[data-owner]').forEach(btn => btn.onclick = () => {
       if (!world.peaceful || this.engine.app.world !== world || !inv.items.has(uid)) return;
       item.belongsTo = btn.dataset.owner;

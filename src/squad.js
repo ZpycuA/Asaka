@@ -30,7 +30,7 @@ function bandages(inv) {
     && it.defId === 'bandage' && inv.isCarried(it.uid));
 }
 
-export function shareBandage(w, requested = false) {
+export function shareBandage(w, requested = false, recipient = null) {
   const p = w.player, inv = w.engine.app?.inventory;
   if (!inv || !p?.body || p.status?.isDowned() || w.replayMode || w._betrayedByPlayer) return false;
   if (!requested) {
@@ -40,6 +40,7 @@ export function shareBandage(w, requested = false) {
   }
   const pos = p.body.position;
   for (const ally of w.allies || []) {
+    if (recipient && ally !== recipient) continue;
     if (!ally.alive || !ally.lootInv || ally.status?.isDowned() || ally.state === 'selfaid'
       || ally.state === 'aid' || (!requested && ally.targetEntity)) continue;
     const q = ally.body.position;
@@ -70,4 +71,16 @@ export function noticeSound(world, sound) {
   sound.momentHeard = true;
   if (world._momentHunting) world._momentCatCatch('听到新的动静', sound.x, sound.z);
   else world._momentHuntingStart('听到可疑声音', sound.x, sound.z);
+}
+
+// Lock formation to actual travel. Idle camera turns do not move followers.
+export function travelHeading(ally, player, dt) {
+  const v=player.body.velocity;
+  const yaw=player.angle || 0;
+  if (ally._formationHeading==null) ally._formationHeading=yaw;
+  if (v && Math.hypot(v.x,v.z)>.85) {
+    const d=Math.atan2(v.x,-v.z)-ally._formationHeading;
+    ally._formationHeading+=Math.atan2(Math.sin(d),Math.cos(d))*(1-Math.exp(-4*dt));
+  }
+  return ally._formationHeading;
 }

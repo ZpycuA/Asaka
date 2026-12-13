@@ -1,3 +1,4 @@
+import { galleryMarkup, mountGallery } from './gallery.js';
 /* ============================================================
    LaiAsaka Engine · 主大厅
    ------------------------------------------------------------
@@ -40,22 +41,27 @@ export class TitleScreen {
         ${note ? `<span class="ti-note">${note}</span>` : ''}
       </button>`;
     this.root.innerHTML = `
-      <div class="title-bg" aria-hidden="true">
-        <img class="title-bg-img" src="assets/lobby-bg.jpg" alt="" onerror="if(!this.dataset.png){this.dataset.png='1';this.src='assets/lobby-bg.png'}else{this.style.display='none'}">
-        <div class="title-bg-shade"></div>
-        <div class="title-bg-glow"></div>
-        <div class="title-bg-vignette"></div>
+      <div class="title-land" aria-hidden="true"></div>
+      <div class="front-cover">
+        <div class="cover-brand"><img src="assets/game-icon.svg" alt=""><span>PRAZE</span><i></i>ASAKA PROJECT</div>
+        <header><small>第一卷　／　城南旧公路</small><h1>ASAKA<span>.</span></h1>
+        <p>沙尘里的第一间房</p></header>
+        <nav class="title-nav" aria-label="主菜单">
+          ${item('title-continue', '继续旅程', 'CONTINUE', '回到上次停下的地方')}
+          ${item('title-new', '开始游戏', 'NEW GAME', '')}
+          <div class="cover-links">
+            ${item('title-story','剧情回廊','ARCHIVE','')}
+            ${item('title-plan','计划树','PLAN TREE','')}
+            ${item('title-straight','Straight','独立模式','')}
+            ${item('title-cast','人物志','CHARACTERS','')}
+            ${item('title-settings','设置','SETTINGS','')}
+            ${item('title-about','关于','CREDITS','')}
+          </div>
+          <div id="title-save-hint" class="title-save-hint"></div>
+        </nav>
       </div>
-      <nav class="title-nav">
-        ${item('title-new', '开始游戏', 'NEW GAME', '从城南旧公路，走进这座城')}
-        ${item('title-continue', '继续游戏', 'CONTINUE', '回到上次停下的地方')}
-        ${item('title-story', '剧情回廊', 'STORY ARCHIVE', '重看任何一章，不改动当前存档')}
-        ${item('title-plan', '计划树', 'PLAN TREE', '看看你走到了哪一根枝上')}
-        ${item('title-straight', 'Straight 模式', 'STRAIGHT', '不写故事，只写弹道')}
-        ${item('title-about', '关于', 'ABOUT', '')}
-        ${item('title-settings', '设置', 'SETTINGS', '手感、画面与声音')}
-        <div id="title-save-hint" class="title-save-hint"></div>
-      </nav>`;
+      ${galleryMarkup()}`;
+    mountGallery(this.root);
     this.planTree = new PlanTree(this.app);
     this._bind();
     this._refresh();
@@ -84,6 +90,7 @@ export class TitleScreen {
     const has = save && save.hasSave();
     const cont = this.root.querySelector('#title-continue');
     const note = cont ? cont.querySelector('.ti-note') : null;
+    this.root.classList.toggle('has-journey', !!has);
     if (cont) {
       cont.disabled = !has;
       cont.classList.toggle('locked', !has);

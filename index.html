@@ -644,6 +644,7 @@ body.field-mode #minimap-container{cursor:pointer}
 
 .copyright-bar{position:fixed;right:10px;bottom:8px;font-size:9px;color:rgba(92,130,168,.45);font-family:var(--mono);z-index:200;pointer-events:none}
 </style>
+<link rel="stylesheet" href="src/interface.css">
 </head>
 <body>
 
@@ -915,6 +916,7 @@ body.field-mode #minimap-container{cursor:pointer}
 <div id="squad-chat"></div>
 <div id="face-shield" aria-hidden="true" hidden></div>
 <div id="squad-controls" role="group" aria-label="小队指令">
+  <button id="squad-recipient" hidden aria-label="切换接令队员">全队 ›</button>
   <button id="squad-advance-btn" style="display:none">前进 P</button>
   <button id="squad-retreat-btn" style="display:none">撤退 O</button>
   <button id="squad-hold-btn" style="display:none">原地待命</button>

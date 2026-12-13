@@ -1,3 +1,4 @@
+import { dressActor, looks } from './castModel.js';
 /* ============================================================
    LaiAsaka Engine · Core
    v3.0.0 · © 2026 ZpycuA · 游戏代码 Apache-2.0 · 游戏资产 CC BY-NC 4.0
@@ -1280,6 +1281,7 @@ const buildHumanoid = (spec, opts) => {
     const distance = grounded || d > 1.6 ? 0 : d;
     stride += (Math.min(1, distance / Math.max(.001, dt * 3)) - stride) * Math.min(1, dt * 14);
     phase = (phase + distance * 3.7) % (Math.PI * 2);
+    g.motionStrength = stride;
     const swing = Math.sin(phase) * stride;
     const lift = Math.cos(phase) * stride;
     lleg.rotation.x = -.48 * swing;
@@ -1294,7 +1296,7 @@ const buildHumanoid = (spec, opts) => {
   //   只影响视觉，不参与碰撞与伤害判定。
   const rank = spec.rank || '';
   const isBoss = spec.boss === true || rank === 'boss';
-  if (rank && rank !== 'dummy') {
+  if (rank && rank !== 'dummy' && !looks[spec.charId]) {
     const accentMap = {
       private: 0x6a6258, assault: 0x4a6a4a, sniper: 0x5a4a72,
       elite: 0x8a2a2a, mobile: 0x8a5a2a, guard: 0x2a5a8a,
@@ -1431,20 +1433,8 @@ const buildHumanoid = (spec, opts) => {
       g.add(emitter);
     }
   }
-  // ★ Prazer 特征：兽耳 + 尾巴，一眼区分人类兵与 Prazer Boss/精英
-  if (spec.prazer) {
-    const furColor = spec.furColor !== undefined ? spec.furColor : (spec.glowColor !== undefined ? spec.glowColor : 0xd8c8e8);
-    const furMat = new THREE.MeshStandardMaterial({ color: furColor, roughness: 0.9, metalness: 0.0 });
-    for (const side of [-1, 1]) {
-      const ear = new THREE.Mesh(new THREE.ConeGeometry(0.09, 0.22, 5), furMat);
-      ear.position.set(side * 0.15, 2.36, 0);
-      ear.rotation.z = side * 0.22;
-      g.add(ear);
-    }
-    const tail = new THREE.Mesh(new THREE.CapsuleGeometry(0.06, 0.55, 4, 6), furMat);
-    tail.position.set(0, 0.92, -0.34);
-    tail.rotation.x = -0.85;
-    g.add(tail);
+  if (rank !== 'dummy') {
+    dressActor(g,spec,{head,thorax,abdomen,larm,rarm,lleg,rleg},lodDetailEnabled());
   }
 
   // 手持武器（枪管指向局部 +z）
@@ -1452,7 +1442,8 @@ const muzzle = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.12, 0.7), gunMat);
 muzzle.position.set(0.25, 1.55, 0.40);
 // ★ 占位裸枪：GameWorld 会按实际武器与配件替换它，避免所有敌人永远端同一块方盒。
 muzzle.name = '__default_gun__';
-g.add(muzzle);
+if (!spec.civilian) g.add(muzzle);
+else muzzle.geometry.dispose();
 
  // ★ Prazer 轮廓流光（B 方案：每个部位复制一份 BackSide 放大体）
 // 默认不可见，由 _updateGlowState 在耦合能消耗时点亮
@@ -1485,7 +1476,7 @@ if (spec.prazer) {
   // 低画质下由 Renderer3D.applyDetailVisibility 隐藏，命中区与碰撞不受影响。
   g.traverse(o => {
     if (!o.isMesh) return;
-    if (o.userData && (o.userData.part || o.userData.isGlow)) return;
+    if (o.userData && (o.userData.part || o.userData.isGlow || o.userData.characterSurface)) return;
     if (o.name === '__default_gun__' || o.name === '__default_barrel__') return;
     o.userData.lod = 'detail';
   });

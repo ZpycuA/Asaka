@@ -10,7 +10,7 @@
      · 不依赖 game.js 里的任何常量（本地报点由 squad.js 处理）。
    ============================================================ */
 
-import { reportContact } from './squad.js';
+import { reportContact, travelHeading } from './squad.js';
 
 export const AISystem = {
   update(world, enemy, dt){
@@ -2621,7 +2621,7 @@ export const AISystem = {
     const row = Math.floor(idx / 2);
     const back = 1.55 + row * 0.85;
     const lateral = 1.05 + row * 0.25;
-    const yaw = (p.angle !== undefined ? p.angle : 0);
+    const yaw = travelHeading(enemy,p,dt);
     const fx = Math.sin(yaw), fz = -Math.cos(yaw);
     const rx = Math.cos(yaw), rz = Math.sin(yaw);
     let tx = px - fx * back + rx * side * lateral;
@@ -2897,7 +2897,8 @@ export const AISystem = {
     }
 
     // ★ 玩家建议：只是建议，队友会按自己的伤势判断是否执行
-    const order = (world._squadOrder && world.time < world._squadOrder.t) ? world._squadOrder : null;
+    const current = world._squadOrder;
+    const order = current && world.time < current.t && (!current.recipient || current.recipient === enemy) ? current : null;
     if (order && enemy._lastOrderId !== order.id) {
       enemy._lastOrderId = order.id;
       world._squadSay(enemy.allyName, order.type === 'advance' ? world._dlg('ally.orderAdvance') : world._dlg('ally.orderRetreat'));
@@ -3304,21 +3305,23 @@ export const AISystem = {
     enemy.state = 'follow';
     // ★ 两名队友分居玩家左右后方，避免叠在同一个点互相挡枪/一起被手雷覆盖。
     const side = (enemy.allyIndex % 2 === 0) ? -1 : 1;
-    const yaw = p.angle || 0;
+    const yaw = travelHeading(enemy,p,dt);
+    const row = Math.floor((enemy.allyIndex || 0)/2);
     const rightX = Math.cos(yaw), rightZ = Math.sin(yaw);
-    const backX = -Math.sin(yaw) * 2.2, backZ = Math.cos(yaw) * 2.2;
+    const backX = -Math.sin(yaw) * (2.2+row*3), backZ = Math.cos(yaw) * (2.2+row*3);
     const tx = p.body.position.x + rightX * side * 3.4 + backX;
     const tz = p.body.position.z + rightZ * side * 3.4 + backZ;
     const dx = tx - enemy.body.position.x;
     const dz = tz - enemy.body.position.z;
     const d = Math.hypot(dx, dz);
-    if (d > 2.2) {
+    enemy._closingGap = d > (enemy._closingGap ? 1.35 : 2.25);
+    if (enemy._closingGap) {
       const sp = (d > 12 ? 1.0 : 0.68) * (enemy.spec.speed || 4.8);
       world._aiMoveTo(enemy, tx, tz, sp, dt);
     } else {
       enemy.body.velocity.x *= 0.82;
       enemy.body.velocity.z *= 0.82;
-      if (d > 0.1) enemy.angle = Math.atan2(dz, dx);
+      // Keep the last facing inside the arrival radius.
     }
   },
 

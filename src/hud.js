@@ -242,10 +242,11 @@ if (dp) {
     const isTouch = (this.world.engine.app && this.world.engine.app.platform === 'mobile') ||
       (this.world.engine.app && this.world.engine.app.platform === 'auto' && 'ontouchstart' in window);
     dp.style.display = 'block';
-    dp.innerHTML = '🛸 侦察无人机<br>电量 ' + Math.max(0, Math.round(d.battery)) + '% · 耐久 ' + Math.round(d.durability) + '/' + d.maxDurability +
+    const panelText = '侦察无人机<br>电量 ' + Math.max(0, Math.round(d.battery)) + '% · 耐久 ' + Math.round(d.durability) + '/' + d.maxDurability +
       (wld.player && wld.player._controllingDrone
         ? '<br><span style="color:#7bf5a8">操控中 · ' + (isTouch ? '点「升 / 降 / 退出」' : '空格升 / C 降 / Y 退出') + '</span>'
         : '<br><span style="color:#8fb0c8">' + (isTouch ? '点「无人机」按钮接管' : 'Y / 再按技能进入操控') + '</span>');
+    if (dp._panelText !== panelText) { dp.innerHTML = panelText; dp._panelText = panelText; }
     const dh = document.getElementById('drone-hud');
     if (dh) {
       const on = !!(wld.player && wld.player._controllingDrone);
@@ -255,8 +256,9 @@ if (dp) {
       const stats = document.getElementById('drone-hud-stats');
       if (stats) {
         const pl = d.payload || { frag: 0, emp: 0 };
-        stats.innerHTML = '电量 <b>' + Math.max(0, Math.round(d.battery)) + '%</b> · 耐久 <b>' +
+        const statsText = '电量 <b>' + Math.max(0, Math.round(d.battery)) + '%</b> · 耐久 <b>' +
           Math.round(d.durability) + '/' + d.maxDurability + '</b> · 手雷 <b>' + pl.frag + '</b> · EMP <b>' + pl.emp + '</b>';
+        if (stats._last !== statsText) { stats.innerHTML = statsText; stats._last = statsText; }
       }
       const fb = document.getElementById('drone-frag-btn');
       const eb = document.getElementById('drone-emp-btn');
@@ -266,6 +268,7 @@ if (dp) {
   } else {
     const dh2 = document.getElementById('drone-hud');
     if (dh2) dh2.classList.remove('on');
+    document.getElementById('hud')?.classList.remove('drone-mode');
     dp.style.display = 'none';
   }
 }
