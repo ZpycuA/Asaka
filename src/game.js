@@ -29,7 +29,7 @@ import { FieldSystem, getFieldLayout, isFieldMap, CITY_ROOMS } from './asaka/fie
 import { ASAKA_SITES } from './asaka/sites.js';
 import { COMBAT, NEGATIVE_EFFECT_IDS, FIST_DEF, PART_MAX_HP, WOUND_ENERGY_THRESHOLD, MAX_WOUNDS_PER_PART, MAX_WOUND_LEVEL, MAX_BURN_LEVEL } from './combat-constants.js';
 import { HUDSystem } from './hud.js';
-import { levelDroneCamera, signedTurn } from './equipment.js';
+import { levelDroneCamera, stableFacing } from './equipment.js';
 import { ActionProcess } from './action.js';
 import { TaskSystem } from './tasks.js';
 import { areaName, shareBandage, noticeSound } from './squad.js';
@@ -5004,7 +5004,10 @@ if (!this.engine.renderer.scene.children.includes(this.engine.renderer.camera)) 
   }
 
   _ensureViewmodel() {
-    const p = this.player;
+    this._populateViewmodel(this.player);
+  }
+
+  _populateViewmodel(p) {
     if (!p || !p.weaponGroup) return;
     const w = p.activeWeapon;
     const def = w && w.def;
@@ -12446,6 +12449,7 @@ _damagePlayer(player, energy, pen, part = 'thorax', srcX, srcZ, sourceEnt = null
   if (!enemy || !enemy.alive) return;
   dmg = Math.max(0, Number(dmg) || 0);
   dist = Math.max(0, Math.round(Number(dist) || 0));
+  this._endMimic(enemy, true);
   enemy.alive = false;
   enemy.isDownedState = false;
   // ★ 尸体不是“打开就全知道”：所有遗物先处于未搜索状态，玩家在背包里逐件搜索。
@@ -13168,34 +13172,16 @@ _updateDeathCamera(dt) {
       this._replayGun = null;
       this._replayMuzzle = null;
     }
-    if (!killer) return;
+    clearTimeout(this._replayMuzzleTimer);
+    const def = killer?.weaponId && this.engine.content.get('weapons', killer.weaponId);
+    if (!def) return;
+    const list = killer.modelMods.map(([slot,id]) => ({slot, def:this.engine.content.get('attach',id)})).filter(m => m.def);
     const g = new THREE.Group();
-    const gunColor = (killer && killer.weapon && killer.weapon.def && killer.weapon.def.color) || 0x2b3542;
-    const bodyMat = new THREE.MeshStandardMaterial({ color: gunColor, metalness: 0.55, roughness: 0.45 });
-    const darkMat = new THREE.MeshStandardMaterial({ color: 0x15181d, metalness: 0.4, roughness: 0.6 });
-    const handMat = new THREE.MeshStandardMaterial({ color: 0xd9a77a, roughness: 0.7 });
-    const body = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.11, 0.62), bodyMat);
-    body.position.z = -0.26;
-    g.add(body);
-    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.42, 8), darkMat);
-    barrel.rotation.x = Math.PI / 2;
-    barrel.position.set(0, 0.03, -0.68);
-    g.add(barrel);
-    const grip = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.19, 0.10), darkMat);
-    grip.position.set(0, -0.13, 0.03);
-    grip.rotation.x = -0.22;
-    g.add(grip);
-    const stock = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.09, 0.22), bodyMat);
-    stock.position.set(0, -0.01, 0.14);
-    g.add(stock);
-    const hand = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.10, 0.14), handMat);
-    hand.position.set(0, -0.11, 0.04);
-    g.add(hand);
-    const muzzle = new THREE.Mesh(
-      new THREE.SphereGeometry(0.045, 8, 6),
-      new THREE.MeshBasicMaterial({ color: 0xffe0a0, transparent: true, opacity: 0.95 })
-    );
-    muzzle.position.set(0, 0.03, -0.9);
+    this._populateViewmodel({weaponGroup:g, activeWeapon:{def, mods:{list}, magCap:killer.modelCapacity}});
+    const muzzle = new THREE.Mesh(new THREE.ConeGeometry(.055,.18,6,1,true),
+      new THREE.MeshBasicMaterial({color:0xffd28a, transparent:true, opacity:.9}));
+    muzzle.rotation.x = -Math.PI / 2;
+    muzzle.position.set(0, g.userData.muzzleY ?? .02, g.userData.muzzleZ ?? -1.05);
     muzzle.visible = false;
     g.add(muzzle);
     g.position.set(0.24, -0.20, -0.38);
@@ -13547,10 +13533,10 @@ _updateDeathCamera(dt) {
     const observer = a < 1 ? kSnapA : kSnapB;
     const fov = this._lerp(kSnapA?.fov ?? 60, kSnapB?.fov ?? 60, a);
     if (cam.fov !== fov) { cam.fov = fov; cam.updateProjectionMatrix(); }
-    const model = observer && observer.weapon !== '—' ? observer.weapon + ':' + observer.modelColor : null;
+    const model = observer?.weaponId ? JSON.stringify([observer.weaponId,observer.modelCapacity,observer.modelMods]) : null;
     if (this._replayModelKey !== model) {
       this._replayModelKey = model;
-      this._buildReplayGun(model ? {weapon:{def:{color:observer.modelColor}}} : null);
+      this._buildReplayGun(model ? observer : null);
     }
     const shield = document.getElementById('face-shield');
     if (shield) {
@@ -13899,6 +13885,7 @@ _updateDeathCamera(dt) {
 
   _updateEnemies(dt){
     for (const e of this.enemies) {
+      if (e._mimicLock && (!e.alive || this.time >= e._mimicUntil)) this._endMimic(e, true);
       if (!e.alive) continue;
       this._updateStability(e, dt);
       if (e.isCivilian) {
@@ -15861,12 +15848,20 @@ _trySearchContainer(){
 
   // ===== 叶：拟载护甲 =====
   _startMimic(p, def){
-    const inv = this.engine.app?.inventory;
+    const local = p === this.player;
+    const inv = local ? this.engine.app?.inventory : p.lootInv;
+    if (!local && inv === this.engine.app?.inventory) return false;
     if (p._mimicLock || !inv?.beginMimic(def)) return false;
     p._mimicInventory = inv;
     p._mimicUntil = this.time + def.duration;
     p._mimicLock = true;
     p._mimicSpeedMul = def.speedMul;
+    if (!local) {
+      p._priorArmor = p.armor;
+      p.armor = this._buildArmorFromInventory(inv);
+      p.status.addEffect('mimic', def.duration, 1);
+      return true;
+    }
     this._syncArmorFromInventory();
     this._syncFaceShield();
     p.status.addEffect('mimic', def.duration, 1);
@@ -15885,6 +15880,11 @@ _trySearchContainer(){
     p._mimicSpeedMul = 1;
     inv?.endMimic();
     p.status?.removeEffect('mimic');
+    if (p !== this.player) {
+      p.armor = p._priorArmor;
+      delete p._priorArmor;
+      return;
+    }
     if (inv === this.engine.app?.inventory) {
       this._syncArmorFromInventory();
       this._syncFaceShield();
@@ -18666,7 +18666,7 @@ _trySearchContainer(){
         if (dd < 0.45) {
           enemy._aiDetour = null;
         } else {
-          enemy.angle = Math.atan2(ddz, ddx);
+          if (!enemy.targetEntity?.alive) enemy.angle = Math.atan2(ddz, ddx);
           enemy.body.velocity.x = ddx / dd * speed;
           enemy.body.velocity.z = ddz / dd * speed;
           this._applyAiSeparation(enemy, speed);
@@ -18683,7 +18683,7 @@ _trySearchContainer(){
       return true;
     }
     const setDirect = () => {
-      enemy.angle = Math.atan2(dz0, dx0);
+      if (!enemy.targetEntity?.alive) enemy.angle = Math.atan2(dz0, dx0);
       enemy.body.velocity.x = dx0 / dist * speed;
       enemy.body.velocity.z = dz0 / dist * speed;
       this._applyAiSeparation(enemy, speed);
@@ -18743,7 +18743,7 @@ _trySearchContainer(){
     const dx = wp.x - ex, dz = wp.z - ez;
     const d = Math.hypot(dx, dz);
     if (d < 0.15) { setDirect(); return true; }
-    enemy.angle = Math.atan2(dz, dx);
+    if (!enemy.targetEntity?.alive) enemy.angle = Math.atan2(dz, dx);
     enemy.body.velocity.x = dx / d * speed;
     enemy.body.velocity.z = dz / d * speed;
     this._applyAiSeparation(enemy, speed);
@@ -20400,9 +20400,7 @@ _syncMeshes(dt){
     if (e._visYaw === undefined) e._visYaw = Math.PI / 2 - e.angle;
     e._visY += (e.body.footY - e._visY) * Math.min(1, dt * 16);
     const targetYaw = Math.PI / 2 - e.angle;
-    const dYaw = signedTurn(e._visYaw, targetYaw);
-    const maxTurn = 10 * dt;
-    e._visYaw += Math.max(-maxTurn, Math.min(maxTurn, dYaw));
+    e._visYaw = stableFacing(e, targetYaw, dt);
 
     if (e.isDownedState) {
       e.mesh.position.set(e.body.position.x, 0.18, e.body.position.z);
@@ -20462,6 +20460,7 @@ _syncMeshes(dt){
 _end(success){
 if (!this.running || this.replayMode) return;
 this._endMimic(this.player, true);
+for (const actor of this.enemies || []) this._endMimic(actor, true);
 this.running = false;
 this._killcamKiller = null;
 this._deathReplayFrames = null;
@@ -20503,6 +20502,7 @@ for (const actor of [this.player, ...(this.enemies || []), ...(this.allies || []
   if (actor?.mesh?.castReady) actor.mesh.userData.castDisposed = true;
 }
 this._endMimic(this.player, true);
+for (const actor of this.enemies || []) this._endMimic(actor, true);
 // ★ 剧情 raid 的 HUD/提示/过场 DOM 属于本世界，退出时先清掉。
 if (this.raidDirector) { try { this.raidDirector.destroy(); } catch (_) {} this.raidDirector = null; }
 // ★ 退出战局/切换现场前先把 field 的 DOM、公民与信标清掉，避免残留到下一局。
@@ -22258,6 +22258,7 @@ _ensureInitialInventory(forceReset){
 }
 
 _stripInventoryForLoadout(){
+  if (!this.world?.running && this.inventory?._mimic) this.inventory.endMimic();
   if (this.inventory?.storeLoadout()) return true;
   alert('无法将全部随身物品移入仓库，原配装已保留。请整理仓库后重试。');
   return false;
@@ -22343,7 +22344,24 @@ _stripInventoryForLoadout(){
       const pool = (tier.primary || []).filter(w => w !== primary);
       second = this._pick(pool);
     }
-    const sidearm = !second && Math.random() < 0.85 ? this._pick(tier.sidearm) : null;
+    // 主槽没有变体时，从本档副槽补足特殊弹种。
+    const variants = id => {
+      const type = id && content.get('weapons',id)?.ammoType;
+      return type ? content.all('ammo').filter(a => a.caliber === type && a.id !== type) : [];
+    };
+    let sidearm = !second && Math.random() < 0.85 ? this._pick(tier.sidearm) : null;
+    const premium = tier.order >= 3;
+    if (premium && !variants(primary).length && !variants(second || sidearm).length) {
+      if (second) second = this._pick(tier.primary.filter(id => variants(id).length));
+      if (!second) sidearm = this._pick(tier.sidearm.filter(id => variants(id).length));
+    }
+    const issue = id => {
+      if (!id) return null;
+      const def = content.get('weapons',id);
+      if (def?.launcher) return 'nade:gl_he';
+      return (premium && this._pick(variants(id))?.id) || def?.ammoType;
+    };
+    const mainRound = issue(primary), sideRound = issue(second || sidearm);
     const lvRange = tier.armorLv || [3, 4];
     const lv = this._randInt(lvRange[0], lvRange[1]);
     const shellLv = Math.max(2, Math.min(5, lv));
@@ -22376,7 +22394,7 @@ _stripInventoryForLoadout(){
     }
     const special = (tier.special || []).filter(() => Math.random() < 0.75);
     this._loadoutRoll = {
-      tier, primary, primaryDef, second, sidearm, armor, bag, rig,
+      tier, primary, primaryDef, second, sidearm, armor, bag, rig, mainRound, sideRound,
       ammo: tier.ammo || 120, sideAmmo: tier.sideAmmo || 45,
       meds, nades, attaches, sideAttaches, sideWeaponForAttach, special,
       value: 0,
@@ -22441,9 +22459,13 @@ _stripInventoryForLoadout(){
     if (L.special.length) html += `<div style="color:#ffd93d">特殊装备：${L.special.map(s => this._esc(i18n.t((content.get(s.table, s.id) || {}).name || s.id))).join('、')}</div>`;
     preview.innerHTML = html;
 
+    const reserveLabel = (id,qty) => {
+      if (id === 'nade:gl_he') return '共用投掷物';
+      return this._esc(i18n.t(content.get('ammo',id)?.name || id)) + ' × ' + qty;
+    };
     summary.innerHTML = `<div style="font-size:11px;color:#7fd0ff;letter-spacing:2px">配装估值</div>
       <div style="font-size:22px;font-weight:900;color:#ffd93d;margin:4px 0">${L.value.toLocaleString('en-US')} cp</div>
-      <div style="color:#8fb0c8">武器弹药：主武器 ${L.ammo} 发${L.second ? ' ×2 把' : ''}${L.sidearm ? ' · 手枪 ' + L.sideAmmo + ' 发' : ''}</div>
+      <div style="color:#8fb0c8">随身备弹 · ${reserveLabel(L.mainRound,L.ammo)}${L.sideRound ? ' · ' + reserveLabel(L.sideRound,L.second ? Math.round(L.ammo * .6) : L.sideAmmo) : ''}</div>
       <div style="color:#8fb0c8">弹匣：枪内 1 + 备用 ${L.tier.spareMags || 0}${L.sidearm ? ' · 副武器备用 ' + (L.tier.sideSpareMags || 0) : ''}</div>
       <div style="color:#8fb0c8">配装来源：<b style="color:#a8d8ff">${this._esc(i18n.t(L.tier.name))}</b> 制式券</div>
       <div style="font-size:10px;color:#5c82a8;margin-top:6px">刷新只改变预览；领取后才会写入仓库/随身装备。</div>`;
@@ -22507,7 +22529,10 @@ _stripInventoryForLoadout(){
     const equipWeapon = (defId, slot) => {
       const d = content.get('weapons', defId);
       if (!d) return null;
-      const uid = inv.createItem('weapons', defId, { loadedQty: d.mag || 0 });
+      const round = slot === 'main' ? L.mainRound : L.sideRound;
+      const uid = inv.createItem('weapons', defId, {
+        loadedQueue: Array(d.mag || 0).fill(round || d.ammoType)
+      });
       if (uid) inv.equip(slot, uid);
       return uid;
     };
@@ -22534,14 +22559,14 @@ _stripInventoryForLoadout(){
 
     // 弹药：主武器/副主武器/手枪各自口径
     const mainDef = content.get('weapons', L.primary);
-    if (mainDef) this._giveToCarry(inv, 'ammo', mainDef.ammoType, L.ammo);
+    if (mainDef && !mainDef.launcher) this._giveToCarry(inv, 'ammo', L.mainRound, L.ammo);
     if (L.second) {
       const d = content.get('weapons', L.second);
-      if (d) this._giveToCarry(inv, 'ammo', d.ammoType, Math.round(L.ammo * 0.6));
+      if (d && !d.launcher) this._giveToCarry(inv, 'ammo', L.sideRound, Math.round(L.ammo * 0.6));
     }
     if (L.sidearm) {
       const d = content.get('weapons', L.sidearm);
-      if (d) this._giveToCarry(inv, 'ammo', d.ammoType, L.sideAmmo);
+      if (d && !d.launcher) this._giveToCarry(inv, 'ammo', L.sideRound, L.sideAmmo);
     }
     // 医疗/投掷物
     for (const m of L.meds) this._giveToCarry(inv, 'medical', m, 1);
@@ -27756,13 +27781,14 @@ _bindCameraControls() {
     more.textContent = '更多';
     more.setAttribute('aria-expanded','false');
     more.setAttribute('aria-controls',extra.id);
+    more.onpointerdown = e => e.stopPropagation();
     more.onclick = () => {
       extra.hidden = !extra.hidden;
       more.textContent = extra.hidden ? '更多' : '收起';
       more.setAttribute('aria-expanded', String(!extra.hidden));
     };
     container.append(rack,extra);
-    const slots = ['bag','interact','switchWeapon','reload','ads','fire','jump','crouch','prone','slide','roll'];
+    const slots = ['bag','interact','switchWeapon','reload','ads','fire','jump','crouch','prone'];
   for (const [name, cfg] of Object.entries(ACTION_MAP)) {
     if (!cfg.mobile) continue;
     const m = cfg.mobile;
@@ -27790,7 +27816,10 @@ _bindCameraControls() {
     const actionKey = cfg.actionId || name;
 
     if (m.mode === 'click') {
-  el.addEventListener('pointerdown', (e) => {
+  // 滚动更多面板时，等浏览器确认是点按再执行。
+  const inDrawer = !slots.includes(name);
+  el.addEventListener(inDrawer ? 'click' : 'pointerdown', (e) => {
+    if (inDrawer && !extra.hidden) more.click();
     e.preventDefault(); e.stopPropagation();
     el.style.transform = 'scale(0.9)';
     setTimeout(() => { el.style.transform = 'scale(1)'; }, 100);
@@ -27912,7 +27941,7 @@ el.addEventListener('lostpointercapture', release);
 
      1. 曳光：沿真实重力弧线飞行，而不是“枪口→落点”的直线；
         暂停/剧情/切图时强制清理，避免子弹线滞留；
-     2. 热像：镜片圆环按真实瞄具镜片投影对齐；把镜片网格
+     2. 热像：镜片圆环居中，直径取镜片投影；把镜片网格
         交给 ThermalProjector 隐藏；距离从 42m 放宽到 600m；
      3. 枪线：队友不再因为“前面有人”无限停火；蹲/趴的人
         让出枪线，减少排队站桩；
@@ -28145,8 +28174,6 @@ function installWorldPatch(world) {
   world._syncThermalScopeDom = function (lens) {
     const el = this._thermalScopeEl;
     if (!el || !el.children || el.children.length < 3) return;
-    const w = (typeof window !== 'undefined' && window.innerWidth) || 1;
-    const h = (typeof window !== 'undefined' && window.innerHeight) || 1;
     const l = lens || { x: 0.5, y: 0.5, r: 0.25 };
     const box = this.engine.renderer.canvas.getBoundingClientRect();
     const cx = box.left + l.x * box.width;

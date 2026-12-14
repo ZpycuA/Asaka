@@ -36,6 +36,9 @@ export function actorFrame(actor) {
     visorMax: visor?.max || 0,
     visorLift: actor._shieldLift ?? (actor._shieldOpen ? 1 : 0),
     fov: actor.fov || (actor.isCrouching ? 55 : 60),
+    weaponId: actor.weapon?.def?.id || actor.weapon?.item?.defId || null,
+    modelMods: (actor.weapon?.mods?.list || []).map(m => [m.slot,m.def?.id]),
+    modelCapacity: actor.weapon?.magCap,
     modelColor: actor.weapon?.def?.color ?? null,
   };
 }

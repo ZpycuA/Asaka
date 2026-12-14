@@ -774,7 +774,7 @@ ctx.stroke();
 _renderDamageIndicator(){
   const canvas = document.getElementById('dmg-indicator');
   if (!canvas) return;
-  if (canvas.width !== window.innerWidth) {
+  if (canvas.width !== window.innerWidth || canvas.height !== window.innerHeight) {
     canvas.width = window.innerWidth;
     canvas.height = window.innerHeight;
   }

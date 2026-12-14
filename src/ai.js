@@ -857,8 +857,10 @@ export const AISystem = {
           && !world.isInSafeZone(enemy.body.position.x, enemy.body.position.z)) continue;
       if (!this._checkLOS(world, enemy, c)) continue;
 
-      if (dist < bestDist) {
-        bestDist = dist;
+      // 距离相近时维持仍然可见的目标，避免两人交错时每帧转向。
+      const score = c === enemy.targetEntity ? dist * .85 : dist;
+      if (score < bestDist) {
+        bestDist = score;
         bestTarget = c;
       }
     }
@@ -2269,8 +2271,7 @@ export const AISystem = {
         const hurt = (world.allies || []).some(a => a.alive && a.status && a.status.healthQuality < 75);
         if (hurt || (target && dist < 40)) { world._inspirePulse(ally, def); used = true; }
       } else if (kind === 'mimicArmor' && st && st.healthQuality < 82) {
-        world._startMimic(ally, def);
-        used = true;
+        used = world._startMimic(ally, def);
       } else if (kind === 'backflash' && target && dist < (def.radius || 14)) {
         world._backflash(ally, def);
         used = true;
@@ -2316,8 +2317,7 @@ export const AISystem = {
         used = true;
       } else if (kind === 'radiantReturn' && st && st.healthQuality < 95) {
         // 布雯：拟载护甲，给队友一层可被击碎的额外防护
-        world._startMimic(ally, def);
-        used = true;
+        used = world._startMimic(ally, def);
       }
       if (used) {
         ally._skillReady[def.id] = now + (def.cd || 30);
@@ -2722,7 +2722,6 @@ export const AISystem = {
       }
     }
     const st = enemy.status;
-    if (enemy._mimicUntil && world.time > enemy._mimicUntil) world._endMimic(enemy);
     if (st && st.isDowned()) {
       enemy.body.velocity.x *= 0.9;
       enemy.body.velocity.z *= 0.9;

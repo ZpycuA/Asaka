@@ -126,12 +126,12 @@ body .char-frame{aspect-ratio:2/3;background:white;border-radius:3px}
 [data-face=lingna]{--face-pos:right top;--voice:#ffb272}
 [data-face=buwen]{--face-pos:left bottom;--voice:#d9db91}
 [data-face=yukino]{--face-pos:right bottom;--voice:#abcdff}
-#story-ui[data-face]:not([data-face=""]) .story-box{border-color:var(--voice);padding-left:clamp(120px,13vw,166px)}
+#story-ui[data-face]:not([data-face=""]) .story-box{border-color:var(--voice)}
 #story-ui[data-face]:not([data-face=""]) #story-speaker{color:var(--voice)}
-#story-ui[data-face]:not([data-face=""]) .story-box:before,.cast-disc:is([data-face=kate],[data-face=lingna],[data-face=buwen],[data-face=yukino]){
+.cast-disc:is([data-face=kate],[data-face=lingna],[data-face=buwen],[data-face=yukino]){
  content:"";display:inline-block;background:url(../assets/cast-faces.png) var(--face-pos)/200% 200%;border:1px solid var(--voice);border-radius:6px;flex:none
 }
-#story-ui[data-face]:not([data-face=""]) .story-box:before{position:absolute;width:clamp(84px,10vw,128px);aspect-ratio:1;left:16px;top:18px}
+
 #home-screen .char-tab[data-char-sel]{display:inline-flex;align-items:center;gap:8px;padding:6px 12px 6px 7px}
 #home-screen .char-tab .cast-disc{width:34px;aspect-ratio:1}
 #squad-controls #squad-recipient{color:#ffdda8;border-color:#bf9463;text-overflow:ellipsis;overflow:hidden;white-space:nowrap;max-width:95px}
@@ -139,9 +139,6 @@ body .char-frame{aspect-ratio:2/3;background:white;border-radius:3px}
 #squad-chat .cast-disc{width:18px;aspect-ratio:1}
 #squad-chat .cast-disc[data-face=""]{display:none}
 @media(max-width:900px),(max-height:520px){
- #story-ui[data-face]:not([data-face=""]) .story-box{padding-left:16px}
- #story-ui[data-face]:not([data-face=""]) .story-box:before{width:42px;left:14px;top:6px}
- #story-ui[data-face]:not([data-face=""]) #story-speaker{margin-left:68px}
  #story-ui .story-box{max-height:72dvh;overflow-y:auto;touch-action:pan-y}
  #story-ui[data-face]:not([data-face=""]) .story-speaker-row{min-height:32px}
  #squad-chat .cast-disc{width:13px}
@@ -164,19 +161,55 @@ body .char-frame{aspect-ratio:2/3;background:white;border-radius:3px}
 @media(prefers-reduced-motion:reduce){#fx-coupling[data-guard^=L]::before{animation:none}}
 @media(max-height:520px){#device-panel{top:22%!important;max-height:46vh;overflow:auto;right:6px!important}#bagui-overlay .bagui-main{flex-direction:row}#bagui-overlay .bagui-right{min-height:0;flex:1}}
 
-/* Keep the primary thumb grid independent of how many devices are equipped. */
-.mobile-ui,#mobile-controls{--key:clamp(36px,min(11vh,11vw),56px);--edge:max(9px,env(safe-area-inset-right));--base:max(12px,env(safe-area-inset-bottom))}
-.touch-rack,#touch-tools:not([hidden]){position:absolute;display:grid;gap:5px;grid-template-columns:repeat(3,var(--key));right:var(--edge);bottom:var(--base);pointer-events:none}
-#mobile-controls :is(.touch-rack,#touch-tools) .mobile-btn,.touch-more{position:relative!important;inset:auto!important;width:var(--key)!important;height:var(--key)!important;box-sizing:border-box;pointer-events:auto;overflow:hidden;line-height:1.1;text-align:center;font:600 11px system-ui!important;border-radius:14px!important}
-.touch-more{color:#ffe6ac;border:1px solid #ccaa74;background:#192532ed}
-#touch-tools:not([hidden]){right:calc(var(--edge) + 3 * var(--key) + 24px);background:#081827ed;padding:7px;border-radius:14px;pointer-events:auto;max-height:65vh;overflow-y:auto;z-index:45;overscroll-behavior:contain}
-#mobile-controls #touch-tools .mobile-btn{touch-action:pan-y!important}
-#mobile-controls [data-action-id=fire_left]{left:var(--edge)!important;bottom:calc(var(--base) + 155px)!important;width:var(--key)!important;height:var(--key)!important}
-.mobile-ui #weapon-bar{left:50%;right:auto;transform:translateX(-50%);bottom:6px;max-width:calc(100vw - 6 * var(--key) - 68px);overflow-x:auto;justify-content:flex-start}
-body:has(.mobile-ui) #device-panel{right:var(--edge,9px)!important;top:auto!important;bottom:calc(4 * clamp(36px,min(11vh,11vw),56px) + 38px + env(safe-area-inset-bottom));max-height:max(40px,calc(100vh - 4 * clamp(36px,min(11vh,11vw),56px) - 105px));overflow:auto}
-@media(orientation:portrait){
- .mobile-ui #weapon-bar{bottom:calc(4 * var(--key) + 32px + var(--base));width:94vw;max-width:94vw}
- #touch-tools:not([hidden]){right:var(--edge);bottom:calc(var(--base) + 4 * var(--key) + 24px);max-height:39vh;z-index:70}
- body:has(#touch-tools:not([hidden])) #device-panel{visibility:hidden}
- body:has(.mobile-ui) #device-panel{bottom:calc(4 * clamp(36px,11vw,56px) + 105px)}
+/* 浮动左摇杆，右拇指留出连续拖动区。位置按可触区域计算。 */
+body:has(.mobile-ui) {
+ --key:clamp(42px,min(13dvh,12vw),60px);
+ --step:calc(var(--key) + 8px);
+ --edge:max(10px,env(safe-area-inset-right));
+ --start:max(12px,env(safe-area-inset-left));
+ --base:max(12px,env(safe-area-inset-bottom));
+}
+.touch-rack{position:absolute;inset:0;pointer-events:none}
+#mobile-controls .touch-rack .mobile-btn,#mobile-controls [data-action-id=fire_left],.touch-more{
+ position:absolute;box-sizing:border-box;pointer-events:auto;touch-action:none;
+ inset:auto var(--edge) var(--base) auto!important;
+ width:var(--key)!important;height:var(--key)!important;border-radius:50%!important;
+ font:600 12px system-ui!important;text-shadow:0 1px 3px #000;
+ box-shadow:0 1px 6px #0006,inset 0 0 15px #0a152855!important;
+}
+#mobile-controls .touch-rack [data-action-id=fire]{
+ width:calc(1.5 * var(--key))!important;height:calc(1.5 * var(--key))!important;
+ bottom:calc(var(--base) + 1.25 * var(--step))!important;
+ right:calc(var(--edge) + 1.13 * var(--step))!important;font-size:15px!important;
+}
+#mobile-controls .touch-rack [data-action-id=ads]{bottom:calc(var(--base) + 2.32 * var(--step))!important}
+#mobile-controls .touch-rack [data-action-id=jump]{bottom:calc(var(--base) + 1.16 * var(--step))!important}
+#mobile-controls .touch-rack [data-action-id=prone]{right:calc(var(--edge) + var(--step))!important}
+#mobile-controls .touch-rack [data-action-id=reload]{right:calc(var(--edge) + 2 * var(--step))!important}
+#mobile-controls .touch-rack [data-action-id=interact]{right:calc(var(--edge) + 2.82 * var(--step))!important;bottom:calc(var(--base) + 1.16 * var(--step))!important}
+#mobile-controls .touch-rack [data-action-id=switchWeapon]{right:calc(var(--edge) + 3 * var(--step))!important}
+#mobile-controls [data-action-id=fire_left]{left:var(--start)!important;bottom:48%!important;width:calc(1.2 * var(--key))!important;height:calc(1.2 * var(--key))!important}
+#mobile-controls .touch-rack [data-action-id=bag],#mobile-controls .touch-more{
+ left:var(--start)!important;bottom:calc(48% + 1.36 * var(--key))!important;
+ border-radius:12px!important;background:#132332cf!important;border:1px solid #abc1d9aa!important;color:white;
+}
+#mobile-controls .touch-more{left:calc(var(--start) + var(--step))!important}
+#touch-tools:not([hidden]){
+ position:absolute;display:grid;grid-template-columns:repeat(3,var(--key));gap:6px;
+ left:calc(var(--start) + 2 * var(--step));top:12%;max-height:70%;overflow-y:auto;
+ pointer-events:auto;overscroll-behavior:contain;padding:8px;background:#101e2ef5;border-radius:14px;z-index:70;
+}
+#mobile-controls #touch-tools .mobile-btn{
+ position:relative!important;inset:auto!important;box-sizing:border-box;width:var(--key)!important;height:var(--key)!important;
+ border-radius:10px!important;font:600 11px system-ui!important;line-height:1.15!important;
+ text-align:center;overflow:hidden;touch-action:pan-y!important;
+}
+.mobile-ui #weapon-bar{left:45%;right:auto;transform:translateX(-50%);bottom:var(--base);max-width:max(72px,calc(90vw - 8 * var(--step) - 2 * var(--edge)));overflow-x:auto;justify-content:flex-start}
+body:has(.mobile-ui) #device-panel{right:var(--edge)!important;top:auto!important;bottom:calc(var(--base) + 3.4 * var(--step));max-height:max(44px,calc(100dvh - 3.4 * var(--step) - 88px));overflow:auto}
+@media(orientation:portrait),(max-width:560px){
+ body:has(.mobile-ui){--key:clamp(40px,11.6vw,54px)}
+ .mobile-ui #weapon-bar{bottom:calc(var(--base) + 3.45 * var(--step));left:50%;max-width:92vw}
+ body:has(.mobile-ui) #device-panel{bottom:calc(var(--base) + 3.45 * var(--step) + 70px);max-height:22dvh}
+ #touch-tools:not([hidden]){top:8%;max-height:45%;left:auto;right:var(--edge)}
+ body:has(#touch-tools:not([hidden])) :is(#device-panel,#weapon-bar){visibility:hidden}
 }

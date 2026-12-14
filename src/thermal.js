@@ -326,8 +326,8 @@ export class ThermalProjector {
     const r = Math.abs(ndcEdge.y - ndc.y) * 0.5;
     if (!isFinite(ndc.x) || !isFinite(ndc.y) || !isFinite(r)) return null;
     return {
-      x: ndc.x * 0.5 + 0.5,
-      y: ndc.y * 0.5 + 0.5,
+      // 镜筒投影只决定直径，画面中心与 HUD 共用光轴。
+      x: 0.5, y: 0.5,
       r: Math.max(0.025, Math.min(0.48, r)),
     };
   }
