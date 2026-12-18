@@ -1,3 +1,4 @@
+import {COMBAT} from './combat-constants.js';
 import { stowShield } from './equipment.js';
 /* ============================================================
    LaiAsaka Engine · Bag UI (Grid & Loot Edition)
@@ -58,7 +59,7 @@ const CSS = `
 .bagui-owner-badge{position:absolute;right:2px;top:1px;font-size:8px;line-height:13px;padding:0 3px;border-radius:3px;background:rgba(16,34,50,.9);color:#9fd8ff;border:1px solid rgba(120,180,230,.32);max-width:40px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;z-index:3}
 .bagui-item-sublv{position:absolute;top:2px;left:3px;font-size:9px;pointer-events:none;filter:drop-shadow(0 1px 2px #000)}
 
-.bagui-detail{position:fixed;z-index:600;display:none;width:280px;max-height:70vh;overflow-y:auto;padding:10px;background:rgba(14,22,34,.97);border:1px solid rgba(105,170,235,.45);border-radius:8px;font-size:11px;line-height:1.7;box-shadow:0 6px 24px rgba(0,0,0,.7);box-sizing:border-box}
+.bagui-detail{position:fixed;z-index:600;display:none;width:min(368px,94vw);max-height:86dvh;overflow-y:auto;padding:10px;background:rgba(14,22,34,.97);border:1px solid rgba(105,170,235,.45);border-radius:8px;font-size:11px;line-height:1.7;box-shadow:0 6px 24px rgba(0,0,0,.7);box-sizing:border-box}
 .bagui-detail.on{display:block}
 .bagui-detail-title{font-size:13px;color:#a8d8ff;margin-bottom:6px;font-weight:700;display:flex;justify-content:space-between;align-items:center;gap:6px}
 .bagui-desc{font-size:10.5px;color:#9ab8d0;line-height:1.7;margin-bottom:6px;padding:4px 0 6px;border-bottom:1px dashed rgba(80,125,175,.25)}
@@ -218,6 +219,8 @@ export class BagUI {
       this._toast('箱子在据点里。这里打不开。');
       return;
     }
+    if(!this.open)this._returnLock=!!document.pointerLockElement;
+    this.engine.input?.releaseAll?.();
     if (document.pointerLockElement) document.exitPointerLock();
     this.open = true;
     this.viewInv = this.inv;
@@ -234,6 +237,8 @@ export class BagUI {
   openStash() {
     const worldNow = this.engine.app && this.engine.app.world;
     if (!worldNow || !worldNow.running) { this._toast('仓库只在据点里可用。'); return; }
+    if(!this.open)this._returnLock=!!document.pointerLockElement;
+    this.engine.input?.releaseAll?.();
     if (document.pointerLockElement) document.exitPointerLock();
     this.open = true;
     this.viewInv = this.inv;
@@ -272,6 +277,8 @@ export class BagUI {
   }
 
   openLoot(target) {
+    if(!this.open)this._returnLock=!!document.pointerLockElement;
+    this.engine.input?.releaseAll?.();
     if (document.pointerLockElement) document.exitPointerLock();
     this._lootTarget = target;
     this._prazePageOpen = false;
@@ -1401,9 +1408,9 @@ else if (item.table === 'helmetShell') targetSlot = 'helmetShell';
 
   _statBar(label, ratio, text, color) {
     const pct = Math.max(0, Math.min(100, Math.round(ratio * 100)));
-    return `<div style="display:grid;grid-template-columns:46px 1fr 82px;align-items:center;gap:6px;margin:2px 0">
+    return `<div style="display:grid;grid-template-columns:46px 1fr 82px;align-items:center;gap:4px;margin:0;line-height:1.22">
       <span style="font-size:10px;color:#8fb0c8">${this._esc(label)}</span>
-      <div style="height:6px;background:rgba(120,150,180,.16);border-radius:3px;overflow:hidden"><div style="width:${pct}%;height:100%;background:${color};border-radius:3px"></div></div>
+      <div style="height:3px;background:rgba(120,150,180,.16);border-radius:3px;overflow:hidden"><div style="width:${pct}%;height:100%;background:${color};border-radius:3px"></div></div>
       <span style="font-size:10px;text-align:right;color:#cfe4f8">${this._esc(text)}</span>
     </div>`;
   }
@@ -1441,13 +1448,65 @@ else if (item.table === 'helmetShell') targetSlot = 'helmetShell';
       const id = queue[i];
       const def = id && inv.resolveLoadedDef(id);
       const name = id ? this._esc(def ? this.engine.i18n.t(def.name) : id) : '';
-      if (i === 0 && id && editable) {
-        html += `<button type="button" class="filled" data-action="unload-one" data-uid="${uid}" data-ammo="${this._esc(id)}" title="取出下一发">${name} · 取出</button>`;
+      if (id && editable) {
+        html += `<button type="button" class="filled" data-round="${i}" data-uid="${uid}" data-ammo="${this._esc(id)}" title="${i+1} ${name}">${name}</button>`;
       } else {
         html += `<span title="${i+1} ${name}" class="${id ? 'filled' : ''}">${name || i+1}</span>`;
       }
     }
-    return html + '</div>';
+    return html + '</div>'+(editable && queue.length?'<div class="round-tools">点选首尾，拖至背包 <button class="bagui-btn" data-round-target="bag">取出</button> <button class="bagui-btn" data-round-target="ground">丢弃</button></div>':'');
+  }
+
+  _bindRounds(el, inv, uid) {
+    const cells=[...el.querySelectorAll('[data-round]')];
+    if(!cells.length)return;
+    let lo=0,hi=0,anchor=null;
+    const select=(a,b)=>{
+      lo=Math.min(a,b);hi=Math.max(a,b);
+      cells.forEach((cell,i)=>cell.classList.toggle('chosen',i>=lo && i<=hi));
+    };
+    const move=target=>{
+      const w=this.engine.app?.world;
+      const item=inv.items.get(uid);
+      const related=item?.attachments?.mag || inv.parentOf.get(uid);
+      if(!item || inv!==this.inv || inv.isMimicItem(uid) || (w?.running && (target==='stash' || w.isItemLocked?.(uid) || w.isItemLocked?.(related) ||
+        ['reload','loadmag','unload'].some(k=>w.actionProcess?.isRunning(k)))))return this._toast('暂时无法取弹');
+      const expected=cells.slice(lo,hi+1).map(c=>c.dataset.ammo);
+      const ok=inv.takeRounds(uid,lo,expected,target,specs=>{
+        if(!w?.running || !w.player?.alive || w.replayMode || inv.isMimicItem(uid))return false;
+        for(let id=uid;id && inv.items.has(id);id=inv.parentOf.get(id)){
+          if(['c:safe','c:stash'].includes(inv.parentOf.get(id)))return false;
+        }
+        const {x,z}=w.player.body.position;
+        return w._spawnGroundLoot(x,z,specs,'散装弹药');
+      });
+      if(!ok)return this._toast('无法放入此处');
+      if(w?.running)w._syncWeaponsFromInventory();
+      this.refresh();
+    };
+    for(const b of el.querySelectorAll('[data-round-target]'))b.onclick=()=>move(b.dataset.roundTarget);
+    cells.forEach((cell,i)=>{
+      cell.onpointerdown=e=>{
+        e.preventDefault();e.stopPropagation();
+        cell.setPointerCapture(e.pointerId);
+        const x=e.clientX,y=e.clientY;
+        if(i<lo || i>hi)select(i,i);
+        cell.onpointerup=up=>{
+          if(up.pointerId!==e.pointerId)return;
+          cell.onpointerup=null;
+          if(Math.hypot(up.clientX-x,up.clientY-y)<6){
+            select(anchor??i,i);
+            anchor=anchor===null?i:null;
+            return;
+          }
+          const t=document.elementFromPoint(up.clientX,up.clientY);
+          const dest=t?.closest('[data-round-target]')?.dataset.roundTarget ||
+            t?.closest('.bagui-left [data-container]')?.dataset.container;
+          if(dest)move(dest);
+        };
+      };
+    });
+    select(0,0);
   }
 
   _scrollDrag(drag) {
@@ -1558,7 +1617,14 @@ else if (item.table === 'helmetShell') targetSlot = 'helmetShell';
       }
     }
     // ★ 护甲等级直接从当前物品 def 读取，避免“换了不同等级纤维/插板后详情仍是旧等级”的观感
+    if(item.table==='ammo'){
+      const effects=['穿甲 '+((def.pen??0)+(def.impulse??0)),def.tracer?'曳光':null,def.burn?'引燃 · '+def.burnLevel+' 级':null,
+        def.glassfiber?'玻纤滞留 · 疼痛 · 护具磨损 '+def.fiberArmorDamage:null,def.pellets===1?'独头弹':null].filter(Boolean);
+      html+='<div class="ammo-effects"><svg width="12" height="16" viewBox="0 0 12 16" fill="currentColor"><path d="M4 6V3L6 0l2 3v3H4ZM3 7h6v7H3zm0 8h6v1H3z"/></svg> '+this._esc(effects.join(' · '))+'</div>';
+    }
     if (def.armorLv) {
+      const red=inv.content.get('armor','lv'+def.armorLv)?.red;
+      if(red)html+='<div>基础吸收 '+Math.round(red*100)+'% · 剩余吸能 '+Math.round(item.dur*COMBAT.ARMOR_J_PER_DUR)+' J</div>';
       html += `<div>护甲等级：<b style="color:#9fd8ff">Lv${def.armorLv}</b></div>`;
     }
     if (item.electronics) {
@@ -1700,7 +1766,7 @@ else if (item.table === 'helmetShell') targetSlot = 'helmetShell';
           <span style="color:#8fb0c8">枪口初速</span><b>${def.v0 || '—'} m/s</b>
           <span style="color:#8fb0c8">枪口动能</span><b style="color:#ffe08a">${card.muzzleEnergy ? fmtE(card.muzzleEnergy) : '—'}</b>
           <span style="color:#8fb0c8">弹道系数</span><span>G1 BC ${def.bcG1 !== undefined ? def.bcG1 : '—'}</span>
-          <span style="color:#8fb0c8">侵彻</span><span>≈ ${def.penMM || '—'} mm 均质钢（RHA）</span>
+
         </div>`;
       html += `<div class="bagui-attach-title">弹道表 · 未归零（以枪口水平线为基准）</div>
         <div style="display:grid;grid-template-columns:40px 62px 58px 52px 48px;gap:2px;font-size:9px;color:#7fa0bc;border-bottom:1px solid rgba(80,125,175,.25);padding-bottom:2px">
@@ -1762,7 +1828,7 @@ else if (item.table === 'helmetShell') targetSlot = 'helmetShell';
       if (def.bleedMul) html += `<div style="font-size:9px;color:#ff9a9a;margin-top:3px">伤口撕裂倍率 ×${def.bleedMul.toFixed(1)}：命中会额外撕开伤口，出血效率远高于普通刀</div>`;
     }
     // 效果说明（燃烧/玻纤）：只描述实际状态，不写穿透等级。
-    if (def.effects && def.effects.length) {
+    if (item.table!=='ammo' && def.effects && def.effects.length) {
       const effNames = { incendiary: '燃烧', glassfiber: '玻纤滞留' };
       const effText = def.effects.map(e => (e && e.name ? e.name : (effNames[e] || e))).join(' · ');
       html += `<div>效果：${this._esc(effText)}</div>`;
@@ -1773,7 +1839,9 @@ else if (item.table === 'helmetShell') targetSlot = 'helmetShell';
       const norm = inv.normalizeLoaded(item);
       const magCap = norm ? norm.cap : (def.mag || 0);
       const queue = norm ? norm.loaded.queue : [];
-      const groups = inv.getLoadedGroups(item);
+      const totals=new Map();
+      for(const id of queue)totals.set(id,(totals.get(id)||0)+1);
+      const groups=Array.from(totals,([ammoId,count])=>({ammoId,count}));
       const total = queue.length;
       const nextAmmo = queue.length ? (inv.resolveLoadedDef ? inv.resolveLoadedDef(queue[0]) : inv.content.get('ammo', queue[0])) : null;
       const nextName = nextAmmo ? this.engine.i18n.t(nextAmmo.name) : '空';
@@ -1826,7 +1894,7 @@ else if (item.table === 'helmetShell') targetSlot = 'helmetShell';
       }
       html += `</div>`;
 
-      html += this._roundGrid(inv, queue, magCap, def.launcher ? '弹膛' : '供弹顺序', uid, inv === this.inv && !isReloading);
+      html += this._roundGrid(inv, queue, magCap, def.launcher ? '弹膛' : '供弹顺序', uid, inv === this.inv && !isReloading && !loadLocked);
       // 兼容口径的弹药列表：榴弹炮列出背包里的投掷物实物，普通枪列出兼容弹药。
       if (inv === this.inv || !inMatchNow2) {
         const avail = inv.listCompatibleAmmo(item);
@@ -1941,12 +2009,9 @@ else if (item.table === 'helmetShell') targetSlot = 'helmetShell';
       const ownerUid = inv.parentOf ? inv.parentOf.get(uid) : null;
       const owner = ownerUid ? inv.items.get(ownerUid) : null;
       const ownerDef = owner ? inv.getDef(owner) : null;
-      const groups = [];
-      for (const id of queue) {
-        const last = groups[groups.length - 1];
-        if (last && last.id === id) last.count++;
-        else groups.push({ id, count: 1 });
-      }
+      const totals=new Map();
+      for(const id of queue)totals.set(id,(totals.get(id)||0)+1);
+      const groups=Array.from(totals,([id,count])=>({id,count}));
       html += `<div class="bagui-attach-title">弹匣 · ${this._esc(def.caliber || '—')} · 容量 ${cap}</div>`;
       html += `<div style="display:flex;justify-content:space-between;width:100%"><span>已装：<b>${queue.length}</b> / ${cap}</span>${ownerDef ? `<span style="color:#8fb0c8">装在 ${this._esc(this.engine.i18n.t(ownerDef.name))}</span>` : '<span style="color:#6f8fae">未安装</span>'}</div>`;
       if (locked) html += `<div style="color:#ffd93d;font-size:9px">🔒 正在压弹：弹匣与弹药已锁定，完成或中断后才能移动</div>`;
@@ -2108,6 +2173,7 @@ else if (item.table === 'helmetShell') targetSlot = 'helmetShell';
     el.querySelectorAll('[data-action="load-all"]').forEach(btn => {
       btn.onclick = (e) => { e.stopPropagation(); this._loadAmmoFrom(btn.dataset.uid, btn.dataset.ammoUid, Infinity); };
     });
+    this._bindRounds(el,inv,uid);
     el.querySelectorAll('[data-action="unload-one"]').forEach(btn => {
       btn.onclick = (e) => { e.stopPropagation(); this._unloadAmmoFrom(btn.dataset.uid, btn.dataset.ammo, 1); };
     });

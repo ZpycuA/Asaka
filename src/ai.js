@@ -1,3 +1,4 @@
+import {moveForCare, shelter} from './recovery.js';
 export function engagementDistance(def,ai,rule,tactic) {
   const reach = def.range || 45;
   const intent = tactic === 'hunt' ? .19 : tactic === 'suppress' ? .52 : .36;
@@ -53,6 +54,9 @@ export const AISystem = {
     }
     // ★ 平民：不参战、不索敌；被打中才逃。办事员/柜员也是这一类，可被杀死。
     if (enemy.isCivilian) { this._updateCivilian(world, enemy, dt); return; }
+    // 在感知、跟随和交战重新分派状态前推进同一份自救进度。
+    if (enemy.state !== 'remove' && enemy.state !== 'selfaid') enemy._care = null;
+    if (!world.peaceful && !enemy.status?.isDowned?.() && this._updateCare(world, enemy, dt)) return;
     // ★ 反光不再在这里抢占整帧：由下方补丁段的 _glintReactUntil 处理，
     //   只影响交火移动与散布，感知/索敌/开火照常跑。
     // ★ 抢到 Assee 核心的其他阵营 AI：任务从“交战”切成“带核心离开”。
@@ -75,7 +79,12 @@ export const AISystem = {
     const ai = enemy.spec.ai || { aggression: 0.5, composure: 0.5, perception: 0.5, opportunism: 0.5 };
 
     // 无人机也是可被 AI 考虑的目标
-    this._considerDrone(world, enemy, ai, dt);
+    if(enemy.isMoment && !world._momentAggro){
+      enemy.targetEntity=null;
+      enemy._nadeTargetOverride=null;
+      enemy.awareness=0;
+      if(['combat','suppress','flank','chase'].includes(enemy.state))enemy.state='investigate';
+    }else this._considerDrone(world, enemy, ai, dt);
 
     // 寻找目标（包含玩家和其他敌人）
     const target = this._findTarget(world, enemy, ai);
@@ -96,7 +105,7 @@ export const AISystem = {
       enemy.targetEntity = target;
       this._alertSquad(world, enemy, target, dist);
       this._switchEnemyWeapon(world, enemy, dist, true);
-      this._limitEngagement(world, enemy, target, dist);
+
       // ★ 正在翻尸体/救人的单位，一旦看见玩家（近距离）必须立刻中断：
       //   旧版会继续蹲在尸体堆里，玩家看到的就是“看着我傻站着”。
       if (canSee && (enemy.state === 'loot' || enemy.state === 'aid')) {
@@ -109,6 +118,7 @@ export const AISystem = {
     } else {
       enemy.targetEntity = null;
       enemy._overwatch = false;
+      enemy._roleTarget = null;
       // 没有视线但本阵营有人标记过：去最后已知位置查看，而不是完全失忆
       const marked = this._findMarkedTarget(world, enemy, 65);
       if (marked) {
@@ -206,7 +216,7 @@ export const AISystem = {
     const blinded = enemy.blindedUntil && world.time < enemy.blindedUntil;
 
     // ★ 脚边有爆炸投掷物：优先逃开（除非已经在逃/撤离）
-    if (!stunned && enemy.state !== 'flee' && enemy.state !== 'remove') {
+    if (!stunned && enemy.state !== 'flee') {
       const threat = this._grenadeThreat(world, enemy);
       if (threat) {
         enemy.state = 'flee';
@@ -245,7 +255,7 @@ export const AISystem = {
       }
     }
 
-    if (enemy.awareness >= 1.0 && !enemy._overwatch && enemy.state !== 'combat' && enemy.state !== 'flee' && enemy.state !== 'melee' && enemy.state !== 'retreat' && enemy.state !== 'drone' && enemy.state !== 'nade' && enemy.state !== 'aid') {
+    if (enemy.awareness >= 1.0 && enemy.state !== 'combat' && enemy.state !== 'flee' && enemy.state !== 'melee' && enemy.state !== 'retreat' && enemy.state !== 'drone' && enemy.state !== 'nade' && enemy.state !== 'aid') {
       enemy.state = 'combat';
       const baseReact = (rule.reactionBase || 1.5) - ai.composure * (rule.reactionComposureMul || 1.2);
       // 距离越近，抬枪/确认的时间越短；45m 外才给完整反应时间。
@@ -302,16 +312,6 @@ export const AISystem = {
 
     // --- 危险状态：急性玻纤/燃烧。先判断“先打还是先灭”：
     //   敌人贴脸/自己还健康/够激进 → 继续战斗；否则才停下处理。
-    const acuteFiber = enemy.status && enemy.status.hasEffect('fiber_acute');
-    const onFire = enemy.status && enemy.status.hasEffect('burning');
-    const shouldDealHazard = (acuteFiber || onFire) &&
-      (!canSee || healthPct < 38 || (ai.aggression || 0.5) < 0.45 || dist > 22);
-    if (enemy.state !== 'remove' && enemy.state !== 'flee' && shouldDealHazard) {
-      enemy.state = 'remove';
-      enemy.stateT = 0;
-      enemy._hazardType = onFire ? 'fire' : 'fiber';
-    }
-
     // ★ 自我急救：没有视线（或已退到安全距离）时，受伤 AI 会停下给自己包扎。
     //   旧版只有玩家医疗兵 `_allySupport` 会自愈，普通敌人和医疗兵自己都不会用药。
     const canSelfAid = !enemy.isBoss && (!canSee || (enemy.state === 'retreat' && dist > 18) || (healthPct < 45 && dist > 15));
@@ -759,34 +759,24 @@ export const AISystem = {
     return best ? { pr: best, dist: bestD, x: best.pos.x, z: best.pos.z } : null;
   },
 
-  // ★ 交火名额：同一阵营同时压上去的最多 4 人，其余在 18m 外待命。
-  //   避免“一个哨兵看到玩家，半张图排队冲脸”，也保留轮换进攻。
+  // 同一目标、同一阵营只保留两个前排。按现有距离排序，距离接近时维持分工。
   _limitEngagement(world, enemy, target, dist) {
-    if (!target || !target.body || !enemy.spec) return false;
-    if (enemy.isMoment || enemy.isBoss) return false;
-    if (['combat', 'melee', 'flee', 'retreat', 'aid', 'selfaid', 'remove', 'nade'].includes(enemy.state)) return false;
-    const faction = enemy.spec.faction;
-    let engaged = 0;
-    for (const e of world.enemies) {
-      if (!e || e === enemy || !e.alive || !e.body) continue;
-      if ((e.spec && e.spec.faction) !== faction) continue;
-      if (e.status && e.status.isDowned && e.status.isDowned()) continue;
-      if (e._overwatch) continue;
-      if (e.state !== 'combat' && e.state !== 'melee') continue;
-      const d = Math.hypot(e.body.position.x - target.body.position.x, e.body.position.z - target.body.position.z);
-      if (d < 20) engaged++;
-    }
-    if (engaged < 4) { enemy._overwatch = false; return false; }
-    if (enemy._overwatch) return false;
-    if (enemy.state === 'combat' || enemy.state === 'melee') return false;
-    enemy._overwatch = true;
-    enemy.state = 'combat';
-    enemy.stateT = 0;
-    enemy.targetEntity = target;
-    enemy.reactionTimer = Math.max(enemy.reactionTimer || 0, 0.12);
-    enemy.angle = Math.atan2(target.body.position.z - enemy.body.position.z,
-      target.body.position.x - enemy.body.position.x);
-    return true;
+    if (!target?.body || enemy.isMoment || enemy.isBoss || !enemy.spec) return false;
+    if (enemy._roleTarget === target && world.time < enemy._roleUntil) return enemy._overwatch;
+    const pos = target.body.position;
+    const team = (world.enemies || []).filter(e => e.alive && e.body && !e.isBoss && !e.isMoment &&
+      e.isAlly === enemy.isAlly && e.spec?.faction === enemy.spec.faction &&
+      (e === enemy || e.targetEntity === target) && !e.status?.isDowned?.() &&
+      !['selfaid','remove','flee','aid'].includes(e.state));
+    const score = e => Math.hypot(e.body.position.x-pos.x,e.body.position.z-pos.z)
+      + (e._roleTarget === target && e._overwatch ? 1.5 : 0);
+    team.sort((a,b)=>score(a)-score(b));
+    team.forEach((e,i)=>{
+      e._roleTarget = target;
+      e._roleUntil = world.time + 1.8;
+      e._overwatch = i >= 2;
+    });
+    return enemy._overwatch;
   },
 
   _findTarget(world, enemy, ai) {
@@ -796,17 +786,19 @@ export const AISystem = {
     let bestDist = Infinity;
     const eFaction = enemy.spec.faction;
 
+    if(enemy.isMoment && !world._momentAggro)return null;
     const candidates = [world.player, ...world.enemies];
 
     for (const c of candidates) {
-      if (c === enemy || !c.alive) continue;
-      if (c.body && c.body.userData.type === 'enemy' && c.body.userData.ref === enemy) continue;
+      if (!c?.body || c === enemy || !c.alive || c.status?.isDowned?.() ||
+          (c.isMoment && !world._momentAggro)) continue;
+      if (c.body && c.body.userData?.type === 'enemy' && c.body.userData.ref === enemy) continue;
 
       const cFaction = c.faction || (c.spec ? c.spec.faction : 'player');
       if (!world.isHostile(eFaction, cFaction)) continue;
       // ★ 区域控制：安全区不挡子弹，只挡“跨区追击”。敌方可以在边界还击，
       //   但 _aiMoveTo 会阻止他们踏进安全区。
-      if (this.regions && this.regions.length && enemy.home && !enemy.isBoss) {
+      if (world.regions?.length && enemy.home && !enemy.isBoss && !enemy.isMoment) {
         const leash = (enemy.patrolRadius || 14) + 38;
         if (Math.hypot(enemy.body.position.x - enemy.home.x, enemy.body.position.z - enemy.home.z) > leash) continue;
         if (Math.hypot(c.body.position.x - enemy.home.x, c.body.position.z - enemy.home.z) > leash + 22) continue;
@@ -874,6 +866,7 @@ export const AISystem = {
     const faction = enemy.spec && enemy.spec.faction;
     if (!faction) return null;
     let best = null, bestD = maxDist;
+    if(enemy.isMoment && !world._momentAggro)return null;
     const candidates = [world.player, ...world.enemies];
     for (const c of candidates) {
       if (!c || c === enemy || !c.alive || !c.body) continue;
@@ -1059,12 +1052,14 @@ export const AISystem = {
   },
 
   _findCover(world, enemy, player) {
+    if (!player?.body) return null;
+    if (world.physics?.raycast) return shelter(world,enemy,player.body.position);
     let bestCover = null;
     let bestDist = Infinity;
     const px = player.body.position.x;
     const pz = player.body.position.z;
 
-    for (const obs of world.obstacles) {
+    for (const obs of world.obstacles || []) {
       const ox = obs.body.position.x;
       const oz = obs.body.position.z;
       const odx = ox - enemy.body.position.x;
@@ -1198,28 +1193,63 @@ export const AISystem = {
     }
   },
 
-  // ★ 中急性玻纤/着火：停下处理（拔除/灭火），完成后保留慢性或疼痛
-  _removeFiber(world, enemy, dt) {
-    enemy.isCrouching = false;
-    enemy.body.height = 2.4; enemy.body.halfH = 1.2;
-    enemy.body.velocity.x = 0;
-    enemy.body.velocity.z = 0;
-    enemy.stateT += dt;
-    // ★ 边灭火边还击：不会因为着火就完全放弃开火；贴脸时仍能压制玩家。
-    const tgt = enemy.targetEntity;
-    if (tgt && tgt.alive && tgt.body && enemy.weapon && enemy.weapon.def && !enemy.weapon.def.melee &&
-        enemy.weapon.loaded && enemy.weapon.loaded.qty > 0) {
-      const d = Math.hypot(tgt.body.position.x - enemy.body.position.x, tgt.body.position.z - enemy.body.position.z);
-      if (d < 24) {
-        enemy.angle = Math.atan2(tgt.body.position.z - enemy.body.position.z,
-          tgt.body.position.x - enemy.body.position.x);
-        if (enemy.fireCd > 0) enemy.fireCd -= dt;
-        if (enemy.fireCd <= 0) {
-          world.enemyFire(enemy, tgt);
-          enemy.fireCd = 0.55 + Math.random() * 0.55;
-        }
-      }
+  _updateCare(world, enemy, dt) {
+    const st = enemy.status;
+    const hazard = st?.hasEffect?.('burning') ? 'fire' : st?.hasEffect?.('fiber_acute') ? 'fiber' : null;
+    const recent = world.time - enemy._lastDamageAt < 4;
+    if (!hazard && enemy.state !== 'selfaid' && enemy.state !== 'remove' &&
+        !(recent && (st?.healthQuality < 68 || st?.effectiveBleedLevel?.() > 0))) return false;
+    if (world.time < enemy.stunnedUntil) return true;
+    if (this._grenadeThreat(world, enemy)) {
+      if (enemy.state === 'selfaid') enemy._selfAidCd = 0;
+      if (enemy.state === 'selfaid' || enemy.state === 'remove') this._finishCare(enemy);
+      return false;
     }
+    if (hazard) {
+      if (enemy.state !== 'remove' || enemy._hazardType !== hazard) {
+        if (enemy.state === 'selfaid') enemy._selfAidCd = 0;
+        if (enemy.aidTarget?._aidBy === enemy) enemy.aidTarget._aidBy = null;
+        enemy.aidTarget = null;
+        enemy.state = 'remove';
+        enemy._hazardType = hazard;
+        enemy.stateT = 0;
+        if (enemy.isAlly && hazard === 'fire') world._squadSay(enemy.allyName,world._dlg('ally.fire'));
+      }
+      this._removeFiber(world,enemy,dt);
+      return true;
+    }
+    if (enemy.state === 'remove') {
+      this._finishCare(enemy);
+      return false;
+    }
+    if (enemy.state !== 'selfaid' && (enemy.isBoss || ['aid','nade','melee'].includes(enemy.state) ||
+        !this._considerSelfAid(world,enemy))) return false;
+    this._aidSelf(world,enemy,dt);
+    return true;
+  },
+
+  _finishCare(enemy) {
+    enemy._care = null;
+    enemy._hazardType = null;
+    enemy.state = enemy.isAlly ? 'follow' : 'patrol';
+    enemy.stateT = 0;
+    this._setCrouch(enemy,false);
+  },
+
+  _advanceCare(world,enemy,dt) {
+    enemy.ads = false;
+    enemy._aimTarget = null;
+    if (enemy.prone) this._setProne(enemy,false);
+    const moving = moveForCare(world,enemy,dt);
+    this._setCrouch(enemy,!moving);
+    if (moving && world.physics?.raycast) this._avoidObstacles(world,enemy,dt);
+    else enemy.body.velocity.x = enemy.body.velocity.z = 0;
+    // 开阔地允许缓慢自救，不能因为找不到掩体永久无法完成。
+    enemy.stateT += dt * (moving && enemy.state === 'selfaid' ? .65 : 1);
+  },
+
+  _removeFiber(world, enemy, dt) {
+    this._advanceCare(world,enemy,dt);
     const type = enemy._hazardType || 'fiber';
     const need = type === 'fire' ? 3.2 : 4;
     if (enemy.stateT >= need) {
@@ -1235,9 +1265,7 @@ export const AISystem = {
           enemy.status.addEffect('fiber_chronic', 9999, 1);
         }
       }
-      enemy._hazardType = null;
-      enemy.state = 'patrol';
-      enemy.stateT = 0;
+      this._finishCare(enemy);
     }
   },
 
@@ -1329,13 +1357,14 @@ export const AISystem = {
 
     // ★ 交火名额之外的“火力支援位”：保持 14~22m，不冲脸，但继续射击。
     //   旧版让它们 investigate 站在 16m 看戏，看起来像傻站；现在它们会在射程内压枪。
-    if (enemy._overwatch) {
+    this._limitEngagement(world,enemy,target,dist);
+    if (enemy._overwatch && d > 5 && !enemy._squadOrder) {
       if (enemy.prone) this._setProne(enemy, false);
       if (d < Math.min(14,preferred*.6)) {
         world._aiMoveTo(enemy, ex + (ex - target.body.position.x) / d * 4,
           ez + (ez - target.body.position.z) / d * 4, sprint * 0.9, dt);
-      } else if (d > Math.max(22, preferred*1.3)) {
-        world._aiMoveTo(enemy, ex + dx / d * 4, ez + dz / d * 4, sprint * 0.75, dt);
+      } else if (d > Math.max(26, preferred*1.45)) {
+        world._aiMoveTo(enemy, ex + dx / d * 4, ez + dz / d * 4, sprint * 0.48, dt);
       } else {
         enemy.body.velocity.x *= 0.72;
         enemy.body.velocity.z *= 0.72;
@@ -1393,7 +1422,7 @@ export const AISystem = {
         if (Math.hypot(e2.body.position.x - ex, e2.body.position.z - ez) < 38) threatCount++;
       }
       if (hurtRecently || threatCount >= 2) {
-        const c2 = world._findCover(world, enemy, target);
+        const c2 = this._findCover(world, enemy, target);
         if (c2) {
           enemy._coverX = c2.x; enemy._coverZ = c2.z;
           const coverDist = Math.hypot(c2.x - ex, c2.z - ez);
@@ -1481,7 +1510,7 @@ export const AISystem = {
     const underFire = enemy._lastDamageAt && world.time - enemy._lastDamageAt < 1.6;
     if (enemy.status && (enemy.status.healthQuality < coverThreshold || underFire)
         && world.time > (enemy._coverAt || 0)) {
-      const c = world._findCover(world, enemy, target);
+      const c = this._findCover(world, enemy, target);
       if (c) {
         enemy._coverX = c.x; enemy._coverZ = c.z;
         const coverDist = Math.hypot(c.x - ex, c.z - ez);
@@ -1591,7 +1620,7 @@ export const AISystem = {
       && ((cover.onReload && reloading) || lowBattery
         || (enemy.status && enemy.status.healthQuality < 45));
     if (needCover) {
-      const c = world._findCover(world, enemy, target);
+      const c = this._findCover(world, enemy, target);
       if (c) {
         enemy._coverX = c.x;
         enemy._coverZ = c.z;
@@ -1704,6 +1733,7 @@ export const AISystem = {
       return;
     }
     const target = enemy.targetEntity;
+    if ((target?.isMoment || enemy.isMoment) && !world._momentAggro) {enemy.targetEntity=null;enemy.state='investigate';return;}
     if (!target || !target.alive) {
       enemy.state = 'investigate';
       return;
@@ -1945,6 +1975,7 @@ export const AISystem = {
     enemy.stateT += dt;
     this._setCrouch(enemy, false);
     const target = enemy.targetEntity;
+    if ((target?.isMoment || enemy.isMoment) && !world._momentAggro) {enemy.targetEntity=null;enemy.state='investigate';return;}
     if (!target || !target.alive) { enemy.state = 'patrol'; return; }
     const dx = target.body.position.x - enemy.body.position.x;
     const dz = target.body.position.z - enemy.body.position.z;
@@ -2005,6 +2036,7 @@ export const AISystem = {
     enemy.stateT += dt;
     this._setCrouch(enemy, false);
     const target = enemy.targetEntity;
+    if ((target?.isMoment || enemy.isMoment) && !world._momentAggro) {enemy.targetEntity=null;enemy.state='investigate';return;}
     if (!target || !target.alive) { enemy.state = 'patrol'; return; }
     const dx = target.body.position.x - enemy.body.position.x;
     const dz = target.body.position.z - enemy.body.position.z;
@@ -2874,25 +2906,6 @@ export const AISystem = {
       return;
     }
 
-    // ★ 队友也会灭火/拔玻纤：同样先判断“先打还是先灭”，贴脸时不会站着灭火。
-    const acuteFiber = st && st.hasEffect('fiber_acute');
-    const onFire = st && st.hasEffect('burning');
-    const allyHp = st ? st.healthQuality : 100;
-    const allyShouldDealHazard = (acuteFiber || onFire) &&
-      (!canSee || allyHp < 38 || dist > 22);
-    if (enemy.state !== 'remove' && allyShouldDealHazard) {
-      enemy.state = 'remove';
-      enemy.stateT = 0;
-      enemy._hazardType = onFire ? 'fire' : 'fiber';
-      if (onFire && !enemy._allyFireSaid) {
-        enemy._allyFireSaid = true;
-        world._squadSay(enemy.allyName, world._dlg('ally.fire'));
-      }
-      this._removeFiber(world, enemy, dt);
-      this._avoidObstacles(world, enemy, dt);
-      return;
-    }
-
     // ★ 队友优先互救：玩家或队友倒下时，先救人再打。
     //   和敌兵同一规则：有可见敌人/刚挨打时不去送；同一伤员只派一人。
     const downedMate = this._findDownedMate(world, enemy, 24);
@@ -3419,6 +3432,7 @@ export const AISystem = {
   // 敌我通用；是否安全由调用处（!canSee / 撤退距离）决定。
   _considerSelfAid(world, enemy) {
     if (!world || !enemy || !enemy.alive || !enemy.status) return false;
+    if (['melee','nade'].includes(enemy.state) || this._grenadeThreat(world, enemy)) return false;
     if (enemy.state === 'selfaid') return true;
     if (!this._aiHasAid(enemy)) return false;
     if (enemy._selfAidCd && world.time < enemy._selfAidCd) return false;
@@ -3429,39 +3443,18 @@ export const AISystem = {
     if (st.healthQuality >= 68 && bleed <= 0) return false;
     enemy.state = 'selfaid';
     enemy.stateT = 0;
+    enemy._care = null;
     enemy._selfAidNeed = bleed > 0 ? 2.6 : (st.healthQuality < 45 ? 3.6 : 2.8);
     enemy._selfAidCd = world.time + 26;
-    enemy.body.velocity.x = 0;
-    enemy.body.velocity.z = 0;
     if (enemy.isAlly) world._squadSay(enemy.allyName, world._dlg('ally.selfaid'));
     return true;
   },
 
-  _aidSelf(world, enemy, dt, canSee, dist) {
-    enemy.stateT += dt;
-    enemy.isCrouching = true;
-    enemy.body.height = 1.6;
-    enemy.body.halfH = 0.8;
-    enemy.body.velocity.x = 0;
-    enemy.body.velocity.z = 0;
-    // 包扎到一半被贴脸：立刻放弃自救回到战斗，避免站着挨打
-    if (canSee && dist < 15 && enemy.status.healthQuality > 35) {
-      enemy.state = 'combat';
-      enemy.stateT = 0;
-      enemy.isCrouching = false;
-      enemy.body.height = 2.4;
-      enemy.body.halfH = 1.2;
-      enemy._selfAidCd = world.time + 8;
-      return;
-    }
+  _aidSelf(world, enemy, dt) {
+    this._advanceCare(world,enemy,dt);
     if (enemy.stateT < (enemy._selfAidNeed || 2.8)) return;
-    const ok = world._aiHealByAI(enemy, enemy);
-    if (!ok) enemy._selfAidCd = world.time + 10;
-    enemy.state = 'patrol';
-    enemy.stateT = 0;
-    enemy.isCrouching = false;
-    enemy.body.height = 2.4;
-    enemy.body.halfH = 1.2;
+    if (!world._aiHealByAI(enemy, enemy)) enemy._selfAidCd = world.time + 10;
+    this._finishCare(enemy);
   },
 
   _throwEnemyGrenade(world, enemy, dt) {
@@ -3776,11 +3769,6 @@ AISystem.update = function (world, enemy, dt) {
       enemy._glintReactUntil = 0;
       enemy._glintPoint = null;
     }
-    // 交火名额超时：不再永久待命。
-    if (enemy._overwatch && world.time > (enemy._overwatchUntil || 0)) {
-      enemy._overwatch = false;
-      enemy._overwatchUntil = 0;
-    }
   }
   const r = _origUpdate.call(this, world, enemy, dt);
   if (enemy.state === 'combat' && enemy.reactionTimer > 0.65) enemy.reactionTimer = 0.65;
@@ -3860,23 +3848,6 @@ AISystem._combat = function (world, enemy, dt, dist, canSee, ai) {
 };
 
 /* ---------------- 5. 交火名额超时 ---------------- */
-
-const _origLimit = AISystem._limitEngagement;
-AISystem._limitEngagement = function (world, enemy, target, dist) {
-  const r = _origLimit.apply(this, arguments);
-  if (enemy && enemy._overwatch && !enemy._overwatchUntil) {
-    enemy._overwatchUntil = world.time + 10;
-  }
-  return r;
-};
-
-/* ---------------- 6. 战斗中不包扎 ---------------- */
-
-const _origSelfAid = AISystem._considerSelfAid;
-AISystem._considerSelfAid = function (world, enemy) {
-  if (enemy && (enemy.state === 'combat' || enemy.state === 'melee' || enemy.state === 'nade')) return false;
-  return _origSelfAid.apply(this, arguments);
-};
 
 /* ---------------- 7. 队友让枪线：只让不打断交火 ---------------- */
 

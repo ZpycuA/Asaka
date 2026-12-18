@@ -555,6 +555,40 @@ if (extras.loadedQueue && Array.isArray(extras.loadedQueue)) {
   }
 
   // 从弹匣退出一发，放进随身容器；放不下就整体回滚。
+  // Commit only after the recipient accepts the entire contiguous selection.
+  takeRounds(uid, start, expected, target='bag', drop=null) {
+    const item=this.items.get(uid);
+    const mag=item?.table==='attach' && this.getDef(item)?.slot==='mag';
+    if(!mag && item?.table!=='weapons')return false;
+    const norm=mag?this.normalizeMagazine(item):this.normalizeLoaded(item);
+    const q=norm?.loaded.queue;
+    if(!q || !Number.isInteger(start) || start<0 || !expected.length ||
+       expected.some((id,i)=>!id || q[start+i]!==id))return false;
+    const counts=new Map();
+    for(const id of expected)counts.set(id,(counts.get(id)||0)+1);
+    const specs=Array.from(counts,([id,qty])=>({table:id.startsWith('nade:')?'nade':'ammo',defId:id.replace(/^nade:/,''),qty}));
+    if(target==='ground'){
+      if(!drop?.(specs))return false;
+    }else{
+      if(!['bag','chest','pocket','safe','stash'].includes(target))return false;
+      const created=[];
+      for(const spec of specs){
+        const child=this.createItem(spec.table,spec.defId,{qty:spec.qty,lockValue:true});
+        if(child)created.push(child);
+        if(!child || !this.addToContainer(target,child,{noMerge:true}).ok){
+          for(const c of created)this.destroyItem(c);
+          return false;
+        }
+      }
+    }
+    q.splice(start,expected.length);
+    norm.loaded.qty=q.length;
+    norm.loaded.ammoType=q[0] || norm.def.caliber || norm.def.ammoType;
+    if(mag)this.syncWeaponFromMagazine(uid);
+    else if(item.attachments?.mag)this._syncMagLoaded(item,item.attachments.mag);
+    return true;
+  }
+
   unloadOneRoundFromMagazine(magUid, ammoId) {
     const mag = this.items.get(magUid);
     const nm = this.normalizeMagazine(mag);
@@ -564,7 +598,7 @@ if (extras.loadedQueue && Array.isArray(extras.loadedQueue)) {
     else idx = 0;
     if (idx < 0) return { ok: false, reason: 'not_found' };
     const id = nm.loaded.queue[idx];
-    const uid = this.createItem('ammo', id, { qty: 1, lockValue: true });
+    const uid = this.createItem(id.startsWith('nade:')?'nade':'ammo', id.replace(/^nade:/,''), { qty: 1, lockValue: true });
     if (!uid) return { ok: false, reason: 'create' };
     let placed = false;
     for (const t of ['bag', 'chest', 'pocket', 'safe', 'stash']) {
@@ -607,7 +641,7 @@ if (extras.loadedQueue && Array.isArray(extras.loadedQueue)) {
     const idx = ammoId ? norm.loaded.queue.indexOf(ammoId) : 0;
     if (idx < 0) return { ok: false, reason: 'not_found' };
     const id = norm.loaded.queue[idx];
-    const uid = this.createItem('ammo', id, { qty: 1, lockValue: true });
+    const uid = this.createItem(id.startsWith('nade:')?'nade':'ammo', id.replace(/^nade:/,''), { qty: 1, lockValue: true });
     if (!uid) return { ok: false, reason: 'create' };
     let placed = false;
     for (const t of ['bag', 'chest', 'pocket', 'safe', 'stash']) {

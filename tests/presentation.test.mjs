@@ -9,7 +9,7 @@ import {cast} from '../src/gallery.js';
 import {existsSync} from 'node:fs';
 
 test('四张作者原画都有本地文件',()=>{
-  for(const c of cast) assert.ok(existsSync(new URL('../helpmeGPT/'+c.image+'_wm.png',import.meta.url)));
+  for(const c of cast) assert.ok(existsSync(new URL('../imageResourse/'+c.image+'_wm.png',import.meta.url)));
 });
 test('摘下面罩保持同一个 UID，失败保留原装备',()=>{
   const inv=new Inventory({get:()=>({w:2,h:1,weight:.4,stackLimit:1})});

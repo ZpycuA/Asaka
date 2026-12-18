@@ -420,8 +420,11 @@ export class ThermalProjector {
     this._mat.uniforms.uHelmet.value = this.helmet ? 1 : 0;
       if (!prevTarget) {
         const size = renderer.getDrawingBufferSize(this._buffer ||= new THREE.Vector2());
+        // WebGL may clamp the actual drawing buffer on mobile devices.
+        const gl=renderer.getContext?.();
+        if(gl?.drawingBufferWidth && gl.drawingBufferHeight)size.set(gl.drawingBufferWidth,gl.drawingBufferHeight);
         const ratio = renderer.getPixelRatio();
-        renderer.setViewport(0,0,size.x/ratio,size.y/ratio);
+        renderer.setViewport(0,0,(size.x+.01)/ratio,(size.y+.01)/ratio);
         renderer.setScissorTest(false);
         this._mat.uniforms.uRes.value.copy(size);
       }

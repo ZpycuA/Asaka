@@ -1,3 +1,4 @@
+import {glove} from './combatVisuals.js';
 import {stanceTransform} from './stance.js';
 import { dressActor, looks } from './castModel.js';
 /* ============================================================
@@ -713,10 +714,10 @@ class InputSystem {
 
   getMoveVector(){
     let mx = 0, mz = 0;
-    if (this.keys.has('w') || this.keys.has('arrowup'))    mz -= 1;
-    if (this.keys.has('s') || this.keys.has('arrowdown'))  mz += 1;
-    if (this.keys.has('a') || this.keys.has('arrowleft'))  mx -= 1;
-    if (this.keys.has('d') || this.keys.has('arrowright')) mx += 1;
+    if (this.actions.has('moveForward') ? this.isActive('moveForward') : this.keys.has('w') || this.keys.has('arrowup'))    mz -= 1;
+    if (this.actions.has('moveBack') ? this.isActive('moveBack') : this.keys.has('s') || this.keys.has('arrowdown'))  mz += 1;
+    if (this.actions.has('moveLeft') ? this.isActive('moveLeft') : this.keys.has('a') || this.keys.has('arrowleft'))  mx -= 1;
+    if (this.actions.has('moveRight') ? this.isActive('moveRight') : this.keys.has('d') || this.keys.has('arrowright')) mx += 1;
     
     if (this.joystickLeft && this.joystickLeft.visible) {
       const v = this.joystickLeft.vector;
@@ -778,9 +779,10 @@ class InputSystem {
     this._canvas = canvas;
 
     window.addEventListener('keydown', e => {
+      if(e.target?.closest?.('input,textarea,select,[contenteditable],dialog'))return;
       const k = e.key.toLowerCase();
       this.keys.add(k);
-      if ([' ', 'tab', 'escape', 'shift'].includes(k)) e.preventDefault();
+      if ([' ', 'tab', 'shift'].includes(k)) e.preventDefault();
     });
     window.addEventListener('keyup', e => this.keys.delete(e.key.toLowerCase()));
     window.addEventListener('blur', () => this.releaseAll());
@@ -1000,6 +1002,7 @@ this.scene.fog = new THREE.Fog(0xd0dce8, 60, 200);
 
     this.resize();
     window.addEventListener('resize', () => this.resize());
+    window.visualViewport?.addEventListener('resize',()=>this.resize());
   }
 
   _setupLights(){
@@ -1072,8 +1075,8 @@ this._rimLight = rim;
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     // 强制覆盖 Canvas 的 CSS，解决 UI 缩放问题
-    this.canvas.style.width = '100vw';
-    this.canvas.style.height = '100vh';
+    this.canvas.style.width = '100%';
+    this.canvas.style.height = '100%';
     if (this.thermal) this.thermal.resize(w, h);
     }
 
@@ -1327,6 +1330,12 @@ const buildHumanoid = (spec, opts) => {
   }
   const larm = limb('larm',-.34,1.87,sleeve,cuff,.33);
   const rarm = limb('rarm', .34,1.87,sleeve,cuff,.33);
+  for(const arm of [larm,rarm]){
+    const hand=glove(THREE,arm===larm?-1:1);
+    hand.position.y=-.36;
+    hand.rotation.x=Math.PI/2;
+    arm.children[0].add(hand);
+  }
   const lleg = limb('lleg',-.14,1.00,thigh,shin,.48);
   const rleg = limb('rleg', .14,1.00,thigh,shin,.48);
   const leftKnee = lleg.children[0], rightKnee = rleg.children[0];
@@ -1396,6 +1405,10 @@ const buildHumanoid = (spec, opts) => {
     for (const arm of [larm,rarm]) {
       if (actor.prone || actor.ads || fold) arm.rotation.x = actor.prone ? -1.05 : -.72;
       arm.children[0].rotation.x = actor.ads || actor.prone ? -1.12 : -.38-fold;
+      if(actor._isReloading && arm===larm){
+        arm.rotation.z=.65;
+        arm.children[0].rotation.x=-1.65;
+      }else arm.rotation.z=0;
     }
     head.rotation.x = actor.prone ? -.94 : fold*.48;
   };
@@ -2924,7 +2937,7 @@ class ProfileSystem {
     // ★ 体验性设置（灵敏度/陀螺仪/瞄准方式）和小队完整性保护属于“玩家自己的选择”，
     //   切换玩法预设时不能被清空；游戏性 HUD 默认值仍随预设变化。
     const keep = {};
-    const persist = ['input.sensitivity','input.wheelSensitivity','input.throwPower',
+    const persist = ['input.layout','input.bindings','input.sensitivity','input.wheelSensitivity','input.throwPower',
       'input.adsToggle','input.autoAdsOnFire','input.autoBreathOnAds','input.breathHold',
       'input.gyroSensitivity','input.gyroEnabled','world.squadProtect','visual.modelQuality','visual.autoQuality'];
     for (const k of persist) if (k in this.current) keep[k] = this.current[k];
@@ -2932,7 +2945,7 @@ class ProfileSystem {
     this.custom = false;
     this.current = {};
     this._flatten(p.config || {}, '', this.current);
-    for (const k in keep) if (!(k in this.current)) this.current[k] = keep[k];
+    for (const k in keep) if (k.startsWith('input.') || !(k in this.current)) this.current[k] = keep[k];
     this._notify();
     return true;
   }

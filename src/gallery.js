@@ -26,7 +26,7 @@ export function mountGallery(root) {
     host.querySelector('small').textContent = c.en;
     host.querySelector('output').textContent = '0'+(index+1)+' / 04';
     img.alt = c.name + ' · Praze';
-    img.src = 'helpmeGPT/' + c.image + '_wm.png';
+    img.src = 'imageResourse/' + c.image + '_wm.png';
     img.getAnimations?.().forEach(a=>a.cancel());
     if (delta && !matchMedia('(prefers-reduced-motion: reduce)').matches)
       img.animate?.([{opacity:.25,transform:'translateX('+delta*12+'px)'},{opacity:1,transform:'none'}],{duration:280});

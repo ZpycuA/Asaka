@@ -50,7 +50,7 @@ const AMMO = {
   // 9×39mm 亚音速弹：VSS 专用，不是 9×19 手枪弹
   '9x39': { name: 'content.ammo.9x39.name', desc: 'content.ammo.9x39.desc', w: 1, h: 1, weight: 0.019, caliber: '9x39', massG: 16.8, v0: 290, bcG1: 0.35, caliberMM: 9.3, penMM: 8, tier: 3, pen: 5, impulse: 1, effects: [], value: 180, rarity: 'L3', stackLimit: 999 },
   // 非制式穿甲弹：钨芯，穿透高、对护具耐久破坏大，但价值极高
-  'ap556': { name: 'content.ammo.ap556.name', desc: 'content.ammo.ap556.desc', w: 1, h: 1, weight: 0.013, caliber: '5.56', massG: 3.6, v0: 1010, bcG1: 0.290, caliberMM: 5.7, penMM: 18, tier: 4, pen: 7, impulse: 2, effects: [], armorWearMul: 1.35, value: 360, rarity: 'L3', stackLimit: 999 },
+  'ap556': { issueClass:'piercing', name: 'content.ammo.ap556.name', desc: 'content.ammo.ap556.desc', w: 1, h: 1, weight: 0.013, caliber: '5.56', massG: 3.6, v0: 1010, bcG1: 0.290, caliberMM: 5.7, penMM: 18, tier: 4, pen: 7, impulse: 2, effects: [], armorWearMul: 1.35, value: 360, rarity: 'L3', stackLimit: 999 },
   // 12 号独头弹：单颗重弹头，近距离对护具冲压极高
   '12ga_slug': { name: 'content.ammo.12ga_slug.name', desc: 'content.ammo.12ga_slug.desc', w: 1, h: 1, weight: 0.05, caliber: '12ga', massG: 28.0, v0: 450, bcG1: 0.075, caliberMM: 18.4, penMM: 8, tier: 2, pen: 4, impulse: 1, effects: [], pellets: 1, value: 120, rarity: 'L2', stackLimit: 999 },
   // Moments『初等』的 P 空间激光器：玩家无法正常获得，质量/初速按高能脉冲设定
@@ -60,6 +60,22 @@ const AMMO = {
   // 12.7×99mm 全威力弹：反器材步枪/重机枪
   '12.7mm': { name: 'content.ammo.127.name', desc: 'content.ammo.127.desc', w: 1, h: 2, weight: 0.11, caliber: '12.7mm', massG: 42, v0: 900, bcG1: 0.620, caliberMM: 12.7, penMM: 22, tier: 5, pen: 10, impulse: 4, effects: [], value: 280, rarity: 'L5', stackLimit: 999 },
 };
+  // 制式券的两条游戏品质线。沿用同类的物理参数，只改游戏护甲判定与经济属性。
+  for (const id of ['9mm','.357','.45acp','5.56','7.62','762x54','762x51','12.7mm']) {
+    const base = AMMO[id];
+    for (const [suffix, bonus] of [['pierce', 2], ['elite', 4]]) {
+      if (id === '5.56' && suffix === 'pierce') continue; // 已有 ap556
+      const key = id + '_' + suffix;
+      AMMO[key] = {
+        ...base, issueClass:'piercing', name:'content.ammo.'+key+'.name',
+        desc:'content.ammo.'+suffix+'.desc',
+        pen:id === '5.56' ? AMMO.ap556.pen + 2 : base.pen+bonus, tier:Math.min(5,base.tier+bonus/2),
+        rarity:suffix === 'elite' ? 'L5' : 'L4', value:base.value*(bonus+1)
+      };
+    }
+  }
+  AMMO.m62={...AMMO['762x51'],name:'7.62×51 M62 曳光弹',desc:'橙红色曳光，飞行轨迹清晰。',tracer:true,pen:6,tier:2,value:190,rarity:'L3'};
+  AMMO.m856={...AMMO['5.56'],name:'5.56×45 M856 曳光弹',desc:'曳光弹，适用于 5.56 毫米步枪与机枪。',tracer:true,pen:2,tier:1,value:88};
   c.registerAll('ammo', AMMO);
 
   /* ==========================================================
@@ -173,6 +189,10 @@ const HELMET_SHELL = {
   lv4: { name: 'content.helmetShell.lv4.name', desc: 'content.helmetShell.lv4.desc', w: 2, h: 2, weight: 1.65, armorLv: 4, maxDur: 100, value: 1500, rarity: 'L2', stackLimit: 1, subSlots: ['helmetMount'] },
   lv5: { name: 'content.helmetShell.lv5.name', desc: 'content.helmetShell.lv5.desc', w: 2, h: 2, weight: 2.1, armorLv: 5, maxDur: 100, value: 2800, rarity: 'L4', stackLimit: 1, subSlots: ['helmetMount'] },
 };
+for (const [id,d] of Object.entries(HELMET_SHELL)) {
+  if(!/^lv[1-6]$/.test(id)) continue;
+  HELMET_SHELL[id+'_light']={...d,name:'轻量盔 · '+d.armorLv+' 级',desc:'轻量款，适合长途巡行。',weight:+(d.weight*.8).toFixed(2),maxDur:Math.round(d.maxDur*.75),value:Math.round(d.value*1.18)};
+}
 c.registerAll('helmetShell', HELMET_SHELL);
 
 const HELMET_VISOR = {
@@ -181,6 +201,10 @@ const HELMET_VISOR = {
   lv4: { name: 'content.helmetVisor.lv4.name', desc: 'content.helmetVisor.lv4.desc', w: 2, h: 1, weight: 0.72, armorLv: 4, maxDur: 100, value: 1200, rarity: 'L2', stackLimit: 1 },
   lv5: { name: 'content.helmetVisor.lv5.name', desc: 'content.helmetVisor.lv5.desc', w: 2, h: 1, weight: 0.9, armorLv: 5, maxDur: 100, value: 2200, rarity: 'L4', stackLimit: 1 },
 };
+for (const [id,d] of Object.entries(HELMET_VISOR)) {
+  if(!/^lv[1-6]$/.test(id)) continue;
+  HELMET_VISOR[id+'_light']={...d,name:'轻型面罩 · '+d.armorLv+' 级',desc:'轻量款，适合长途巡行。',weight:+(d.weight*.8).toFixed(2),maxDur:Math.round(d.maxDur*.75),value:Math.round(d.value*1.18)};
+}
 c.registerAll('helmetVisor', HELMET_VISOR);
 
 const HELMET_EAR = {
@@ -225,6 +249,10 @@ const VEST_FIBER = {
     mountSlots: 6,
   },
 };
+for (const [id,d] of Object.entries(VEST_FIBER)) {
+  if(!/^lv[1-6]$/.test(id)) continue;
+  VEST_FIBER[id+'_light']={...d,name:'轻量背心 · '+d.armorLv+' 级',desc:'轻量款，适合长途巡行。',weight:+(d.weight*.8).toFixed(2),maxDur:Math.round(d.maxDur*.75),value:Math.round(d.value*1.18)};
+}
 c.registerAll('vestFiber', VEST_FIBER);
 
 const VEST_PLATE = {
@@ -232,6 +260,10 @@ const VEST_PLATE = {
   lv4: { name: 'content.vestPlate.lv4.name', desc: 'content.vestPlate.lv4.desc', w: 2, h: 2, weight: 2.9, armorLv: 4, maxDur: 100, value: 1200, rarity: 'L2', stackLimit: 1 },
   lv5: { name: 'content.vestPlate.lv5.name', desc: 'content.vestPlate.lv5.desc', w: 2, h: 2, weight: 3.7, armorLv: 5, maxDur: 100, value: 2400, rarity: 'L3', stackLimit: 1 },
 };
+for (const [id,d] of Object.entries(VEST_PLATE)) {
+  if(!/^lv[1-6]$/.test(id)) continue;
+  VEST_PLATE[id+'_light']={...d,name:'轻型复合插板 · '+d.armorLv+' 级',desc:'轻量款，适合长途巡行。',weight:+(d.weight*.8).toFixed(2),maxDur:Math.round(d.maxDur*.75),value:Math.round(d.value*1.18)};
+}
 c.registerAll('vestPlate', VEST_PLATE);
 
 const BACKPACK = {
@@ -327,7 +359,7 @@ const LOADOUT_TIERS = {
   },
   heavy: {
     name: '重装', desc: '高防护配装：4~5 级护具、轻机枪/通用机枪/精确射手步枪、较多弹药与医疗。移动速度会明显下降。',
-    order: 3,
+    order: 3, piercingChance:.60,
     primary: ['lmg556', 'dmr762', 'saw762', 'gl4'],
     sidearm: ['p45', 'rev357'],
     dual: 0.35,
@@ -340,7 +372,7 @@ const LOADOUT_TIERS = {
   },
   special: {
     name: '特种', desc: '试验性配装：5 级护具、栓动狙击/反器材/转轮榴弹/满配机枪，双主武器与特殊装备。价值高，风险也高。',
-    order: 4,
+    order: 4, piercingChance:.75,
     primary: ['sr762', 'am50', 'gl4', 'lmg556', 'saw762'],
     sidearm: ['rev357', 'p45'],
     dual: 0.8,
@@ -1196,6 +1228,14 @@ const ATTACH = {
     stats: { glintMul: 0 },
   },
 };
+for (const [base,id,steps,name] of [
+  ['sight_4x','lpvo14',[1,2,3,4],'巡隼 1–4×'],
+  ['sight_6x','optic26',[2,4,6],'山鹰 2–6×'],
+  ['thermal_scope','thermal24',[2,4],'夜巡 2–4× 白热镜']
+]) {
+  const fixed=ATTACH[base];
+  ATTACH[id]={...fixed,name,desc:'可调倍率瞄具，带防滑变倍环。',weight:fixed.weight+.08,value:fixed.value+850,stats:{...fixed.stats,steps}};
+}
 c.registerAll('attach', ATTACH);
 
 

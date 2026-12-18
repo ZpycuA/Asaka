@@ -624,7 +624,7 @@ export class HomeScreen {
     this.elBody.innerHTML = `<div class="char-panel">
       <div class="char-portrait">
         <div class="char-frame">
-          <img src="${portrait ? 'helpmeGPT/' + portrait + '_wm.png' : 'assets/chibi/' + esc(id) + '.svg'}" decoding="async" alt="${esc(sel.name)}" onerror="if(this.src.endsWith('.png') && this.dataset.fallback){this.src=this.dataset.fallback}else{this.style.display='none';this.nextElementSibling.style.display='flex'}" data-fallback="${id === 'yukino' ? '' : 'assets/chibi/' + esc(id) + '.svg'}" >
+          <img src="${portrait ? 'imageResourse/' + portrait + '_wm.png' : 'assets/chibi/' + esc(id) + '.svg'}" decoding="async" alt="${esc(sel.name)}" onerror="if(this.src.endsWith('.png') && this.dataset.fallback){this.src=this.dataset.fallback}else{this.style.display='none';this.nextElementSibling.style.display='flex'}" data-fallback="${id === 'yukino' ? '' : 'assets/chibi/' + esc(id) + '.svg'}" >
           <div class="char-initial" style="display:none;color:${color}">${esc(String(sel.name || '?').slice(0, 1))}</div>
         </div>
         <div class="cp-name">${esc(sel.name)}</div>
