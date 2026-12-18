@@ -560,8 +560,8 @@ export class BagUI {
     html += '<div class="bagui-sec"><h3>我的装备</h3><div class="bagui-grid-wrap" style="width:100%;height:auto;display:flex;flex-wrap:wrap;gap:4px;justify-content:center;background:transparent;border:none">';
     const equipList = [
   ['main', '武器一'], ['side', '武器二'], ['melee', '近战'],
-  ['helmetShell', '头盔'], ['helmetEar', '耳机'],
-  ['vestFiber', '护甲'], // 插板/头盔配件都不单独占装备槽，而是拖进对应护具详情
+  ['helmetShell', '头盔'], ['helmetVisor','面罩'], ['helmetEar', '耳机'],
+  ['vestFiber', '护甲'], ['special','特殊装备'], // 插板/头盔配件都不单独占装备槽，而是拖进对应护具详情
   ['backpack', '背包'], ['chestRig', '胸挂'],
 ];
     for (const [slot, label] of equipList) {
@@ -635,7 +635,7 @@ export class BagUI {
         const equipList = [
   ['main', '武器一'], ['side', '武器二'], ['melee', '近战'],
   ['helmetShell', '头盔'], ['helmetVisor', '面罩'], ['helmetEar', '耳机'],
-  ['vestFiber', '护甲'], // 插板/头盔配件都不单独占装备槽，而是拖进对应护具详情
+  ['vestFiber', '护甲'], ['special','特殊装备'], // 插板/头盔配件都不单独占装备槽，而是拖进对应护具详情
   ['backpack', '背包'], ['chestRig', '胸挂'],
 ];
         for (const [slot, label] of equipList) {
@@ -1012,7 +1012,7 @@ export class BagUI {
   }
 
   _itemHtml(uid, pos, containerName, inv = this.inv, cell = CELL) {
-    const item = inv.items.get(uid);
+    const item = pos.round || inv.items.get(uid);
     if (!item) return '';
     
     if (item.searched === false) {
@@ -1070,6 +1070,11 @@ export class BagUI {
     const picked = sellable && this._sellSel.has(uid);
     const ownerLabel = item.belongsTo ? this._ownerLabel(item.belongsTo) : '';
     const ownerTag = ownerLabel ? `<span class="bagui-owner-badge" title="归属：${this._esc(ownerLabel)}">${this._esc(ownerLabel.slice(0, 2))}</span>` : '';
+    if(pos.round){
+      return `<button type="button" class="bagui-item filled" style="position:relative;width:${cell}px;height:${cell}px" data-rarity="${rarity}" ${pos.attrs} title="${this._esc(name)}">
+        <div class="bagui-item-icon">${this._icon(item,inv)}</div>
+        <div class="bagui-item-name">${this._esc(name)}</div>${qty}</button>`;
+    }
     return `<div class="bagui-item has-item${dur >= 0 ? ' has-dur' : ''}${sellable ? ' sell-select' : ''}${picked ? ' sell-selected' : ''}" data-uid="${uid}" data-rarity="${rarity}" data-container="${containerName}"
       style="left:${pos.x * cell}px;top:${pos.y * cell}px;width:${pos.w * cell}px;height:${pos.h * cell}px${item.damaged ? ';border-color:rgba(255,90,90,.65)' : ''}">
       <div class="bagui-item-icon">${this._icon(item, inv)}</div>
@@ -1411,7 +1416,7 @@ else if (item.table === 'melee') targetSlot = 'melee';
 else if (item.table === 'helmetShell') targetSlot = 'helmetShell';
   else if (item.table === 'helmetVisor') targetSlot = 'helmetVisor';
   else if (item.table === 'helmetEar') targetSlot = 'helmetEar';
-  else if (item.table === 'vestFiber') targetSlot = 'vestFiber';
+  else if (item.table === 'vestFiber') targetSlot = this.inv.isSpecial(item)?'special':'vestFiber';
   else if (item.table === 'vestPlate') targetSlot = 'vestPlate';
   else if (item.table === 'backpack') targetSlot = 'backpack';
   else if (item.table === 'chestRig') targetSlot = 'chestRig';
@@ -1467,14 +1472,16 @@ else if (item.table === 'helmetShell') targetSlot = 'helmetShell';
 
   _roundGrid(inv, queue, cap, label, uid, editable) {
     if (!cap) return '';
-    let html = `<div class="bagui-attach-title">${label} · ${queue.length}/${cap} · 左上为下一发</div><div class="bagui-grid-wrap round-grid">`;
+    let html = `<div class="bagui-attach-title">${label} · ${queue.length}/${cap} · 左上为下一发</div><div class="bagui-grid-wrap round-grid" data-round-host="${uid}">`;
     for(let i=0;i<queue.length;){
       const id=queue[i], def=inv.resolveLoadedDef(id);
       let end=i+1;
       while(end<queue.length && queue[end]===id)end++;
       const name=this._esc(def?this.engine.i18n.t(def.name):id);
       const attrs=editable?`data-round="${i}" data-count="${end-i}" data-ammo="${this._esc(id)}"`:'disabled';
-      html+=`<button type="button" class="bagui-item filled" style="position:relative" data-rarity="${def?.rarity||'L0'}" ${attrs} title="${i+1}–${end} ${name}">${itemArt(id.startsWith("nade:")?"nade":"ammo",def)}${name}<b>×${end-i}</b></button>`;
+      const round={table:id.startsWith('nade:')?'nade':'ammo',defId:id.replace(/^nade:/,''),qty:end-i,rarity:def?.rarity};
+      html+=this._itemHtml?this._itemHtml(null,{round,attrs},'round:'+uid,inv):
+        `<button type="button" class="bagui-item filled"  style="position:relative" data-rarity="${def?.rarity||'L0'}" ${attrs} title="${i+1}–${end} ${name}">${itemArt(id.startsWith("nade:")?"nade":"ammo",def)}${name}<b>×${end-i}</b></button>`;
       i=end;
     }
     for(let i=queue.length;i<cap;i++)html+='<span></span>';
@@ -1489,7 +1496,7 @@ else if (item.table === 'helmetShell') targetSlot = 'helmetShell';
       lo=Math.min(a,b);hi=Math.max(a,b);
       cells.forEach((cell,i)=>cell.classList.toggle('chosen',i>=lo && i<=hi));
     };
-    const move=target=>{
+    const move=(target,quiet=false)=>{
       const w=this.engine.app?.world;
       const item=inv.items.get(uid);
       const related=item?.attachments?.mag || inv.parentOf.get(uid);
@@ -1504,11 +1511,19 @@ else if (item.table === 'helmetShell') targetSlot = 'helmetShell';
         const {x,z}=w.player.body.position;
         return w._spawnGroundLoot(x,z,specs,'散装弹药');
       });
-      if(!ok)return this._toast('无法放入此处');
+      if(!ok)return quiet?false:this._toast('无法放入此处');
       if(w?.running)w._syncWeaponsFromInventory();
       this.refresh();
+      return true;
     };
-    for(const b of el.querySelectorAll('[data-round-target]'))b.onclick=()=>move(b.dataset.roundTarget);
+    for(const b of el.querySelectorAll('[data-round-target]'))b.onclick=()=>{
+      if(b.dataset.roundTarget!=='bag')return move(b.dataset.roundTarget);
+      for(const name of ['bag','chest','pocket','safe',...(this.engine.app?.world?.running?[]:['stash'])]){
+        if(!inv.containers[name]?.isActive)continue;
+        if(move(name,true))return;
+      }
+      this._toast('随身容器没有可用空间');
+    };
     cells.forEach((cell,i)=>{
       cell.onpointerdown=e=>{
         e.preventDefault();e.stopPropagation();
@@ -1677,7 +1692,8 @@ else if (item.table === 'helmetShell') targetSlot = 'helmetShell';
 
     // ★ 护甲纤维：无论在战局内还是仓库/配装页，详情都必须显示内嵌插板并允许取出。
     //   旧版只在 inMatchNow 时渲染，导致大厅里插板“看不见也拿不出来”，等于永远困在护甲里。
-    if (item.table === 'vestFiber' && !(def && def.exoskeleton)) {
+    if(def?.shield)html+='<div>观察窗 '+(item.windowDur>0?Math.ceil(item.windowDur)+' / '+def.windowDur:'已破裂')+'</div>';
+    if (item.table === 'vestFiber' && !def?.shield && !def?.exoskeleton) {
       const pUid = item.subSlots && item.subSlots.plate;
       if (pUid) {
         const pItem = inv.items.get(pUid);
@@ -1737,7 +1753,7 @@ else if (item.table === 'helmetShell') targetSlot = 'helmetShell';
       html += `</div>`;
       const world = this.engine.app && this.engine.app.world;
       const inMatch = !!(world && world.running);
-      if (inv === this.inv && this.inv.equipped.vestFiber === uid) {
+      if (inv === this.inv && this.inv.equipped.special === uid) {
         html += `<div style="display:flex;gap:4px;margin-top:5px;flex-wrap:wrap">
           <button class="bagui-btn bagui-mini" data-exo-visor="${uid}">${inMatch && world.player && world.player.exoVisor ? '取下头显（L）' : '戴上头显（L）'}</button>
           <button class="bagui-btn bagui-mini" data-exo-auto="${uid}">${inMatch && world.player && world.player.exoAutoFire ? '关闭自动火力（I）' : '开启自动火力（I）'}</button>
@@ -1762,7 +1778,7 @@ else if (item.table === 'helmetShell') targetSlot = 'helmetShell';
         }
         html += `</div>`;
         if (wItem) {
-          if (inv === this.inv && inv.equipped.vestFiber === uid) html += `<div style="display:flex;gap:3px;margin-top:2px">
+          if (inv === this.inv && inv.equipped.special === uid) html += `<div style="display:flex;gap:3px;margin-top:2px">
             <button class="bagui-btn bagui-mini" data-exo-take="${uid}" data-exo-idx="${i}" style="font-size:8px;padding:1px 5px">接管</button>
             <button class="bagui-btn bagui-mini" data-exo-detach="${uid}" data-exo-idx="${i}" style="font-size:8px;padding:1px 5px">拆下</button></div>`;
         } else {
@@ -1896,7 +1912,7 @@ else if (item.table === 'helmetShell') targetSlot = 'helmetShell';
         html += `<div style="color:#6f8fae;font-size:10px">弹匣为空</div>`;
       } else {
         html += `<div style="display:flex;gap:4px;flex-wrap:wrap">`;
-        if (canDirect) html += `<button class="bagui-btn bagui-mini" data-action="unload-all" data-uid="${uid}">全部取出</button>`;
+        if (inv===this.inv && !isReloading && !loadLocked) html += `<button class="bagui-btn bagui-mini" data-action="unload-all" data-uid="${uid}">全部取出</button>`;
         if (isReloading && inv === this.inv) html += `<span style="color:#ffd93d;font-size:10px;align-self:center">换弹中…</span>`;
         html += `</div>`;
         if (!canDirect && inv === this.inv && total > 0 && Object.values(inv.equipped || {}).includes(uid)) {
@@ -1908,7 +1924,7 @@ else if (item.table === 'helmetShell') targetSlot = 'helmetShell';
       html += this._roundGrid(inv, queue, magCap, def.launcher ? '弹膛' : '供弹顺序', uid, inv === this.inv && !isReloading && !loadLocked);
       // 兼容口径的弹药列表：榴弹炮列出背包里的投掷物实物，普通枪列出兼容弹药。
       if (inv === this.inv || !inMatchNow2) {
-        const avail = inv.listCompatibleAmmo(item);
+        const avail = inv.listCompatibleAmmo(item,inMatchNow2?['bag','chest','pocket','safe']:undefined);
         html += `<div class="bagui-attach-title">${def.launcher ? '可装填投掷物' : '可用弹药'} · ${def.launcher ? '40mm 弹膛' : ('口径 ' + this._esc(def.ammoType || '—'))}</div>`;
         if (!avail.length) {
           html += `<div style="color:#6f8fae;font-size:10px">${def.launcher ? '没有可装填的投掷物' : '没有兼容弹药'}</div>`;
@@ -2513,14 +2529,16 @@ else if (item.table === 'helmetShell') targetSlot = 'helmetShell';
   }
   const inMatch = world && world.running;
   // 榴弹炮：允许在详情里逐发压入弹膛（物理上就是打开弹膛塞一发）
-  if (inMatch && !world.training && inv === this.inv && isLauncher) {
+  if (inv === this.inv && isLauncher) {
+    if(inMatch && (!inv.isCarried(ammoUid) || world.isItemLocked?.(targetUid) || world.isItemLocked?.(ammoUid)))return this._toast('弹药不在身上或装备使用中');
     const res = inv.loadAmmoFromItem(targetUid, ammoUid, count);
     if (!res.ok) {
       const msg = { full: '弹膛已满', empty: '没有可装填的投掷物', caliber: '口径不匹配' }[res.reason] || '装填失败';
       this._toast(msg);
       return;
     }
-    if (world._log) world._log('40mm 弹膛 +' + res.taken, 'p');
+    if(inMatch) world._syncWeaponsFromInventory();
+    if (world?._log) world._log('40mm 弹膛 +' + res.taken, 'p');
     this.refresh();
     return;
   }
@@ -2596,6 +2614,17 @@ else if (item.table === 'helmetShell') targetSlot = 'helmetShell';
   }
   const isMag = item.table === 'attach' && inv.getDef(item) && inv.getDef(item).slot === 'mag';
   if (!isMag && item.table !== 'weapons') return;
+  if(inv!==this.inv || world?.isItemLocked?.(targetUid))return;
+  if(!isMag && inv.getDef(item)?.launcher && !ammoId && count===Infinity){
+    const expected=[...inv.normalizeLoaded(item).loaded.queue];
+    for(const name of ['bag','chest','pocket','safe',...(world?.running?[]:['stash'])]){
+      if(!inv.containers[name]?.isActive || !inv.takeRounds(targetUid,0,expected,name))continue;
+      this.refresh();
+      return;
+    }
+    this._toast('没有足够的连续空格，请分批取出');
+    return;
+  }
   const want = count === Infinity ? 9999 : Math.max(1, count || 1);
   let removed = 0;
   for (let i = 0; i < want; i++) {
@@ -2796,6 +2825,11 @@ else if (item.table === 'helmetShell') targetSlot = 'helmetShell';
     const equipSlotEl = tgt.closest('.bagui-slot[data-src-type="equip"]') || tgt.closest('.bagui-item[data-src-type="equip"]');
     const equipSlot = equipSlotEl ? equipSlotEl.dataset.srcSlot : null;
     const targetItemEl = tgt.closest('.bagui-item');
+    const host=wrap?.dataset.roundHost;
+    if(host){
+      if(this.inv.items.has(uid) && this.inv.items.has(host))this._loadAmmoFrom(host,uid,Infinity);
+      return;
+    }
     const targetUid = targetItemEl ? targetItemEl.dataset.uid : null;
 
     const srcInv = this.inv.items.has(uid)
@@ -2927,7 +2961,7 @@ else if (item.table === 'helmetShell') targetSlot = 'helmetShell';
     // ★ 外骨骼科技电池：拖到外骨骼上装入 battery 子槽
     if (srcItem && srcItem.table === 'battery') {
       let fiberUid = null;
-      if (equipSlot === 'vestFiber') fiberUid = this.inv.equipped.vestFiber;
+      if (equipSlot === 'special') fiberUid = this.inv.equipped.special;
       if (targetUid) {
         const t = this.inv.items.get(targetUid) || (this.viewInv && this.viewInv.items.get(targetUid));
         const td = t && this.inv.getDef(t);
@@ -3152,11 +3186,10 @@ _checkSlotType(slot, table) {
   const SLOT_TABLE = {
     main: 'weapons', side: 'weapons', melee: 'melee',
     helmetShell: 'helmetShell', helmetVisor: 'helmetVisor', helmetEar: 'helmetEar', helmetMount: 'helmetMount',
-    vestFiber: 'vestFiber', vestPlate: 'vestPlate',
+    vestFiber:'vestFiber', special:'vestFiber', vestPlate: 'vestPlate',
     backpack: 'backpack', chestRig: 'chestRig',
   };
-  // ★ 与 Inventory.EQUIP_TABLE 保持一致：melee 槽允许刀或手枪
-  if (slot === 'melee') return table === 'melee' || table === 'weapons';
+
   return SLOT_TABLE[slot] === table;
 }
 
@@ -3181,6 +3214,7 @@ _swapEquipmentSlots(inv, srcSlot, dstSlot) {
   if (srcUid) {
     const srcItem = inv.items.get(srcUid);
     if (srcItem && !this._checkSlotType(dstSlot, srcItem.table)) return false;
+    if(srcItem?.table==='vestFiber' && (dstSlot==='special')!==inv.isSpecial(srcItem))return false;
   }
   if (dstUid) {
     const dstItem = inv.items.get(dstUid);
@@ -3214,6 +3248,7 @@ _swapEquipmentSlots(inv, srcSlot, dstSlot) {
     const item = srcInv.items.get(uid);
     if (!item) return false;
     if (!this._checkSlotType(slot, item.table)) return false;
+    if(item.table==='vestFiber' && (slot==='special')!==srcInv.isSpecial(item))return false;
 
     if (srcInv === targetInv) {
       if (srcInv.parentOf.get(uid) === 'eq:' + slot) return false;
@@ -3237,9 +3272,16 @@ _swapEquipmentSlots(inv, srcSlot, dstSlot) {
     }
 
     const originalParent = currentParent;
+    const restore=()=>{
+      if(!originalParent)return;
+      const name=originalParent.startsWith('c:')?originalParent.slice(2):originalParent;
+      if(originalParent.startsWith('inner:') || originalParent.startsWith('c:')){
+        inv.addToContainer(name,uid,{...origPos,ignoreWeight:true,noMerge:true});
+      }else this._restoreTo(uid,originalParent);
+    };
     const origPos = originalParent && originalParent.startsWith('c:')
       ? inv.containers[originalParent.slice(2)].items.get(uid)
-      : null;
+      : originalParent?.startsWith('inner:')?inv.items.get(originalParent.slice(6))?.innerGrid?.items.get(uid):null;
     const prevUid = inv.equipped[slot] || null;
 
     // ★ 先把待装备物品从原容器摘下，再卸旧装备：
@@ -3253,7 +3295,7 @@ _swapEquipmentSlots(inv, srcSlot, dstSlot) {
     if (!r.ok) {
       // ★ 装备失败必须回滚，否则物品会脱挂消失
       if (prevUid && inv.items.get(prevUid)) inv.equip(slot, prevUid);
-      if (originalParent) this._restoreTo(uid, originalParent);
+      if (originalParent) restore();
       else inv.addToContainer('stash', uid);
       if (r.reason === 'overweight') this._toast('负重已达硬上限，无法装备该物品');
       this.refresh();
@@ -3283,15 +3325,16 @@ _swapEquipmentSlots(inv, srcSlot, dstSlot) {
         if (!placed && inv.addToContainer(cName, swappedUid).ok) placed = true;
       }
       if (!placed) {
-        // 胸挂优先、背包次之，最后仓库
-        for (const t of ['chest', 'bag', 'stash']) {
+        const targets=['chest','bag','pocket','safe'];
+        if(!this.engine.app?.world?.running && inv===this.inv)targets.push('stash');
+        for (const t of targets) {
           if (inv.addToContainer(t, swappedUid).ok) { placed = true; break; }
         }
       }
       if (!placed) {
         inv.unequip(slot);
         if (prevUid && inv.items.get(prevUid)) inv.equip(slot, prevUid);
-        if (originalParent) this._restoreTo(uid, originalParent);
+        if (originalParent) restore();
         else inv.addToContainer('stash', uid);
         this.refresh();
         return false;
@@ -3392,6 +3435,10 @@ _swapEquipmentSlots(inv, srcSlot, dstSlot) {
   const target = inv.items.get(targetUid);
   if (!item || !target) return;
 
+  if(item.table==='nade' && target.table==='weapons' && inv.getDef(target)?.launcher){
+    this._loadAmmoFrom(targetUid,uid,Infinity);
+    return;
+  }
   if (item.table === 'ammo' && target.table === 'weapons') {
     const def = inv.getDef(target);
     const ammoDef = inv.getDef(item);
@@ -3448,11 +3495,9 @@ _swapEquipmentSlots(inv, srcSlot, dstSlot) {
       if (srcParent && srcParent.startsWith('eq:')) {
         const srcSlot = srcParent.slice(3);
         if (this._checkSlotType(srcSlot, target.table)) {
-          inv.unequip(srcSlot);
-          inv._detach(targetUid);
-          inv.equip(srcSlot, targetUid);
-          this._placeAt(cName, grid, uid, targetPos.x, targetPos.y, targetPos.rotated, inv);
-          this.refresh();
+          // Dragging from equipment onto a stored item is the reverse of
+          // dragging that item onto the slot. Both must share the rollback path.
+          this._handleEquipDrop(targetUid,srcSlot,inv);
           return;
         }
       }
@@ -3830,7 +3875,9 @@ _swapGridItems(inv, uidA, cNameA, posA, uidB, cNameB, posB) {
     if (!spec) return;
 
     const w = host.clientWidth || 200, h = host.clientHeight || 240;
-    const keyId = charId + ':' + w + ':' + h;
+    const world=this.engine.app.world;
+    const live=world?.running && world.player?.mesh;
+    const keyId = [charId,w,h,live?world.time:'menu',...Object.values(this.inv.equipped)].join(':');
     if (this._previewKey === keyId && this._previewCanvas) {
       host.replaceChildren(this._previewCanvas);
       this._appendPreviewName(host, spec);
@@ -3851,13 +3898,13 @@ _swapGridItems(inv, uidA, cNameA, posA, uidB, cNameB, posB) {
     const key = new THREE.DirectionalLight(0xfff4e0, 1.4); key.position.set(3, 6, 4); scene.add(key);
     const rim = new THREE.DirectionalLight(0x88aaff, 0.8); rim.position.set(-4, 3, -3); scene.add(rim);
 
-    const mesh = this.engine.meshes.build('player', {...spec, charId});
-    if (mesh.castReady) {
+    const mesh = live || this.engine.meshes.build('player', {...spec, charId});
+    if (!live && mesh.castReady) {
       mesh.castReady.then(ready => {
         if (ready && this._previewCanvas === canvas && canvas.isConnected) draw();
       });
     }
-    scene.add(mesh);
+    const parent=mesh.parent, pos=mesh.position.clone(), rot=mesh.quaternion.clone(),visible=mesh.visible;
     // Share the main context. Keep just a snapshot between inventory redraws.
     const ratio = Math.min(1.5, devicePixelRatio || 1, 768/Math.max(w,h));
     const canvas = document.createElement('canvas');
@@ -3890,9 +3937,27 @@ _swapGridItems(inv, uidA, cNameA, posA, uidB, cNameB, posB) {
       }
     };
     const dispose = () => mesh.traverse(o => { o.geometry?.dispose(); o.material?.dispose(); });
-    draw();
-    if (mesh.castReady) mesh.castReady.then(dispose);
-    else dispose();
+    if(live){
+      try{
+        scene.add(mesh);
+        mesh.visible=true;
+        mesh.position.set(0,0,0);
+        mesh.rotation.set(0,-.22,0);
+        draw();
+      }finally{
+        mesh.removeFromParent();
+        parent?.add(mesh);
+        mesh.position.copy(pos);
+        mesh.quaternion.copy(rot);
+        mesh.visible=visible;
+        mesh.updateMatrixWorld(true);
+      }
+    }else{
+      scene.add(mesh);
+      draw();
+      if(mesh.castReady)mesh.castReady.then(dispose);
+      else dispose();
+    }
   }
 
   _appendPreviewName(host, spec) {

@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="192" height="256" viewBox="0 0 192 256">
+<defs>
+<linearGradient id="s"><stop stop-color="#1a252c"/><stop offset=".32" stop-color="#576270"/><stop offset=".67" stop-color="#34434f"/><stop offset="1" stop-color="#1a242f"/></linearGradient>
+<linearGradient id="g" x2=".5" y2="1"><stop stop-color="#78c3ca"/><stop offset=".55" stop-color="#456d82"/><stop offset="1" stop-color="#182c37"/></linearGradient>
+</defs>
+<path fill="url(#s)" stroke="#939d9f" stroke-width="3" d="M40 17L62 8H130L152 17V237L125 248H67L40 237Z"/>
+<path stroke="#202933" stroke-width="5" fill="none" d="M54 24V230M138 24V230M63 90V215M129 90V215"/>
+<rect x="53" y="34" width="86" height="45" rx="6" fill="#131d26" stroke="#6a7780"/>
+<rect x="60" y="41" width="72" height="31" rx="2" fill="url(#g)"/>
+<path fill="#b4efed" opacity=".28" d="M66 71L88 42H102L81 71ZM88 71L109 42H114L93 71Z"/>
+<path stroke="#d9ac50" stroke-width="5" d="M76 194H116M76 205H116"/>
+<path stroke="#8897a0" stroke-width="4" stroke-dasharray="3 28" d="M47 28V230M145 28V230"/>
+</svg>

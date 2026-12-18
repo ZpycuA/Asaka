@@ -1,0 +1,112 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {Inventory} from '../src/inventory.js';
+import {MarketSystem} from '../src/market.js';
+import {registerDefaultContent} from '../src/content.js';
+import {RaidDirector} from '../src/asaka/raid.js';
+import {actorFrame} from '../src/replay.js';
+const source=file=>readFileSync(new URL('../src/'+file+'.js',import.meta.url),'utf8');
+const engine=source('engine');
+const start=engine.indexOf('class ContentRegistry {');
+const Registry=Function('return '+engine.slice(start,engine.indexOf('\n}',start)+2))();
+const content=new Registry();
+registerDefaultContent({content});
+
+test('特殊装备与插板共存，旧外骨骼迁移，近战拒收长枪',()=>{
+  const inv=new Inventory(content);
+  const fiber=inv.createItem('vestFiber','lv4');
+  const plate=inv.createItem('vestPlate','lv4');
+  const exo=inv.createItem('vestFiber','exo_nipsel');
+  const gun=inv.createItem('weapons','ar556');
+  assert.ok(inv.equip('vestFiber',fiber).ok);
+  assert.ok(inv.installPlate(fiber,plate).ok);
+  assert.ok(inv.equip('special',exo).ok);
+  assert.equal(inv.equip('vestFiber',exo).ok,false);
+  assert.equal(inv.equip('melee',gun).ok,false);
+  assert.equal(inv.items.get(fiber).subSlots.plate,plate);
+  const old=new Inventory(content);
+  const uid=old.createItem('vestFiber','exo_nipsel');
+  old.equipped.vestFiber=uid;
+  old.parentOf.set(uid,'eq:vestFiber');
+  old.deserialize(old.serialize());
+  assert.equal(old.equipped.special,uid);
+  assert.equal(old.parentOf.get(uid),'eq:special');
+  assert.equal(old.equipped.vestFiber,null);
+});
+test('盾牌观察窗破损在转移和读档后保留',()=>{
+  const inv=new Inventory(content),dest=new Inventory(content);
+  const shield=inv.createItem('vestFiber','riot_shield');
+  inv.items.get(shield).windowDur=0;
+  const moved=inv.transferItem(dest,shield,'eq:special');
+  assert.ok(moved.ok);
+  dest.deserialize(dest.serialize());
+  assert.equal(dest.items.get(dest.equipped.special).windowDur,0);
+});
+test('榴弹详情装填与取出守恒，满仓不丢弹',()=>{
+  const inv=new Inventory(content);
+  const gun=inv.createItem('weapons','gl4'),ammo=inv.createItem('nade','flashbang',{qty:3});
+  inv.addToContainer('pocket',ammo);
+  const bag=source('bagUI');
+  const method=bag.slice(bag.indexOf(' _loadAmmoFrom(targetUid'),bag.indexOf(' _preferAmmo(weaponUid'));
+  const ui=Function('return class {'+method+'}')();
+  const view=Object.assign(new ui(),{inv,viewInv:inv,refresh(){},engine:{app:{world:{running:true,training:{},_syncWeaponsFromInventory(){}}}}});
+  view._loadAmmoFrom(gun,ammo,1);
+  assert.equal(inv.items.get(ammo).qty,2);
+  view._loadAmmoFrom(gun,ammo,Infinity);
+  assert.deepEqual(inv.items.get(gun).loaded.queue,Array(3).fill('nade:flashbang'));
+  assert.equal(inv.takeRounds(gun,0,['nade:flashbang'],'bag'),false);
+  assert.equal(inv.items.get(gun).loaded.qty,3);
+  view._unloadAmmoFrom(gun,null,Infinity);
+  assert.equal(inv.items.get(gun).loaded.qty,0);
+  assert.equal([...inv.items.values()].find(i=>i.table==='nade').qty,3);
+});
+test('多组购买失败不扣款且移除本次创建的物品',()=>{
+  const inventory=new Inventory(content),save={data:{credits:1000000},save(){}};
+  const market=new MarketSystem({content,app:{inventory},save});
+  assert.ok(market.buy('nade','flashbang',2).ok);
+  assert.equal(inventory.items.size,2);
+  const value=save.data.credits;
+  const add=inventory.addToContainer.bind(inventory);
+  let calls=0;
+  inventory.addToContainer=(...args)=>++calls===2?{ok:false}:add(...args);
+  assert.equal(market.buy('nade','flashbang',3).ok,false);
+  assert.equal(inventory.items.size,2);
+  assert.equal(inventory.containers.stash.items.size,2);
+  assert.equal(save.data.credits,value);
+});
+test('厂区监控被墙、断电与干扰阻断，持续暴露只触发一次增援',()=>{
+  let blocked=true,alarms=0,pings=0;
+  const w={time:0,enemies:[],player:{alive:true,body:{position:{x:0,y:1,z:9}}},
+    physics:{raycast:()=>blocked},_markEntity(){pings++},_log(){},addAlert(){},
+    buildStation:()=>({head:{rotation:{}},led:{material:{color:{setHex(){}}}}})};
+  const raid=new RaidDirector({},w,{sensors:[{x:0,y:3,z:0,yaw:0,sweep:0,range:15}]});
+  raid._alarm=()=>{alarms++;raid.alarmSent=true};
+  const tick=()=>{for(let i=0;i<40;i++){w.time+=.1;raid._security(.1)}};
+  tick();blocked=false;raid.powered=true;tick();
+  raid.powered=false;w.securityStations[0].jammedUntil=w.time+4.5;tick();
+  assert.equal(pings,0);
+  tick();tick();
+  assert.ok(pings>0);
+  assert.equal(alarms,1);
+});
+test('回放在换弹时解除瞄准并保留进度',()=>{
+  const unit={body:{halfH:1.2},ads:true,_isReloading:true,_reloadDuration:2,_reloadTimer:.5};
+  assert.equal(actorFrame(unit).reload,.75);
+  assert.equal(actorFrame(unit).ads,false);
+  unit._isReloading=false;
+  assert.ok(actorFrame(unit).fov<60);
+});
+import {shieldContact} from '../src/fieldGear.js';
+test('盾体先于角色，破窗仅放行窗口范围，背面和墙后不拦截',()=>{
+  const shield={dur:100,windowDur:90};
+  const p={alive:true,body:{position:{x:0,y:1.2,z:0},halfH:1.2},armor:{shield},angle:0};
+  const ray=(x,y,dist=10)=>shieldContact(p,x,y,-5,0,0,1,dist);
+  assert.equal(ray(0,2).key,'windowDur');
+  shield.windowDur=0;
+  assert.equal(ray(0,2),null);
+  assert.equal(ray(.37,2).key,'dur');
+  assert.equal(ray(.43,2),null);
+  assert.equal(ray(0,1,3),null);
+  assert.equal(shieldContact(p,0,1,5,0,0,-1,10),null);
+});

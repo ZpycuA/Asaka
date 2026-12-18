@@ -1873,6 +1873,8 @@ export const AISystem = {
       if (enemy._reloadTimer === undefined || !enemy._isReloading) {
         enemy._reloadTimer = aiReload;
         enemy._isReloading = true;
+        enemy._reloadDuration=aiReload;
+        enemy.ads=false;
         world._unitBark(enemy, 'reload');
       }
       enemy._reloadTimer -= dt;

@@ -44,7 +44,7 @@ export class MarketSystem {
 
   buy(table, id, packs = 1) {
     const qty = this.packSize(table,id) * packs;
-    if (!Number.isSafeInteger(qty) || packs !== 1 || !this.getPrice(table,id)) return {ok:false,reason:'无效商品或数量'};
+    if (!Number.isSafeInteger(qty) || !Number.isInteger(packs) || packs < 1 || packs > 99 || !this.getPrice(table,id)) return {ok:false,reason:'无效商品或数量'};
     const def = this.engine.content.get(table, id);
     if (!def || def.storyOnly) return { ok: false, reason: '剧情物品不能购买' };
     const price = this.getPrice(table, id) * qty;
@@ -52,11 +52,15 @@ export class MarketSystem {
     if ((save.data.credits || 0) < price) return { ok: false, reason: '没钱' };
     
     const inv = this.engine.app.inventory;
-    const uid = inv.createItem(table, id, { qty, loadedQty: table === 'weapons' ? (this.engine.content.get('weapons', id).mag || 0) : 0 });
-    if (!uid) return { ok: false, reason: '生成失败' };
-    
-    const r = inv.addToContainer('stash', uid);
-    if (!r.ok) { inv.destroyItem(uid); return { ok: false, reason: '仓库已满' }; }
+    const created=[];
+    for(let i=0;i<packs;i++){
+      const uid=inv.createItem(table,id,{qty:this.packSize(table,id),loadedQty:table==='weapons'?def.mag||0:0});
+      if(uid)created.push(uid);
+      if(!uid || !inv.addToContainer('stash',uid,{noMerge:true}).ok){
+        for(const child of created)inv.destroyItem(child);
+        return {ok:false,reason:uid?'仓库空间不足':'生成失败'};
+      }
+    }
     
     save.data.credits -= price;
     save.save();

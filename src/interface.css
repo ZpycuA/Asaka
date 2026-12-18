@@ -145,7 +145,7 @@ body .char-frame{aspect-ratio:2/3;background:white;border-radius:3px}
 }
 
 .round-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(48px,1fr));gap:3px;width:100%;max-height:148px;overflow:auto;margin-bottom:8px}
-.round-grid button{cursor:pointer}.round-grid span,.round-grid button{display:grid;place-items:center;min-height:40px;padding:2px;border:1px solid #405368;border-radius:4px;background:#101c29;color:#7593ac;font-size:9px;overflow-wrap:anywhere;text-align:center}
+.round-grid button{cursor:pointer}.round-grid>span,.round-grid>button{display:grid;place-items:center;min-height:40px;padding:2px;border:1px solid #405368;border-radius:4px;background:#101c29;color:#7593ac;font-size:9px;overflow-wrap:anywhere;text-align:center}
 .round-grid .filled{color:#ffe3ae;background:#382e24;border-color:#a88650}
 .round-grid .filled:first-child{border-color:#f6d081;box-shadow:inset 0 -3px #f6d081}
 #device-panel [data-device=shield]{background:#183348;border:1px solid #6496b5;border-radius:4px;color:#daeffc;min-height:34px;font:12px system-ui;cursor:pointer}
@@ -213,7 +213,7 @@ body:has(#game-screen.mobile-ui) #device-panel{top:30%!important;bottom:auto;max
 #market-list strong{left:auto;right:5px;font-weight:500}
 @media(max-width:760px){#market-list section{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:500px){#market-list section{grid-template-columns:1fr}}
-.bagui-grid-wrap.round-grid{grid-template-columns:repeat(auto-fill,minmax(60px,1fr));gap:1px;background:#0a121ccc}
+.bagui-grid-wrap.round-grid{display:flex;flex-wrap:wrap;gap:1px;background:#0a121ccc}
 .round-grid .bagui-item.filled,.round-grid>span{width:100%;height:60px;border-radius:0;font-size:10px;white-space:normal;line-height:1.2}
 
 #market-modal .modal-box{width:min(96vw,1100px);max-width:96vw}
@@ -241,3 +241,30 @@ body:has(#game-screen.mobile-ui) #device-panel{top:30%!important;bottom:auto;max
 #market-list .market-buy .item-art{position:static;padding:0;background:none}
 .round-grid .item-art{width:25px;height:21px}
 .nw-icon .item-art{width:32px;height:32px}
+.shop-order{color:#ecf6ff;background:#101e2a;border:1px solid #467188;padding:24px;width:min(84vw,390px);border-radius:12px}
+.shop-order::backdrop{background:#040b13cc}
+.shop-order .order-art{height:126px}
+.shop-order output{display:block;margin:18px 0;color:#80decb}
+.shop-order input,.shop-order button{font:inherit;color:inherit;background:#233c50;border:1px solid #52788f;border-radius:5px;padding:10px}
+.shop-order button:last-child{background:#126652}
+#team-records{max-height:22vh;overflow:auto;font:13px/1.8 monospace;color:#b4d3df;text-align:left}
+#team-records summary{cursor:pointer;padding:6px}
+@media(prefers-reduced-motion:no-preference){
+  #result-screen.on #result-stats{animation:report-reveal .6s .18s both}
+  @keyframes report-reveal{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:none}}
+}
+#result-screen.on{overflow-y:auto;box-sizing:border-box;justify-content:safe center;gap:clamp(8px,2.4vh,24px);padding:24px 12px;background:radial-gradient(ellipse at 50% 34%,#172e3eab,#020913f5 75%)}
+#result-screen #result-title{margin:0;letter-spacing:.18em;font-size:clamp(24px,5vw,48px)}
+#result-screen #result-title.fail{color:#efd4bc;text-shadow:0 0 32px #dfa27c44}
+#result-screen #last-contact{color:#b7c6ce;font:13px/1.6 monospace;letter-spacing:.12em}
+#result-screen #result-stats{max-width:560px;line-height:1.85;text-align:center}
+#result-screen #team-records{max-height:26vh;flex-shrink:0;width:min(440px,90%);border-block:1px solid #b2d2dc33}
+#team-records details{padding-inline:12px}
+#team-records button{font:inherit;color:#aff5df;border:1px solid #65bda499;padding:8px;background:#153733;cursor:pointer}
+@media(prefers-reduced-motion:no-preference){
+  #result-screen.on{animation:after-action .65s both}
+  #result-screen.on #result-title{animation:report-reveal .51s .14s both}
+  #result-screen.on #last-contact{animation:report-reveal .56s .29s both}
+  #result-screen.on #result-stats,#result-screen.on #team-records{animation:report-reveal .54s .44s both}
+  @keyframes after-action{from{opacity:0}to{opacity:1}}
+}

@@ -39,3 +39,23 @@ export function updateAim(unit, target, time, visible, ai, distance) {
   return skill;
 }
 
+
+// Intersect the shield before body-part damage. A missing pane lets the ray
+// continue to the normal actor or environment hit behind the opening.
+export function shieldContact(actor,ox,oy,oz,dx,dy,dz,maxDistance){
+  const shield=actor?.armor?.shield;
+  if(!actor?.alive || !(shield?.dur>0))return null;
+  const {position:p,halfH}=actor.body;
+  const sx=Math.sin(actor.angle),cz=Math.cos(actor.angle);
+  const incidence=dz*cz-dx*sx;
+  if(incidence<=0)return null;
+  const t=((ox-p.x)*sx-(oz-p.z)*cz-.52)/incidence;
+  if(t<=0 || t>maxDistance)return null;
+  const x=ox+dx*t,y=oy+dy*t,z=oz+dz*t;
+  const lateral=Math.abs((x-p.x)*cz+(z-p.z)*sx);
+  const h=(y-p.y+halfH)*1.2/halfH;
+  if(lateral>.42 || h<.265 || h>2.327)return null;
+  const pane=h>1.945 && h<2.167 && lateral<.262;
+  if(pane && !(shield.windowDur>0))return null;
+  return {t,point:{x,y,z},shield,key:pane?'windowDur':'dur'};
+}

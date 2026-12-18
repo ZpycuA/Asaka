@@ -39,14 +39,14 @@ const STACK_LIMITS = {
 const EQUIP_SLOTS = [
   'main', 'side', 'melee',
   'helmetShell', 'helmetVisor', 'helmetEar', 'helmetMount',
-  'vestFiber', 'vestPlate',
+  'vestFiber', 'special', 'vestPlate',
   'backpack', 'chestRig',
 ];
 
 const EQUIP_TABLE = {
   main: 'weapons', side: 'weapons', melee: '__aux__',
   helmetShell: 'helmetShell', helmetVisor: 'helmetVisor', helmetEar: 'helmetEar', helmetMount: 'helmetMount',
-  vestFiber: 'vestFiber', vestPlate: 'vestPlate',
+  vestFiber: 'vestFiber', special:'vestFiber', vestPlate: 'vestPlate',
   backpack: 'backpack', chestRig: 'chestRig',
 };
 
@@ -218,6 +218,7 @@ export class Inventory {
       qty: extras.qty || 1,
       dur: extras.dur !== undefined ? extras.dur : (def.maxDur || 0),
       durMax: def.maxDur || 0,
+      windowDur:extras.windowDur ?? def.windowDur,
       attachments: null,
       subSlots: null,
       mounts: null,
@@ -566,7 +567,14 @@ if (extras.loadedQueue && Array.isArray(extras.loadedQueue)) {
        expected.some((id,i)=>!id || q[start+i]!==id))return false;
     const counts=new Map();
     for(const id of expected)counts.set(id,(counts.get(id)||0)+1);
-    const specs=Array.from(counts,([id,qty])=>({table:id.startsWith('nade:')?'nade':'ammo',defId:id.replace(/^nade:/,''),qty}));
+    const specs=[];
+    for(const [id,qty] of counts){
+      const table=id.startsWith('nade:')?'nade':'ammo',defId=id.replace(/^nade:/,'');
+      const def=this.content.get(table,defId);
+      if(!def)return false;
+      const cap=Math.max(1,def.stackLimit||STACK_LIMITS[table]||1);
+      for(let left=qty;left>0;left-=cap)specs.push({table,defId,qty:Math.min(left,cap)});
+    }
     if(target==='ground'){
       if(!drop?.(specs))return false;
     }else{
@@ -618,6 +626,7 @@ if (extras.loadedQueue && Array.isArray(extras.loadedQueue)) {
     const ammo = this.items.get(ammoUid);
     const norm = this.normalizeLoaded(weapon);
     if (!norm || !ammo) return { ok: false, reason: 'no_item' };
+    if(norm.def.launcher)return this.loadAmmoFromItem(weaponUid,ammoUid,1);
     // 有实体弹匣的枪不允许绕过弹匣直接塞枪里。
     if (this.getMagazineOfWeapon(weapon)) return { ok: false, reason: 'has_mag' };
     // 可拆弹匣枪没装弹匣时不能把散弹直接塞进枪 item。
@@ -993,7 +1002,7 @@ if (extras.loadedQueue && Array.isArray(extras.loadedQueue)) {
 
   getCarryWeight() {
     let w = 0;
-    const eqSlots = ['main', 'side', 'melee', 'helmetShell', 'helmetVisor', 'helmetEar', 'helmetMount', 'vestFiber', 'vestPlate', 'backpack', 'chestRig'];
+    const eqSlots = ['main', 'side', 'melee', 'helmetShell', 'helmetVisor', 'helmetEar', 'helmetMount', 'vestFiber', 'special', 'vestPlate', 'backpack', 'chestRig'];
     for (const slot of eqSlots) {
       const uid = this.equipped[slot];
       if (!uid) continue;
@@ -1268,6 +1277,11 @@ if (extras.loadedQueue && Array.isArray(extras.loadedQueue)) {
   }
 
   /* ====================== 装备操作 ====================== */
+  isSpecial(item){
+    const def=this.getDef(item);
+    return !!(def?.exoskeleton || def?.shield);
+  }
+
   equip(slot, uid) {
     if (this.isMimicItem(uid) || (this._mimic && Object.hasOwn(this._mimic.original, slot))) return { ok: false, reason: 'mimic_locked' };
     if (!EQUIP_SLOTS.includes(slot)) return { ok: false, reason: 'bad_slot' };
@@ -1292,10 +1306,11 @@ if (extras.loadedQueue && Array.isArray(extras.loadedQueue)) {
       return { ok: true, swapped: r.swapped, nested: true, fiberUid };
     }
 
+    if(item.table==='vestFiber' && (slot==='special')!==this.isSpecial(item))return {ok:false,reason:'type_mismatch'};
     const expectedTable = EQUIP_TABLE[slot];
 if (expectedTable) {
   if (expectedTable === '__aux__') {
-    if (item.table !== 'weapons' && item.table !== 'melee') {
+    if (item.table !== 'melee') {
       return { ok: false, reason: 'type_mismatch' };
     }
   } else if (item.table !== expectedTable) {
@@ -1308,9 +1323,9 @@ if (expectedTable) {
     }
 
     const oldUid = this.equipped[slot];
+if(oldUid===uid)return {ok:true,swapped:null};
 this._detach(uid);
-// ★ 核心修复：不要清空老装备的 parentOf，让它保持原来的状态，由外部 UI 处理它的去向
-// if (oldUid) this.parentOf.set(oldUid, null); 
+if(oldUid)this.unequip(slot);
 
 this.equipped[slot] = uid;
     this.parentOf.set(uid, 'eq:' + slot);
@@ -1378,7 +1393,7 @@ this.equipped[slot] = uid;
       qty: count,
       lockValue: true,
       valueMul: item.valueMul,
-      dur: item.dur,
+      dur: item.dur, windowDur:item.windowDur,
       damaged: item.damaged === true,
       empSurge: item.empSurge || 0,
       empShield: item.empShield,
@@ -1415,17 +1430,20 @@ this.equipped[slot] = uid;
     if (this.isMimicItem(uid)) return { ok: false, reason: 'mimic_locked' };
   const item = this.items.get(uid);
   if (!item) return { ok: false, reason: 'no_item' };
-  // 源弹链先留档：createItem 内部会用基础弹匣容量做一次 normalize，
-  // 扩容弹匣多出来的子弹要在这之后补回去，否则跨容器搬枪会掉子弹。
-  const srcQueue = item.loaded && Array.isArray(item.loaded.queue) ? [...item.loaded.queue] : null;
+  if(targetInv===this){
+    const result=targetContainer.startsWith('eq:')?this.equip(targetContainer.slice(3),uid):
+      this.addToContainer(targetContainer,uid,targetPos||undefined);
+    return result.ok?{...result,newUid:uid}:result;
+  }
 
   // ★ 跨 Inventory 装备前先做槽位类型校验，避免"先迁移子物品再失败"造成内容丢失
   if (typeof targetContainer === 'string' && targetContainer.startsWith('eq:')) {
     const slot = targetContainer.slice(3);
+    if(item.table==='vestFiber' && (slot==='special')!==this.isSpecial(item))return {ok:false,reason:'type_mismatch'};
     const expected = EQUIP_TABLE[slot];
     if (!expected) return { ok: false, reason: 'bad_slot' };
     if (expected === '__aux__') {
-      if (item.table !== 'weapons' && item.table !== 'melee') {
+      if (item.table !== 'melee') {
         return { ok: false, reason: 'type_mismatch' };
       }
     } else if (item.table !== expected) {
@@ -1464,113 +1482,47 @@ this.equipped[slot] = uid;
     }
   }
 
-  const newUid = targetInv.createItem(item.table, item.defId, {
-    qty: item.qty,
-    lockValue: true,
-    valueMul: item.valueMul,
-    dur: item.dur,
-    loadedQty: item.loaded ? item.loaded.qty : 0,
-    loadedQueue: item.loaded && item.loaded.queue ? [...item.loaded.queue] : null,
-    // ★ 激光/战术灯的独立开关必须随物品一起迁移，不能换个背包就熄灭/全亮。
-    deviceOn: item.deviceOn === true,
-    // ★ 损坏/电磁冲刷状态必须随物品一起迁移，不能因为换了个背包就“修好”
-    damaged: item.damaged === true,
-    empSurge: item.empSurge || 0,
-    empHardenedHit: item.empHardenedHit === true,
-    empShield: item.empShield,
-    // ★ 配件 UID 属于源 Inventory，不能直接复制到目标 Inventory；
-    //   下面会逐个重建配件，否则会留下指向不存在物品的幽灵槽位。
-    attachments: null
-  });
-
-  if (!newUid) return { ok: false };
-
-  const newItem = targetInv.items.get(newUid);
-  // EMP 导致电子击发组件失效：弹链还在，但 disabled 必须保留
-  if (newItem && item.loaded && item.loaded.disabled && newItem.loaded) newItem.loaded.disabled = true;
-
-  // ★ 转移配件：在目标 Inventory 重建配件物品，并挂到新武器的槽位上。
-  //   必须在 normalizeLoaded 之前完成，否则扩容弹匣里的 40 发会先被按 30 发截断。
-  if (item.attachments && newItem && newItem.attachments) {
-    for (const slot in item.attachments) {
-      const aUid = item.attachments[slot];
-      if (!aUid) continue;
-      const aItem = this.items.get(aUid);
-      if (!aItem) { item.attachments[slot] = null; continue; }
-      const na = targetInv.createItem('attach', aItem.defId, {
-        qty: aItem.qty, dur: aItem.dur, lockValue: true, valueMul: aItem.valueMul,
-        damaged: aItem.damaged === true, empSurge: aItem.empSurge || 0, empShield: aItem.empShield,
-      });
-      if (na) {
-        newItem.attachments[slot] = na;
-        targetInv.parentOf.set(na, newUid);
-        // 弹匣跨 Inventory 时保留匣内子弹
-        const naItem = targetInv.items.get(na);
-        if (aItem.loaded && naItem) naItem.loaded = this._copyLoaded(aItem.loaded, aItem.loaded.ammoType);
-      }
-      // 原配件先保留在原武器上；等整个转移成功后，源武器 destroyItem 会一并回收。
-      // 这样转移失败（负重超限/目标容器满）时不会出现“配件先没了”。
-    }
-  }
-  if (newItem) {
-    const norm = targetInv.normalizeLoaded(newItem);
-    if (norm && srcQueue && srcQueue.length > norm.loaded.queue.length) {
-      const cap = norm.cap || norm.loaded.queue.length;
-      newItem.loaded.queue = srcQueue.slice(0, cap);
-      newItem.loaded.qty = newItem.loaded.queue.length;
-      newItem.loaded.ammoType = newItem.loaded.queue[0] || newItem.loaded.ammoType;
-    }
-  }
-
-  // ★ 子槽物品（护甲里的插板）：跟着宿主一起跨 Inventory 转移，
-  //   否则从尸体扒护甲时里面的插板会变成幽灵物品或直接消失。
-  if (item.subSlots && newItem) {
-    newItem.subSlots = {};
-    for (const subSlot in item.subSlots) {
-      const suid = item.subSlots[subSlot];
-      if (!suid) { newItem.subSlots[subSlot] = null; continue; }
-      const sItem = this.items.get(suid);
-      if (!sItem) { newItem.subSlots[subSlot] = null; continue; }
-      const nsuid = targetInv.createItem(sItem.table, sItem.defId, {
-        qty: sItem.qty, dur: sItem.dur, lockValue: true, valueMul: sItem.valueMul,
-        damaged: sItem.damaged === true, empSurge: sItem.empSurge || 0, empShield: sItem.empShield,
-      });
-      if (nsuid) {
-        newItem.subSlots[subSlot] = nsuid;
-        targetInv.parentOf.set(nsuid, newUid);
+  // Stage the complete tree under fresh UIDs. The source remains intact until
+  // the destination accepts its root, including the exact layout of nested bags.
+  const pending=new Map();
+  const visited=new Set();
+  const copyTree=(sourceUid,parent)=>{
+    const source=this.items.get(sourceUid);
+    if(!source || visited.has(sourceUid) || this.isMimicItem(sourceUid))throw new Error('invalid_tree');
+    visited.add(sourceUid);
+    const id=_genUid(source.table==='weapons'?'w':source.defId);
+    const {innerGrid,...fields}=source;
+    const copy=JSON.parse(JSON.stringify(fields));
+    copy.uid=id;
+    copy.innerGrid=null;
+    delete copy._storedFrom;
+    pending.set(id,{copy,parent});
+    for(const key of ['attachments','mounts','subSlots']){
+      if(!source[key])continue;
+      for(const [slot,child] of Object.entries(source[key])){
+        if(child)copy[key][slot]=copyTree(child,id);
       }
     }
-  }
-
-  // ★ 挂载硬点里的枪：跨 Inventory 转移外骨骼时逐把重建（含弹链），
-  //   否则旧 UID 会被 destroyItem 连带销毁，玩家把外骨骼放仓库再拿出来就少了枪。
-  if (item.mounts && newItem) {
-    newItem.mounts = new Array(item.mounts.length).fill(null);
-    for (let i = 0; i < item.mounts.length; i++) {
-      const wuid = item.mounts[i];
-      if (!wuid) continue;
-      const wItem = this.items.get(wuid);
-      if (!wItem || wItem.table !== 'weapons') continue;
-      const nw = targetInv.createItem('weapons', wItem.defId, {
-        locked: true, lockValue: true, dur: wItem.dur, valueMul: wItem.valueMul,
-        loadedQty: wItem.loaded ? wItem.loaded.qty : 0,
-        loadedQueue: wItem.loaded && wItem.loaded.queue ? [...wItem.loaded.queue] : null,
-        damaged: wItem.damaged === true,
-      });
-      if (nw) {
-        newItem.mounts[i] = nw;
-        targetInv.parentOf.set(nw, newUid);
-      }
+    if(innerGrid){
+      const data=innerGrid.toJSON();
+      data.items=data.items.map(([child,pos])=>[copyTree(child,'inner:'+id),pos]);
+      copy.innerGrid=GridContainer.fromJSON(data);
     }
+    return id;
+  };
+  let newUid;
+  try{newUid=copyTree(uid,null);}
+  catch(error){return {ok:false,reason:'invalid_tree'};}
+  for(const [id,{copy,parent}] of pending){
+    targetInv.items.set(id,copy);
+    targetInv.parentOf.set(id,parent);
   }
-
-  // ★ 递归转移 innerGrid：先转移子物品，再把容器本身放入目标容器
-  if (item.innerGrid && newItem && newItem.innerGrid) {
-    const childUids = Array.from(item.innerGrid.items.keys());
-    for (const childUid of childUids) {
-      this.transferItem(targetInv, childUid, `inner:${newUid}`);
+  const discard=()=>{
+    for(const id of pending.keys()){
+      targetInv.items.delete(id);
+      targetInv.parentOf.delete(id);
     }
-  }
+  };
 
   // ★ 支持跨 Inventory 直接装备（targetContainer = 'eq:main' 等）。
   //   先把目标槽位旧装备卸下，让旧背包/胸挂的内部物品 parentOf 正确回挂，
@@ -1583,7 +1535,7 @@ this.equipped[slot] = uid;
     const r = targetInv.equip(slot, newUid);
     if (!r.ok) {
       if (prevUid && targetInv.items.get(prevUid)) targetInv.equip(slot, prevUid);
-      this._rollbackTransferredTree(targetInv, newUid, uid);
+      discard();
       return { ok: false, reason: r.reason };
     }
 
@@ -1593,32 +1545,12 @@ this.equipped[slot] = uid;
 
   const r = targetInv.addToContainer(targetContainer, newUid, targetPos || undefined);
   if (!r.ok) {
-    this._rollbackTransferredTree(targetInv, newUid, uid);
+    discard();
     return { ok: false, reason: r.reason };
   }
 
   this.destroyItem(uid);
   return { ok: true, newUid };
-}
-
-// 转移失败回滚：把已经迁进新宿主的子物品送回源宿主，再销毁空壳。
-// 回滚本身不能被负重硬上限拦住（这些物品本来就在源宿主里）。
-_rollbackTransferredTree(targetInv, newUid, srcUid) {
-  const newItem = targetInv.items.get(newUid);
-  if (!newItem) return;
-  const srcInv = this;
-  const oldMax = srcInv.maxCarryWeight;
-  srcInv.maxCarryWeight = 0;
-  try {
-    if (newItem.innerGrid) {
-      for (const childUid of Array.from(newItem.innerGrid.items.keys())) {
-        targetInv.transferItem(srcInv, childUid, `inner:${srcUid}`);
-      }
-    }
-  } finally {
-    srcInv.maxCarryWeight = oldMax;
-  }
-  targetInv.destroyItem(newUid);
 }
 
   /* ====================== 配件操作 ====================== */
@@ -1948,9 +1880,7 @@ _rollbackTransferredTree(targetInv, newUid, srcUid) {
     if (parent.startsWith('eq:')) {
       const slot = parent.slice(3);
       if (this.equipped[slot] === uid) {
-        this.equipped[slot] = null;
-        if (slot === 'backpack') this.containers.bag = new GridContainer(0, 0);
-        if (slot === 'chestRig') this.containers.chest = new GridContainer(0, 0);
+        this.unequip(slot);
       }
     } else if (parent.startsWith('c:')) {
       const name = parent.slice(2);
@@ -2038,6 +1968,12 @@ _rollbackTransferredTree(targetInv, newUid, srcUid) {
       this._deserializeV2(data);
     } else {
       this._deserializeV1(data);
+    }
+    const legacy=this.items.get(this.equipped.vestFiber);
+    if(legacy && this.isSpecial(legacy) && !this.equipped.special){
+      this.equipped.special=legacy.uid;
+      this.equipped.vestFiber=null;
+      this.parentOf.set(legacy.uid,'eq:special');
     }
   }
 

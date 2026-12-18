@@ -474,7 +474,7 @@ class ContentRegistry {
         errs.push(`${table}/${id}.${field} → ${target}/${ref} 不存在`);
       }
     };
-    for (const w of this.all('weapons'))    check('weapons', w.id, 'ammoType', 'ammo');
+    for (const w of this.all('weapons')) if(!w.launcher)check('weapons', w.id, 'ammoType', 'ammo');
     for (const e of this.all('enemies'))    check('enemies', e.id, 'weapon', 'weapons');
     for (const c of this.all('characters')) {
       check('characters', c.id, 'weapon', 'weapons');
@@ -1446,13 +1446,6 @@ const buildHumanoid = (spec, opts) => {
     const armorMat = new THREE.MeshStandardMaterial({ color: accent, roughness: 0.45, metalness: 0.35 });
     const darkMat = new THREE.MeshStandardMaterial({ color: 0x1c2328, roughness: 0.5, metalness: 0.55 });
 
-    // 头盔 + 面罩：所有正规兵都有，Boss 更大更亮
-    const helmet = new THREE.Mesh(new THREE.BoxGeometry(0.40, 0.24, 0.40), armorMat);
-    helmet.position.y = 2.14;
-    g.add(helmet);
-    const visor = new THREE.Mesh(new THREE.BoxGeometry(0.30, 0.075, 0.035), darkMat);
-    visor.position.set(0, 2.12, 0.205);
-    g.add(visor);
     if (rank === 'sniper') {
       // 狙击手：兜帽 + 加长枪管
       const hood = new THREE.Mesh(new THREE.ConeGeometry(0.36, 0.34, 8), bodyMat);
@@ -1465,33 +1458,13 @@ const buildHumanoid = (spec, opts) => {
       longBarrel.name = '__default_barrel__';
       g.add(longBarrel);
     }
-    if (rank === 'assault' || rank === 'elite' || rank === 'guard' || isBoss) {
-      // 胸甲 + 肩甲
-      const plate = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.46, 0.10), armorMat);
-      plate.position.set(0, 1.62, 0.17);
-      g.add(plate);
-      for (const side of [-1, 1]) {
-        const pad = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.14, 0.30), armorMat);
-        pad.position.set(side * 0.38, 1.78, 0);
-        g.add(pad);
-      }
-    }
     if (rank === 'mobile') {
       // 机动人员：轻甲 + 膝垫，体型略瘦
-      const chest = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.34, 0.08), armorMat);
-      chest.position.set(0, 1.58, 0.17);
-      g.add(chest);
       for (const side of [-1, 1]) {
         const knee = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.12, 0.12), darkMat);
         knee.position.set(side * 0.14, 0.58, 0.10);
         g.add(knee);
       }
-    }
-    if (rank === 'guard') {
-      // 银行警卫：左臂大盾
-      const shield = new THREE.Mesh(new THREE.BoxGeometry(0.12, 1.0, 0.66), armorMat);
-      shield.position.set(-0.48, 1.30, 0.18);
-      g.add(shield);
     }
     if (rank === 'elite' || isBoss) {
       // 精锐/ Boss：背部电源包 + 肩部尖刺

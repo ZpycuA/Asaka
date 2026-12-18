@@ -316,6 +316,7 @@ export class RaidDirector {
   destroy() {
     if (this._destroyed) return;
     this._destroyed = true;
+    this.world?.clearSecurity?.();
     const process=this.world?.actionProcess;
     if(process?.current?.id?.startsWith('raid_'))process.cancel('结束战局',true);
     for(const mesh of [this._cardPickup?.mesh,this._cardPickup?.glow,...(this.cardDoors||[]).flatMap(cd=>[cd.reader,cd.reader?.userData?.led])]){
@@ -485,6 +486,9 @@ export class RaidDirector {
   }
 
   _alarm() {
+    if(this.alarmSent)return;
+    this.alarmSent=true;
+    if(!this.powered)this.world.dispatchPatrol?.(this.cfg.patrolRoutes);
     const spec = this.world.engine.content.get('enemies', 'nipsel_assault');
     if (!spec) return;
     // ★ 增援从地图上的入口进来，不再在玩家旁边凭空出现。
@@ -678,8 +682,55 @@ export class RaidDirector {
     return true;
   }
 
+  _security(dt){
+    const w=this.world,p=w.player;
+    if(!this.cfg?.sensors?.length || !p?.alive || !w.physics || w.replayMode)return;
+    if(!this.stations){
+      this.stations=this.cfg.sensors.map(config=>Object.assign(w.buildStation(config),{config,lock:0}));
+      w.securityStations=this.stations;
+    }
+    this.scanDelay=(this.scanDelay||0)-dt;
+    if(this.scanDelay>0)return;
+    this.scanDelay=.1;
+    for(const s of this.stations){
+      const c=s.config;
+      if(s.disabled || this.powered || s.jammedUntil>w.time){
+        s.lock=0;
+        s.led.material.color.setHex(0x20262a);
+        continue;
+      }
+      const yaw=c.yaw+c.sweep*Math.sin(w.time*.62+c.x);
+      s.head.rotation.y=yaw;
+      const dx=p.body.position.x-c.x,dz=p.body.position.z-c.z,dy=p.body.position.y+.35-c.y;
+      const d=Math.hypot(dx,dy,dz);
+      const seen=d<c.range && dx*Math.sin(yaw)+dz*Math.cos(yaw)>.84*Math.hypot(dx,dz) &&
+        !w.physics.raycast(c.x,c.y,c.z,dx/d,dy/d,dz/d,d,b=>b!==s.body && b.userData?.type==='obstacle');
+      s.lock=Math.max(0,Math.min(26,s.lock+(seen?1:-3)));
+      s.led.material.color.setHex(s.lock>=12?0xff5b32:s.lock?0xffb646:0x6ef6bb);
+      if(!seen)continue;
+      if(s.lock===5)w.addAlert(2,'监控追踪：'+c.label+' · 离开视野',1.4);
+      if(s.lock>=12 && !(s.nextPing>w.time)){
+        s.nextPing=w.time+4;
+        w._markEntity(p,5,'security','nipsel');
+        w.addAlert(1,'位置暴露：'+c.label+'监控已通报巡逻组',4);
+        for(const e of w.enemies){
+          if(!e.alive || e.isAlly || e.spec?.boss || e.state==='combat' ||
+             Math.hypot(e.body.position.x-c.x,e.body.position.z-c.z)>38)continue;
+          e.targetPos={x:p.body.position.x,z:p.body.position.z};
+          e.state='advance';
+          e.alerted=true;
+        }
+      }
+      if(s.lock===26 && !this.alarmSent){
+        w._log('厂区广播 · '+c.label+'确认入侵，各班组撤至封闭区。','r');
+        this._alarm();
+      }
+    }
+  }
+
   update(dt) {
     if (!this.world || !this.world.running || this.cinematicActive) return;
+    this._security(dt);
     const bs = this._bossState();
     if (bs.seen && !bs.alive && (this.stage === 'boss' || this.stage === 'breach' || this.stage === 'entry' || this.stage === 'power')) {
       this._setStage('intel');

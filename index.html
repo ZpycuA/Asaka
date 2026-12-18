@@ -407,8 +407,8 @@ body.story-mode #outpost-status{display:none !important}
 #hit-marker{position:absolute;inset:0;opacity:0;transition:opacity 0.1s;transform-origin:50% 50%}
 #armor-hit-indicator{position:absolute;left:50%;top:50%;width:26px;height:26px;transform:translate(-50%,-50%);border:1.5px solid rgba(255,255,255,.85);border-radius:50%;display:none;align-items:center;justify-content:center;background:transparent;box-sizing:border-box;pointer-events:none}
 #armor-hit-indicator.on{display:flex}
-#armor-hit-indicator.broken{border-style:dashed;border-color:rgba(255,140,140,.95)}
-#armor-hit-icon{font-size:13px;line-height:1;text-shadow:0 1px 2px #000}
+#armor-hit-indicator.broken{border-color:transparent}
+#armor-hit-icon{width:23px;height:23px;font-size:13px;line-height:1;text-shadow:0 1px 2px #000}
 #minimap-container{position:absolute;right:12px;top:64px;width:150px;height:150px;border-radius:8px;overflow:hidden;border:2px solid rgba(100,160,220,.5);background:rgba(230,236,244,.92);z-index:25;display:none}
 body.field-mode #minimap-container{cursor:pointer}
 /* 小地图点开的大地图（切片/战区） */
@@ -1062,6 +1062,8 @@ body.field-mode #minimap-container{cursor:pointer}
   const errEl = document.getElementById('boot-error');
   
   try {
+    statusEl.textContent='01 / 03　载入 Three.js 与引擎模块';
+    barEl.style.width='8%';
     const { Engine } = await import('./src/engine.js');
     const zhCN = (await import('./src/locale/zh-CN.js')).default;
     // ★ 鲁棒性：en-US 缺失时不能导致整个游戏启动失败，回退到 zh-CN
@@ -1076,7 +1078,23 @@ body.field-mode #minimap-container{cursor:pointer}
     const { registerModes } = await import('./src/modes.js');
     const { GameApp } = await import('./src/game.js');
 
-    statusEl.textContent = '初始化引擎…'; barEl.style.width = '80%';
+    const textures=new Map();
+    const files=['assets/lobby-bg.png', 'assets/asaka-dusk.png', 'assets/safehouse.png', 'assets/cast-faces.png', 'assets/cast-faces-v2.png', 'assets/items/gear.png', 'assets/items/supplies.png', 'assets/items/light.png', 'assets/factory-floor.png',
+      'imageResourse/BuwenYe_wm.png','imageResourse/Kate_wm.png','imageResourse/Lingna_wm.png','imageResourse/NirienYukino_wm.png',
+      'assets/game-icon.svg','assets/items/shield.svg','assets/chibi/buwen.svg','assets/chibi/kate.svg','assets/chibi/lingna.svg'];
+    const progress=file=>{
+      barEl.style.width=(25+65*textures.size/files.length)+'%';
+      statusEl.textContent='02 / 03　纹理解码 '+textures.size+' / '+files.length+'　'+file;
+    };
+    progress('');
+    await Promise.all(files.map(async file=>{
+      const img=new Image();
+      img.src=file;
+      try{await img.decode();}catch{throw Error('无法读取贴图 '+file+'，请检查云端部署');}
+      textures.set(file,img);
+      if(errEl.style.display!=='block')progress(file);
+    }));
+    statusEl.textContent='03 / 03　初始化渲染器与游戏数据'; barEl.style.width='92%';
     const engine = new Engine();
     await engine.init({ canvas: document.getElementById('game-canvas'), locale: { 'zh-CN': zhCN, 'en-US': enUS }, defaultLocale: 'zh-CN' });
     
@@ -1084,6 +1102,7 @@ body.field-mode #minimap-container{cursor:pointer}
     registerModes(engine);
     
     const app = new GameApp(engine);
+    engine.textures=textures;
     engine.app = app;
     
     // 绑定启动按钮
@@ -1092,6 +1111,7 @@ body.field-mode #minimap-container{cursor:pointer}
     
     app.boot();
     app.showTitle();
+    barEl.style.width="100%";
 
     setTimeout(() => {
       document.getElementById('boot-screen').classList.remove('on');
@@ -1102,6 +1122,10 @@ body.field-mode #minimap-container{cursor:pointer}
     statusEl.textContent = '启动失败';
     errEl.style.display = 'block';
     errEl.textContent = err.stack || err.message;
+    const retry=document.createElement('button');
+    retry.textContent='重新加载';
+    retry.onclick=()=>location.reload();
+    errEl.append(retry);
   }
 })();
 </script>

@@ -23,7 +23,7 @@ export function artSpec(table,def) {
   if(!key)return null;
   const name=({s:'supplies',g:'gear',l:'light'})[key[0]];
   const index=Number(key.slice(1)),y=index>>2,x=index%4;
-  return {url:'assets/items/'+name+'.png',rect:[x*313.5,rows[name][y],313.5,rows[name][y+1]-rows[name][y]]};
+  return {url:'assets/items/'+name+'.png',rect:[x*313.5+6,rows[name][y]+6,301.5,rows[name][y+1]-rows[name][y]-12]};
 }
 
 let preview;
@@ -42,7 +42,7 @@ export function itemArt(table,def,item=null,inv=null,fallback=''){
   if(!spec)return fallback;
   const url=escapeURL(spec.url);
   const picture=spec.rect
-    ? `<svg viewBox="${spec.rect.join(' ')}" aria-hidden="true"><image href="${url}" width="1254" height="1254"/></svg>`
+    ? `<svg viewBox="${spec.rect.join(' ')}" aria-hidden="true"><svg x="${spec.rect[0]}" y="${spec.rect[1]}" width="${spec.rect[2]}" height="${spec.rect[3]}" overflow="hidden"><image x="-${spec.rect[0]}" y="-${spec.rect[1]}" href="${url}" width="1254" height="1254"/></svg></svg>`
     : `<img alt="" src="${url}">`;
   return `<span class="item-art">${picture}<span>${fallback||'◇'}</span></span>`;
 }
