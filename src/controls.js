@@ -27,9 +27,34 @@ export function bindings(map, profile) {
   const keys=profile.get('input.bindings',{}) || {};
   return Object.fromEntries(Object.entries(map).map(([id,cfg])=>[id, keys[id]?{...cfg,keys:[keys[id]]}:cfg]));
 }
+const panels={
+  'nearby-list':['附近物品',66,63,67],
+  'top-left':['任务',15,14,60],
+  'world-clock':['时间',50,5,68],
+  'bottom-left':['状态',15,79,65],
+  'training-settings-btn':['靶场设置',59,8,90]
+};
+export function placePanels(profile){
+  const saved=profile.get('input.layout',{}) || {};
+  for(const [id,[,x,y,opacity]] of Object.entries(panels)){
+    const el=document.getElementById(id);
+    if(!el)continue;
+    const point=saved[id] || [x,y,9,opacity];
+    el.style.opacity=point[3]/100;
+    if(!saved[id] && !['nearby-list','training-settings-btn'].includes(id))continue;
+    for(const [key,value] of Object.entries({left:point[0]+'%',top:point[1]+'%',right:'auto',bottom:'auto',transform:'translate(-50%,-50%)'}))
+      el.style.setProperty(key,value,'important');
+  }
+}
 export function editControls(app,map) {
+  map={...map};
+  for(const [id,[label,x,y,alpha]] of Object.entries(panels)){
+    map[id]={label,mobile:true};
+    layout[id]=[x,y,9,alpha];
+  }
   const profile=app.engine.profile;
   let points={...positions(map),...profile.get('input.layout',{})};
+  for(const id of Object.keys(points))if(!map[id]?.mobile)delete points[id];
   let keys={...profile.get('input.bindings',{})};
   const ui=document.createElement('dialog');
   ui.className='control-editor';
@@ -62,8 +87,8 @@ export function editControls(app,map) {
     const id=select.value,p=points[id];
     const cfg=bindings(map,{get:()=>keys})[id];
     assign.textContent='按键 '+(cfg.keys?.join('/')||cfg.mouse||'未设');
-    assign.disabled=id==='fire_left';
-    size.disabled=alpha.disabled=!p;
+    assign.disabled=id==='fire_left'||!!panels[id];
+    size.disabled=!p||!!panels[id];alpha.disabled=!p;
     size.value=p?.[2]??9;
     alpha.value=p?.[3]??70;
     for(const [k,b] of Object.entries(buttons)){
@@ -100,6 +125,7 @@ export function editControls(app,map) {
     profile.set('input.bindings',keys);
     app.world?._registerInputActions();
     for(const [id,b] of Object.entries(app._mobileButtons||{}))if(points[id])place(b,points[id]);
+    placePanels(profile);
     app._persistActiveSettings();
     ui.close();
   };

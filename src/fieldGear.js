@@ -11,7 +11,7 @@ export function faceCovered(yaw, dx, dz) {
 }
 
 export function fractureStage(visor) {
-  if (!visor?.max || visor.dur >= visor.max) return 0;
+  if (!visor?.max || !Number.isFinite(visor.dur) || Math.round(100*visor.dur/visor.max) >= 100) return 0;
   return visor.dur <= 0 ? 5 : Math.ceil(4*(1-visor.dur/visor.max));
 }
 

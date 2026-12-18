@@ -64,6 +64,7 @@ export class ActionProcess {
       label: opts.label || opts.id,
       duration: opts.duration || 1,
       elapsed: 0,
+      visualKind: opts.visualKind,
       cancelable: opts.cancelable !== false,
       onComplete: opts.onComplete || null,
       onCancel: opts.onCancel || null,

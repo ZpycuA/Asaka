@@ -1417,6 +1417,18 @@ _updateCouplingFX(p) {
       this._dummyInfoSig = '';
       return;
     }
+    let edit=panel.querySelector('[data-dummy-edit]');
+    if(!edit){
+      edit=document.createElement('button');
+      edit.dataset.dummyEdit='';
+      edit.className='icon-btn';
+      edit.textContent='设置此人偶';
+      panel.prepend(edit);
+    }
+    if(this._rangeDummy!==best){
+      this._rangeDummy=best;
+      edit.onclick=()=>this.engine.app._openTrainingModal(best);
+    }
     const st = best.status;
     const slotNames = { shell: '头盔壳', visor: '面罩', fiber: '纤维', plate: '插板' };
     const tableMap = { shell: 'helmetShell', visor: 'helmetVisor', fiber: 'vestFiber', plate: 'vestPlate' };

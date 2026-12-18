@@ -59,7 +59,7 @@ const CONTAINER_DEFAULTS = {
   pocket: { w: 2,  h: 2 },   // 4 格
   bag:    { w: 0,  h: 0 },   // 由 backpack 提供
   safe:   { w: 3,  h: 1 },   // 3 格
-  stash:  { w: 20, h: 10 },  // 200 格
+  stash:  { w: 20, h: 40 },  // 800 格
   loot:   { w: 8,  h: 6 },   // 搜索时的临时容器（冗余 48 格）
 };
 

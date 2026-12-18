@@ -1,3 +1,4 @@
+import {itemArt} from './itemArt.js';
 import {COMBAT} from './combat-constants.js';
 import { stowShield } from './equipment.js';
 /* ============================================================
@@ -311,10 +312,24 @@ export class BagUI {
       if (world._syncWeaponsFromInventory) world._syncWeaponsFromInventory();
       if (world._syncArmorFromInventory) world._syncArmorFromInventory();
     }
+    const selector='.bagui-wrap .bagui-item.has-item[data-uid]';
+    const motion=!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    const before=new Map();
+    if(motion)for(const el of document.querySelectorAll(selector)){
+      const id=el.dataset.uid;
+      before.set(id,[el.dataset.srcSlot,el.dataset.container,el.style.left,el.style.top,el.textContent].join('|'));
+    }
     this._renderLeft();
     this._renderRight();
     this._renderToolbar();
     this._renderDetail();
+    if(before.size)for(const el of document.querySelectorAll(selector)){
+      const state=[el.dataset.srcSlot,el.dataset.container,el.style.left,el.style.top,el.textContent].join('|');
+      if(before.get(el.dataset.uid)!==state){
+        el.animate?.([{scale:'.88',filter:'brightness(1.55)'},{scale:'1.03',offset:.64},{scale:'1',filter:'brightness(1)'}],
+          {duration:245,easing:'ease-out'});
+      }
+    }
   }
 
   _renderToolbar() {
@@ -361,6 +376,7 @@ export class BagUI {
       if (this.mode !== 'asaka' && this._sellMode) {
         const picked = this._selectedSellUids();
         const total = this._sellTotal(picked);
+        html += '<button class="bagui-sell" id="sell-all">全选</button>';
         html += `<button class="bagui-sell" id="bagui-sell-apply" ${picked.length ? '' : 'disabled'}>卖出选中 ${picked.length} 件 · ${total} cp</button>`;
         html += '<button id="bagui-sell-cancel">取消多选</button>';
       } else {
@@ -378,6 +394,14 @@ export class BagUI {
     if (sellModeBtn) sellModeBtn.onclick = () => { this._sellMode = true; this._sellSel.clear(); this.refresh(); };
     const sellCancelBtn = document.getElementById('bagui-sell-cancel');
     if (sellCancelBtn) sellCancelBtn.onclick = () => { this._sellMode = false; this._sellSel.clear(); this.refresh(); };
+    const all = document.getElementById('sell-all');
+    if(all) all.onclick=()=>{
+      this._sellSel.clear();
+      for(const [uid,item] of this.inv.items){
+        if(this.inv.parentOf.get(uid)==='c:stash' && !item.innerGrid?.items?.size && !this.inv.getDef(item)?.storyOnly)this._sellSel.add(uid);
+      }
+      this.refresh();
+    };
     const sellApplyBtn = document.getElementById('bagui-sell-apply');
     if (sellApplyBtn) sellApplyBtn.onclick = () => this._applySellSelected();
     const takeBtn = document.getElementById('bagui-take-ground');
@@ -536,7 +560,7 @@ export class BagUI {
     html += '<div class="bagui-sec"><h3>我的装备</h3><div class="bagui-grid-wrap" style="width:100%;height:auto;display:flex;flex-wrap:wrap;gap:4px;justify-content:center;background:transparent;border:none">';
     const equipList = [
   ['main', '武器一'], ['side', '武器二'], ['melee', '近战'],
-  ['helmetShell', '头盔'], ['helmetVisor', '面罩'], ['helmetEar', '耳机'],
+  ['helmetShell', '头盔'], ['helmetEar', '耳机'],
   ['vestFiber', '护甲'], // 插板/头盔配件都不单独占装备槽，而是拖进对应护具详情
   ['backpack', '背包'], ['chestRig', '胸挂'],
 ];
@@ -544,11 +568,6 @@ export class BagUI {
       html += this._equipSlotHtml(inv.equipped[slot], slot, label, inv);
     }
     html += '</div></div>';
-    if (inv === this.inv && inv.equipped.helmetVisor && !mimicLock && !world?.replayMode) {
-      html += '<div class="shield-tools" role="group" aria-label="面罩操作"><b>面罩</b>'
-        + '<button data-stow>摘下并收纳</button></div>';
-    }
-
     for (const name of ['chest', 'pocket', 'bag', 'safe']) {
       const c = inv.containers[name];
       if (!c || !c.isActive) continue;
@@ -556,7 +575,17 @@ export class BagUI {
     }
     
     el.innerHTML = html;
-    this._bindShield(el, inv.equipped.helmetVisor);
+    if(inv.equipped.helmetVisor && !inv.equipped.helmetShell){
+      const head=el.querySelector('[data-src-slot="helmetShell"]');
+      if(head){
+        const stow=document.createElement('button');
+        stow.className='bagui-btn';
+        stow.textContent='收纳头具';
+        stow.dataset.stow='';
+        head.replaceChildren(stow);
+        this._bindShield(el,inv.equipped.helmetVisor);
+      }
+    }
     this._bindItemEvents(el);
   }
 
@@ -1053,18 +1082,13 @@ export class BagUI {
   _icon(item, inv = this.inv) {
     if (!item) return '?';
     const def = inv.getDef(item);
-    if (def && def.icon) {
-      const icon = String(def.icon);
-      if (icon.startsWith('/') || icon.startsWith('http') || icon.startsWith('data:')) {
-        return `<img src="${this._esc(icon)}" alt="" style="width:100%;height:100%;object-fit:contain">`;
-      }
-      return icon;
-    }
-    return {
+    const fallback = {
       weapons: '🔫', ammo: '🔸', cons: '💊', nade: '💣', attach: '⚙', valuable: '💎', valuables: '💎', medical: '🩹',
       battery: '🔋', helmetShell: '⛑', helmetVisor: '🕶', helmetEar: '🎧', helmetMount: '🌡',
       vestFiber: '🦺', vestPlate: '🛡', backpack: '🎒', chestRig: '🧥'
+      ,keycards:'💳',melee:'🔪'
     }[item.table] || '?';
+    return itemArt(item.table,def,item,inv,def?.icon && !/[/:]/.test(def.icon)?this._esc(def.icon):fallback);
   }
 
   _ownerLabel(id){
@@ -1443,17 +1467,17 @@ else if (item.table === 'helmetShell') targetSlot = 'helmetShell';
 
   _roundGrid(inv, queue, cap, label, uid, editable) {
     if (!cap) return '';
-    let html = `<div class="bagui-attach-title">${label} · ${queue.length}/${cap} · 左上为下一发</div><div class="round-grid">`;
-    for (let i = 0; i < cap; i++) {
-      const id = queue[i];
-      const def = id && inv.resolveLoadedDef(id);
-      const name = id ? this._esc(def ? this.engine.i18n.t(def.name) : id) : '';
-      if (id && editable) {
-        html += `<button type="button" class="filled" data-round="${i}" data-uid="${uid}" data-ammo="${this._esc(id)}" title="${i+1} ${name}">${name}</button>`;
-      } else {
-        html += `<span title="${i+1} ${name}" class="${id ? 'filled' : ''}">${name || i+1}</span>`;
-      }
+    let html = `<div class="bagui-attach-title">${label} · ${queue.length}/${cap} · 左上为下一发</div><div class="bagui-grid-wrap round-grid">`;
+    for(let i=0;i<queue.length;){
+      const id=queue[i], def=inv.resolveLoadedDef(id);
+      let end=i+1;
+      while(end<queue.length && queue[end]===id)end++;
+      const name=this._esc(def?this.engine.i18n.t(def.name):id);
+      const attrs=editable?`data-round="${i}" data-count="${end-i}" data-ammo="${this._esc(id)}"`:'disabled';
+      html+=`<button type="button" class="bagui-item filled" style="position:relative" data-rarity="${def?.rarity||'L0'}" ${attrs} title="${i+1}–${end} ${name}">${itemArt(id.startsWith("nade:")?"nade":"ammo",def)}${name}<b>×${end-i}</b></button>`;
+      i=end;
     }
+    for(let i=queue.length;i<cap;i++)html+='<span></span>';
     return html + '</div>'+(editable && queue.length?'<div class="round-tools">点选首尾，拖至背包 <button class="bagui-btn" data-round-target="bag">取出</button> <button class="bagui-btn" data-round-target="ground">丢弃</button></div>':'');
   }
 
@@ -1471,8 +1495,8 @@ else if (item.table === 'helmetShell') targetSlot = 'helmetShell';
       const related=item?.attachments?.mag || inv.parentOf.get(uid);
       if(!item || inv!==this.inv || inv.isMimicItem(uid) || (w?.running && (target==='stash' || w.isItemLocked?.(uid) || w.isItemLocked?.(related) ||
         ['reload','loadmag','unload'].some(k=>w.actionProcess?.isRunning(k)))))return this._toast('暂时无法取弹');
-      const expected=cells.slice(lo,hi+1).map(c=>c.dataset.ammo);
-      const ok=inv.takeRounds(uid,lo,expected,target,specs=>{
+      const expected=cells.slice(lo,hi+1).flatMap(c=>Array(+c.dataset.count).fill(c.dataset.ammo));
+      const ok=inv.takeRounds(uid,+cells[lo].dataset.round,expected,target,specs=>{
         if(!w?.running || !w.player?.alive || w.replayMode || inv.isMimicItem(uid))return false;
         for(let id=uid;id && inv.items.has(id);id=inv.parentOf.get(id)){
           if(['c:safe','c:stash'].includes(inv.parentOf.get(id)))return false;
@@ -1578,11 +1602,12 @@ else if (item.table === 'helmetShell') targetSlot = 'helmetShell';
       ? Math.round(kineticEnergy(def.massG, def.v0)) + ' J'
       : rarity;
     let html = `<div class="bagui-detail-title"><span>${this._esc(displayName)}</span><span class="bagui-rarity-tag r-${rarity}">${this._esc(titleTag)}</span></div>`;
+    html+='<div class="art-inspect">'+this._icon(item,inv)+'</div>';
     if (item.belongsTo) {
       html += `<div style="color:#9fd8ff">归属：<b>${this._esc(this._ownerLabel(item.belongsTo))}</b>${item.looted ? ' · 刚缴获（未入仓）' : ''}</div>`;
     }
 
-    if (def.desc) {
+    if (def.desc && item.table!=='ammo') {
       html += `<div class="bagui-desc">${this._esc(this.engine.i18n.t(def.desc))}</div>`;
     }
     if (item.category) {
@@ -1618,9 +1643,8 @@ else if (item.table === 'helmetShell') targetSlot = 'helmetShell';
     }
     // ★ 护甲等级直接从当前物品 def 读取，避免“换了不同等级纤维/插板后详情仍是旧等级”的观感
     if(item.table==='ammo'){
-      const effects=['穿甲 '+((def.pen??0)+(def.impulse??0)),def.tracer?'曳光':null,def.burn?'引燃 · '+def.burnLevel+' 级':null,
-        def.glassfiber?'玻纤滞留 · 疼痛 · 护具磨损 '+def.fiberArmorDamage:null,def.pellets===1?'独头弹':null].filter(Boolean);
-      html+='<div class="ammo-effects"><svg width="12" height="16" viewBox="0 0 12 16" fill="currentColor"><path d="M4 6V3L6 0l2 3v3H4ZM3 7h6v7H3zm0 8h6v1H3z"/></svg> '+this._esc(effects.join(' · '))+'</div>';
+      const effects=[def.tracer?'曳光':null,def.burn?'引燃':null,def.glassfiber?'玻纤滞留 · 疼痛 · 护具磨损':null].filter(Boolean);
+      if(effects.length)html+='<div class="ammo-effects"><svg width="12" height="16" viewBox="0 0 12 16" fill="currentColor"><path d="M4 6V3L6 0l2 3v3H4ZM3 7h6v7H3zm0 8h6v1H3z"/></svg> '+this._esc(effects.join(' · '))+'</div>';
     }
     if (def.armorLv) {
       const red=inv.content.get('armor','lv'+def.armorLv)?.red;
@@ -1765,6 +1789,7 @@ else if (item.table === 'helmetShell') targetSlot = 'helmetShell';
           <span style="color:#8fb0c8">弹头质量</span><span>${def.massG || '—'} g</span>
           <span style="color:#8fb0c8">枪口初速</span><b>${def.v0 || '—'} m/s</b>
           <span style="color:#8fb0c8">枪口动能</span><b style="color:#ffe08a">${card.muzzleEnergy ? fmtE(card.muzzleEnergy) : '—'}</b>
+          <span style="color:#8fb0c8">侵彻深度</span><span>${def.penMM ?? "—"} mm</span>
           <span style="color:#8fb0c8">弹道系数</span><span>G1 BC ${def.bcG1 !== undefined ? def.bcG1 : '—'}</span>
 
         </div>`;
@@ -1870,20 +1895,6 @@ else if (item.table === 'helmetShell') targetSlot = 'helmetShell';
       if (groups.length === 0) {
         html += `<div style="color:#6f8fae;font-size:10px">弹匣为空</div>`;
       } else {
-        html += `<div class="bagui-ammo-chain">`;
-        for (const g of groups) {
-          const ad = inv.resolveLoadedDef ? inv.resolveLoadedDef(g.ammoId) : inv.content.get('ammo', g.ammoId);
-          const an = ad ? this.engine.i18n.t(ad.name) : g.ammoId;
-          html += `<div class="bagui-ammo-chain-row">
-            <span class="bagui-ammo-chain-name">▮ ${this._esc(an)} <b>×${g.count}</b></span>
-            <span style="display:flex;gap:3px">`;
-          if (canDirect) {
-            html += `<button class="bagui-btn bagui-mini" data-action="unload-one" data-uid="${uid}" data-ammo="${this._esc(g.ammoId)}">取 1</button>
-              <button class="bagui-btn bagui-mini" data-action="unload-type" data-uid="${uid}" data-ammo="${this._esc(g.ammoId)}">全取</button>`;
-          }
-          html += `</span></div>`;
-        }
-        html += `</div>`;
         html += `<div style="display:flex;gap:4px;flex-wrap:wrap">`;
         if (canDirect) html += `<button class="bagui-btn bagui-mini" data-action="unload-all" data-uid="${uid}">全部取出</button>`;
         if (isReloading && inv === this.inv) html += `<span style="color:#ffd93d;font-size:10px;align-self:center">换弹中…</span>`;
@@ -2009,27 +2020,9 @@ else if (item.table === 'helmetShell') targetSlot = 'helmetShell';
       const ownerUid = inv.parentOf ? inv.parentOf.get(uid) : null;
       const owner = ownerUid ? inv.items.get(ownerUid) : null;
       const ownerDef = owner ? inv.getDef(owner) : null;
-      const totals=new Map();
-      for(const id of queue)totals.set(id,(totals.get(id)||0)+1);
-      const groups=Array.from(totals,([id,count])=>({id,count}));
       html += `<div class="bagui-attach-title">弹匣 · ${this._esc(def.caliber || '—')} · 容量 ${cap}</div>`;
       html += `<div style="display:flex;justify-content:space-between;width:100%"><span>已装：<b>${queue.length}</b> / ${cap}</span>${ownerDef ? `<span style="color:#8fb0c8">装在 ${this._esc(this.engine.i18n.t(ownerDef.name))}</span>` : '<span style="color:#6f8fae">未安装</span>'}</div>`;
       if (locked) html += `<div style="color:#ffd93d;font-size:9px">🔒 正在压弹：弹匣与弹药已锁定，完成或中断后才能移动</div>`;
-      if (!groups.length) {
-        html += `<div style="color:#6f8fae;font-size:10px">空弹匣</div>`;
-      } else {
-        html += `<div class="bagui-ammo-chain">`;
-        for (const g of groups) {
-          const ad = inv.resolveLoadedDef ? inv.resolveLoadedDef(g.id) : inv.content.get('ammo', g.id);
-          const an = ad ? this.engine.i18n.t(ad.name) : g.id;
-          html += `<div class="bagui-ammo-chain-row"><span class="bagui-ammo-chain-name">▮ ${this._esc(an)} <b>×${g.count}</b></span>`;
-          if (inv === this.inv && !locked) {
-            html += `<span style="display:flex;gap:3px"><button class="bagui-btn bagui-mini" data-action="unload-one" data-uid="${uid}" data-ammo="${this._esc(g.id)}">退 1</button><button class="bagui-btn bagui-mini" data-action="unload-type" data-uid="${uid}" data-ammo="${this._esc(g.id)}">全退</button></span>`;
-          }
-          html += `</div>`;
-        }
-        html += `</div>`;
-      }
       if (inv === this.inv && !locked) {
         const avail = inv.listAmmoByCaliber(def.caliber);
         html += `<div class="bagui-attach-title">压入散装子弹 · ${this._esc(def.caliber || '—')}</div>`;
@@ -2132,7 +2125,7 @@ else if (item.table === 'helmetShell') targetSlot = 'helmetShell';
     }
 
     const own = inv === this.inv && !this._lootTarget;
-    if (inv === this.inv && inv.equipped.helmetVisor === uid && !world?.player?._mimicLock && !world?.replayMode) {
+    if (inv === this.inv && inv.equipped.helmetVisor && (inv.equipped.helmetShell===uid || inv.equipped.helmetVisor===uid) && !world?.player?._mimicLock && !world?.replayMode) {
       html += '<button class="bagui-btn" data-stow>摘下面罩并收纳</button>';
 
     }
@@ -2148,7 +2141,7 @@ else if (item.table === 'helmetShell') targetSlot = 'helmetShell';
       html += '</div>';
     }
     el.innerHTML = html;
-    this._bindShield(el, uid);
+    this._bindShield(el, inv.equipped.helmetVisor);
     el.querySelectorAll('[data-owner]').forEach(btn => btn.onclick = () => {
       if (!world.peaceful || this.engine.app.world !== world || !inv.items.has(uid)) return;
       item.belongsTo = btn.dataset.owner;

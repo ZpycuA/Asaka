@@ -18,7 +18,7 @@ export class MarketSystem {
 
   generatePrices() {
     const content = this.engine.content;
-    const tables = ['weapons', 'ammo', 'melee', 'nade', 'attach', 'helmetShell', 'helmetVisor', 'helmetEar', 'helmetMount', 'vestFiber', 'vestPlate', 'backpack', 'chestRig', 'valuables', 'medical'];
+    const tables = ['weapons', 'ammo', 'melee', 'nade', 'attach', 'helmetShell', 'helmetVisor', 'helmetEar', 'helmetMount', 'vestFiber', 'vestPlate', 'battery', 'backpack', 'chestRig', 'valuables', 'medical'];
     // 稀有度既代表工艺成本，也代表流通量：越稀有越贵，但仍有稳定的小幅浮动。
     const rarityMul = { L0: 0.88, L1: 0.94, L2: 1.0, L3: 1.08, L4: 1.22, L5: 1.4, INC: 2.2 };
     for (const t of tables) {
@@ -37,7 +37,14 @@ export class MarketSystem {
     return this.prices[`${table}:${id}`] || 0;
   }
 
-  buy(table, id, qty = 1) {
+  packSize(table, id) {
+    const def = this.engine.content.get(table, id);
+    return table === 'ammo' ? Math.min(30, def?.stackLimit || 30) : 1;
+  }
+
+  buy(table, id, packs = 1) {
+    const qty = this.packSize(table,id) * packs;
+    if (!Number.isSafeInteger(qty) || packs !== 1 || !this.getPrice(table,id)) return {ok:false,reason:'无效商品或数量'};
     const def = this.engine.content.get(table, id);
     if (!def || def.storyOnly) return { ok: false, reason: '剧情物品不能购买' };
     const price = this.getPrice(table, id) * qty;

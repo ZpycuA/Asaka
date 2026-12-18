@@ -1783,7 +1783,7 @@ body.field-mode #minimap-container::after{content:'点开地图';position:absolu
     // 档案桌上的金库卡：有实体、有光，一眼能看见；已取走就不再摆。
     const flags = (this.app && this.app.asakaSave && this.app.asakaSave.data.flags) || {};
     if (!flags.bank_vault_card_taken) {
-      const card = new THREE.Mesh(
+      const card = this.world?._makeAccessCard?.(true) || new THREE.Mesh(
         new THREE.BoxGeometry(0.34, 0.04, 0.22),
         new THREE.MeshBasicMaterial({ color: 0x8fe0ff })
       );

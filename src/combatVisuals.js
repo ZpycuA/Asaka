@@ -1,18 +1,49 @@
 // Both character rigs use the same local wrist origin. Meshes follow their parent joints.
-export function glove(T,side){
+// Wrist local axes match the existing character and viewmodel mounts.
+export function glove(T,side,detailed=false){
   const hand=new T.Group();
-  const mat=new T.MeshStandardMaterial({color:0x353936,roughness:.91});
-  function part(x,y,z,w,h,d,tilt=0){
-    const piece=new T.Mesh(new T.BoxGeometry(w,h,d),mat);
-    piece.position.set(x,y,z);
-    piece.rotation.z=tilt;
-    hand.add(piece);
-    return piece;
+  const fabric=new T.MeshStandardMaterial({color:0x505344,roughness:.92});
+  const pad=new T.MeshStandardMaterial({color:0x202529,roughness:.68});
+  const trim=new T.MeshStandardMaterial({color:0x998866,roughness:.71});
+  const sphere=new T.SphereGeometry(1,detailed?12:7,detailed?9:5);
+  const cube=new T.BoxGeometry(1,1,1);
+  function piece(parent,geo,mat,x,y,z,w,h,d){
+    const m=new T.Mesh(geo,mat);
+    m.position.set(x,y,z);m.scale.set(w,h,d);parent.add(m);
+    return m;
   }
-  part(0,0,0,.05,.095,.091);
-  part(-side*.026,.032,-.031,.039,.032,.071,side*.55);
-  for(let i=0;i<4;i++)part(-side*.034,.03-.022*i,-.043,.064-.005*i,.019,.03,side*.09);
-  part(side*.006,-.012,.087,.07,.081,.11);
+  piece(hand,sphere,fabric,0,0,0,.032,.054,.064);
+  piece(hand,sphere,pad,side*.018,.003,-.012,.019,.049,.041);
+  piece(hand,sphere,fabric,-side*.024,.035,-.014,.024,.02,.042).rotation.y=side*.66;
+  piece(hand,sphere,pad,-side*.045,.041,-.036,.015,.015,.021).rotation.y=side*.78;
+  piece(hand,sphere,fabric,0,-.004,.067,.037,.045,.05);
+  piece(hand,cube,pad,side*.003,0,.06,.074,.083,.026);
+  if(detailed){
+    piece(hand,cube,trim,side*.041,.005,.06,.003,.029,.012);
+    for(let i=0;i<3;i++)piece(hand,cube,trim,side*.033,-.018+.017*i,.012,.004,.009,.002);
+  }
+  hand.userData.fingers=[];
+  for(let i=0;i<4;i++){
+    const base=new T.Group();
+    base.position.set(0,.033-i*.022,-.038+Math.abs(i-1)*.004);
+    hand.add(base);
+    const len=[.036,.04,.037,.032][i];
+    piece(base,sphere,fabric,0,0,-len*.4,.014,.0125,len*.76);
+    if(detailed)piece(base,sphere,pad,side*.01,0,-.006,.009,.011,.015);
+    const tip=new T.Group();
+    tip.position.z=-len*.91;
+    base.add(tip);
+    piece(tip,sphere,pad,0,0,-len*.42,.012,.011,len*.67);
+    hand.userData.fingers.push([base,tip]);
+  }
+  hand.userData.curl=(grip,trigger=0)=>{
+    hand.userData.fingers.forEach(([base,tip],i)=>{
+      const amount=i===0?grip*(.68+trigger*.32):grip;
+      base.rotation.y=side*(.08+amount*(1.04+.065*i));
+      tip.rotation.y=side*(.11+amount*1.22);
+    });
+  };
+  hand.userData.curl(1);
   return hand;
 }
 

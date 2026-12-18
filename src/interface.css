@@ -188,15 +188,56 @@ body:has(.mobile-ui) {
 body:has(#game-screen.mobile-ui) #device-panel{top:30%!important;bottom:auto;max-height:24vh;max-width:12vw;right:1%!important}
 #mobile-controls .mobile-btn{align-items:center;justify-content:center;background:rgba(15,20,24,.45)!important;border-color:#ffffff99!important}
 #mobile-controls .mobile-btn:active{background:#ffffff4d!important}
-.control-editor,.action-wheel{margin:auto;background:#111820dc;border:1px solid #89949a;color:white}
+.control-editor{margin:auto;background:#111820dc;border:1px solid #89949a;color:white}
 .control-editor{width:100vw;height:100dvh;max-width:none;max-height:none;border:none}
 .control-editor section{position:absolute;top:42%;left:50%;transform:translate(-50%,-50%);display:flex;flex-wrap:wrap;justify-content:center;width:min(36vw,400px);background:#202933dd;gap:5px;padding:6px;font-size:12px}
 .control-editor input{width:10vw;vertical-align:middle}
-.control-editor button,.control-editor select,.action-wheel button{padding:5px;background:#202933;color:white;border:1px solid #aaa;border-radius:5px}
-.action-wheel{width:min(80vmin,350px);aspect-ratio:1;border-radius:50%}
-.action-wheel button{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);white-space:nowrap}
+.control-editor button,.control-editor select{padding:5px;background:#202933;color:white;border:1px solid #aaa;border-radius:5px}
 .combat-notices,.air-label{position:absolute;color:#f1f4f5aa;text-shadow:0 1px 3px #101010;pointer-events:none;font:12px/1.55 sans-serif}
 .combat-notices{bottom:29%;left:36%;max-width:29%}
 .air-label{top:55%;left:50%;transform:translateX(-50%)}
 .round-grid button{touch-action:none}
 .round-grid button.chosen{outline:2px solid white;outline-offset:-3px}
+
+#market-list{display:grid;grid-template-columns:clamp(116px,21%,210px) 1fr;gap:2%;height:68vh;overflow:hidden;background:linear-gradient(115deg,#10191d,#23313b);padding:12px}
+#market-list nav,#market-list section{overflow:auto;min-height:0}
+#market-list nav button,#market-list .market-buy{display:block;position:relative;width:100%;border-radius:0;background:#ffffff04;color:#cbd4d8;border:1px solid #bacad130;text-align:left;padding:12px;margin-bottom:6px}
+#market-list nav b{float:right}
+#market-list [data-cal]{font-size:12px;padding-left:16px;margin:0;border-color:transparent}
+#market-list nav [aria-pressed=true],#market-list button:hover{background:#d0dce421;border-color:#cbd4d8}
+#market-list section{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;align-content:start}
+#market-list .market-buy{height:clamp(110px,18vh,168px);padding:0;margin:0;background:linear-gradient(140deg,#ffffff04,#ffffff0b);border:0;border-bottom:1px solid #a7bcc642}
+#market-list .market-buy:hover{outline:1px solid #bdcacf;outline-offset:-1px}
+#market-list .market-buy span,#market-list small,#market-list strong{position:absolute;left:5px;top:4px;font-size:clamp(10px,1.25vw,15px);background:#425567;padding:0 3px}
+#market-list small,#market-list strong{background:none;top:auto;bottom:4px;font-size:11px}
+#market-list strong{left:auto;right:5px;font-weight:500}
+@media(max-width:760px){#market-list section{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:500px){#market-list section{grid-template-columns:1fr}}
+.bagui-grid-wrap.round-grid{grid-template-columns:repeat(auto-fill,minmax(60px,1fr));gap:1px;background:#0a121ccc}
+.round-grid .bagui-item.filled,.round-grid>span{width:100%;height:60px;border-radius:0;font-size:10px;white-space:normal;line-height:1.2}
+
+#market-modal .modal-box{width:min(96vw,1100px);max-width:96vw}
+#hud #nearby-list{width:clamp(110px,17vw,198px);max-height:20vh;overflow:auto;pointer-events:auto;z-index:65}
+#hud #nearby-list:empty{pointer-events:none}
+#hud #nearby-list .nb-item{background:#0d182b99;min-height:34px}
+#hud.training-mode #training-settings-btn{z-index:99!important;pointer-events:auto;white-space:nowrap}
+#game-screen #training-modal{z-index:520!important}
+#hud.training-mode #dummy-info-panel{top:32%!important;left:2%!important;pointer-events:auto!important;z-index:70!important;max-height:45vh!important}
+
+#game-screen.mobile-ui #hud.training-mode{z-index:36}
+#hud.training-mode #nearby-list:not(:empty){display:flex}
+#range-quick{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+#range-quick select{background:#18232e;color:#eef3f7;min-height:36px}
+#hud #world-clock{opacity:.68}
+#market-list .market-buy small{font-weight:400}
+
+.item-art{display:inline-grid;width:100%;height:100%;place-items:center;vertical-align:middle;pointer-events:none}
+.item-art>svg,.item-art>img{width:100%;height:100%;max-height:100%;min-width:0;min-height:0;object-fit:contain;filter:drop-shadow(1px 3px 2px #0006)}
+.item-art>span,.item-art.missing>:first-child{display:none}
+.item-art.missing>span{display:inline}
+.bagui-item .bagui-item-icon:has(.item-art){width:94%;height:78%;top:47%}
+.art-inspect{height:clamp(65px,14vh,124px);width:100%;text-align:center;background:radial-gradient(ellipse,#33465370,transparent 70%)}
+.shop-art{position:absolute;inset:19% 6% 16%}
+#market-list .market-buy .item-art{position:static;padding:0;background:none}
+.round-grid .item-art{width:25px;height:21px}
+.nw-icon .item-art{width:32px;height:32px}

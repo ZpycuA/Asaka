@@ -1,11 +1,15 @@
+import {carriedCard} from './interactions.js';
+import {fitSleeve,updateSleeve,fitProps,fitMechanism,poseHands,isHandling,cardModel} from './handRig.js';
+import {itemArt,setModelPreview} from './itemArt.js';
+import {modelPreview} from './modelPreview.js';
 import { glove, CombatParticles } from './combatVisuals.js';
-import { bindings, editControls, positions, place } from './controls.js';
+import { bindings, editControls, positions, place, placePanels } from './controls.js';
 import {actorFrame, replayPair, replayAngle, replayWindow} from './replay.js';
 import {startMove, advanceMove} from './stance.js';
 import {spawnIdentity, faceCovered, fractureStage, cracks} from './fieldGear.js';
 import { faceOf } from './gallery.js';
 import { finish, inspectPose, reloadPose, resetProp } from './viewPose.js';
-import { enamel, prism } from './propArt.js';
+import { enamel, prism, furniture, magazine } from './propArt.js';
 import { syncPulse, tryPulse, renderPulse, samplePulse } from './resonance.js';
 /* ============================================================
    LaiAsaka Engine · Game Layer
@@ -160,12 +164,12 @@ const ACTION_MAP = {
     label: '交互',
     // ★ 交互键原来和开火键有 14px 重叠：手指落在边缘会同时触发“开门”和“开火”。
     //   右移后与救治键、开火键都留出间隙。
-    mobile: { right: '140px', bottom: '176px', size: 52, color: 'rgba(120,220,255,.3)', border: 'rgba(150,235,255,.75)', mode: 'click' },
+
   },
   protectL1:    { keys: ['['], label: '防护 L1' },
 protectL2:    { keys: [']'], label: '防护 L2' },
 protectL3:    { keys: ['\\'], label: '防护 L3' },
-hazardAction:{ mobile:{mode:'click'}, keys: ['k'], label: '拔除/灭火' },
+hazardAction:{ keys: ['k'], label: '拔除/灭火' },
   tailStrike: {
     keys: ['m'],
     label: '尾击',
@@ -219,12 +223,12 @@ hazardAction:{ mobile:{mode:'click'}, keys: ['k'], label: '拔除/灭火' },
   laserToggle: {
     keys: ['home'],
     label: '激光指示器',
-    mobile: { left: '20px', bottom: '348px', size: 44, color: 'rgba(255,80,80,.3)', border: 'rgba(255,130,130,.75)', mode: 'click' },
+
   },
   lightToggle: {
     keys: ['end'],
     label: '战术灯',
-    mobile: { left: '74px', bottom: '348px', size: 44, color: 'rgba(255,230,140,.3)', border: 'rgba(255,245,180,.8)', mode: 'click' },
+
   },
    weaponSlot1: { keys: ['1'], label: '武器一' },
 weaponSlot2: { keys: ['2'], label: '武器二' },
@@ -770,10 +774,9 @@ class EntityStatus {
     // 3. 其余效果倒计时（bleeding 由伤口驱动，不在这里扣减）
     const expiredStim = [];
     for (const [id, eff] of this.effects) {
-      if (id === 'bleeding') continue;
+      if (id === 'bleeding' || id==='burning') continue;
       eff.duration -= dt;
       if (eff.duration <= 0) {
-        if (id === 'burning') this.burningParts = {};
         if (id === 'stimulant') expiredStim.push(eff);
         this.effects.delete(id);
       }
@@ -5011,6 +5014,13 @@ if (!this.engine.renderer.scene.children.includes(this.engine.renderer.camera)) 
     }
   }
 
+  _makeAccessCard(bank) {
+    const card=cardModel(bank);
+    card.scale.setScalar(2.25);
+    card.rotation.set(-Math.PI/2,0,.21);
+    return card;
+  }
+
   _ensureViewmodel() {
     this._populateViewmodel(this.player);
   }
@@ -5020,7 +5030,7 @@ if (!this.engine.renderer.scene.children.includes(this.engine.renderer.camera)) 
     const w = p.activeWeapon;
     const def = w && w.def;
     const mods = (w && w.mods && Array.isArray(w.mods.list)) ? w.mods.list : [];
-    const modIds = mods.map(m => (m.def && m.def.id) || '').join(',');
+    const modIds = mods.map(m => m.slot+'='+(m.def?.id||'')).join(',');
     const key = def ? (def.id + '|' + modIds + '|' + (w.magCap || 0)) : 'fist';
     if (p._vmKey === key) return;
     p._vmKey = key;
@@ -5030,21 +5040,30 @@ if (!this.engine.renderer.scene.children.includes(this.engine.renderer.camera)) 
 
     const g = p.weaponGroup;
     this._clearViewmodel(g);
-    const left=glove(THREE,-1), right=glove(THREE,1);
+    const left=p.portrait?new THREE.Group():glove(THREE,-1,true);
+    const right=p.portrait?new THREE.Group():glove(THREE,1,true);
     p._grip=left;
-    g.add(left,right);
+    p._triggerHand=right;
+    p._mechanism=null;
+    if(!p.portrait){
+      g.add(left,right);
+      fitProps(p);
+      left.scale.setScalar(1.14);
+      right.scale.setScalar(1.14);
+    }
     left.position.set(-.12,-.055,-.28);
     right.position.set(.047,-.095,-.275);
     right.rotation.x=.32;
+    right.userData.rest=right.position.clone();
     left.userData.rest=left.position.clone();
     p._vmRecoil = 0;
     p._muzzleFlash = null;
     p._muzzleLight = null;
     g.rotation.set(0, 0, 0);
-    if (!def || w.isFist) { g.visible = !p._controllingDrone; return; }
+    if (!def || w.isFist) { p._finish=null; g.visible = !p._controllingDrone; return; }
     g.visible = !p._controllingDrone;
 
-    const cls = AISystem._weaponClass(def);
+    const cls = ({rev357:'pistol',smg45:'smg',mk18:'smg',vss9:'rifle'})[def.id] || AISystem._weaponClass(def);
     p._finish = finish(def.id || w.defId,cls);
     const baseColor = (typeof def.color === 'number') ? def.color : 0x2b3542;
     const metal = this._viewmodelMaterial(baseColor, 0.62, 0.36);
@@ -5088,6 +5107,7 @@ if (!this.engine.renderer.scene.children.includes(this.engine.renderer.camera)) 
     // 近战：刀身 + 护手 + 刀柄，不再显示一把“枪”
     if (def.melee) {
       right.position.set(.028,-.01,-.015);
+      right.userData.rest.copy(right.position);
       right.rotation.x=0;
       left.position.set(-.32,-.02,-.18);
       left.userData.rest.copy(left.position);
@@ -5112,10 +5132,16 @@ if (!this.engine.renderer.scene.children.includes(this.engine.renderer.camera)) 
     }[cls] || { len: 0.44, bar: 0.28, bodyH: 0.115, bodyW: 0.088, stock: true, stockLen: 0.20, magH: 0.15, hand: 0.24 };
 
     const bodyBack = -0.22;
+    right.position.set(.044,-cfg.bodyH*.5-.07,bodyBack+.022);
+    right.userData.rest.copy(right.position);
     const bodyFront = bodyBack - cfg.len;
     const bodyCenter = (bodyBack + bodyFront) / 2;
     left.position.set(-cfg.bodyW*.55,-cfg.bodyH*.42,bodyFront+cfg.hand*.5);
     left.userData.rest.copy(left.position);
+    if(cls==='pistol'){
+      left.position.set(-.039,-.097,bodyBack-.018);
+      left.userData.rest.copy(left.position);
+    }
     left.rotation.z=1.05;
 
     if (cfg.tube) {
@@ -5132,13 +5158,16 @@ if (!this.engine.renderer.scene.children.includes(this.engine.renderer.camera)) 
       // 护木
       addBox(accent, cfg.bodyW * 0.92, cfg.bodyH * 0.55, cfg.hand, 0, -0.004, bodyFront + cfg.hand / 2);
       // 弹匣
-      if (cfg.magH > 0) {
-        const magH = cfg.magH * (magMod ? 1.35 : 1);
-        p._vmPart = addBox(dark, cfg.bodyW * 0.62, magH, 0.075, 0, -cfg.bodyH / 2 - magH / 2 + 0.02, bodyCenter + 0.02);
+      if (cls!=='pistol' && cfg.magH > 0 && (!def.feed || def.feed==='mag') && (magMod || !w.item)) {
+        const magH = cfg.magH * Math.min(1.65,Math.max(.78,(magMod?.def.capacity||def.mag)/def.mag));
+        p._vmPart=magazine(g,def,magMod,magH,bodyBack,-cfg.bodyH/2,dark,accent);
         p._vmPart.userData.restY = p._vmPart.position.y;
       }
       // 枪托：自带的托 + 玩家装的枪托配件（外观叠加，不代表两把托）
-      if (cfg.stock) addBox(accent, cfg.bodyW * 0.8, cfg.bodyH * 0.72, cfg.stockLen, 0, -0.01, bodyBack + cfg.stockLen / 2 - 0.02);
+      if(cls==='pistol' && magMod){
+        p._vmPart=addBox(dark,.054,.024,.068,0,-.191,bodyBack+.005);
+        p._vmPart.userData.restY=p._vmPart.position.y;
+      }
       if (stockMod) {
         const sl = stockMod.def.stats && stockMod.def.stats.recoilMul < 0.85 ? 0.26 : 0.2;
         addBox(dark, cfg.bodyW * 0.86, cfg.bodyH * 0.7, sl, 0, -0.012, bodyBack + sl / 2 - 0.02);
@@ -5147,7 +5176,7 @@ if (!this.engine.renderer.scene.children.includes(this.engine.renderer.camera)) 
       // 枪口配重贴片：套在枪管前段的薄环
       if (patchMod) addCyl(dark, 0.026, 0.026, 0.06, 0, 0.022, bodyFront - cfg.bar * 0.35, 10, true);
       // 泵动霰弹枪的护木
-      if (cfg.pump) addBox(dark, cfg.bodyW * 1.02, cfg.bodyH * 0.5, 0.16, 0, -0.02, bodyFront + 0.16);
+      fitMechanism(p,def,cfg,bodyFront,bodyCenter,dark,metal);
       // 两脚架
       if (cfg.bipod) {
         addBox(dark, 0.018, 0.16, 0.02, -0.05, -0.12, bodyFront + 0.10, 0.28);
@@ -5156,7 +5185,7 @@ if (!this.engine.renderer.scene.children.includes(this.engine.renderer.camera)) 
     }
 
     // 握把（始终保留）
-    addBox(dark, 0.052, 0.15, 0.07, 0, -cfg.bodyH / 2 - 0.075, bodyBack + 0.06, -0.26);
+    furniture(g,def,cfg,bodyFront,bodyBack,metal,dark,accent);
 
     // 瞄具：有 sight 装镜，没有就机瞄
     if (sight) {
@@ -5165,7 +5194,9 @@ if (!this.engine.renderer.scene.children.includes(this.engine.renderer.camera)) 
       addCyl(dark, 0.036, 0.036, scopeLen, 0, cfg.bodyH / 2 + 0.075, bodyCenter - 0.02, 12, true);
       addCyl(dark, 0.044, 0.044, 0.03, 0, cfg.bodyH / 2 + 0.075, bodyCenter - 0.02 - scopeLen / 2, 12, true);
       addCyl(lensMat, 0.031, 0.031, 0.006, 0, cfg.bodyH / 2 + 0.075, bodyCenter - 0.02 - scopeLen / 2 - 0.017, 12);
-      addBox(dark, 0.022, 0.045, 0.035, 0, cfg.bodyH / 2 + 0.04, bodyCenter - 0.02 - scopeLen / 2 + 0.05);
+      addBox(dark,.051,.044,.091,0,cfg.bodyH/2+.044,bodyCenter-.02);
+      for(const z of [-1,1])addCyl(accent,.039,.039,.012,0,cfg.bodyH/2+.075,bodyCenter-.02+z*scopeLen*.27,14,true);
+      addBox(accent,.036,.023,.035,0,cfg.bodyH/2+.116,bodyCenter-.02);
       // ★ 遮光罩：套在倍镜物镜端的一小段开口圆筒，外观上直接可见
       if (hoodMod && sight.def.stats && sight.def.stats.zoom >= 2) {
         addCyl(dark, 0.050, 0.050, 0.10, 0, cfg.bodyH / 2 + 0.075, bodyCenter - 0.02 - scopeLen / 2 - 0.045, 12, true);
@@ -5210,7 +5241,11 @@ if (!this.engine.renderer.scene.children.includes(this.engine.renderer.camera)) 
 
     // 握把/战术配件：前握把、激光、战术灯
     if (gripMod) {
-      addBox(dark, 0.042, 0.10, 0.05, 0, -cfg.bodyH / 2 - 0.10, bodyFront + cfg.hand * 0.52, 0.10);
+      addBox(dark,.051,.139,.055,0,-cfg.bodyH/2-.052,bodyFront+cfg.hand*.52,.12);
+      if(!cfg.pump){
+        left.position.set(-.04,-cfg.bodyH/2-.061,bodyFront+cfg.hand*.52);
+        left.userData.rest.copy(left.position);
+      }
     }
     if (laserMod) {
       addBox(dark, 0.034, 0.034, 0.06, 0.062, 0.01, bodyFront + 0.10);
@@ -6722,7 +6757,7 @@ _configureTrainingDummy(enemy) {
   enemy._dummyRetarget = 0;
   enemy._dummyPhase = undefined;
   enemy.status.painkillerDoses = [];
-  const hp = Math.max(10, this.training.dummyHp || 100);
+  const hp = Math.max(10, (enemy._rangeSettings || this.training).dummyHp || 100);
   const ratio = hp / 100;
   const st = enemy.status;
   // ★ 基准值必须来自固定的部位上限，而不是“当前 status”。
@@ -6780,7 +6815,7 @@ _configureTrainingDummy(enemy) {
     if (enemy.mesh) enemy.mesh.rotation.z = 0;
   }
   // 每个槽位独立选择 content 表里的任意一件防具，不再用“统一几级”
-  const gear = this.training.dummyGear || {};
+  const gear = (enemy._rangeSettings || this.training).dummyGear || {};
   const tableMap = {
     shell: 'helmetShell',
     visor: 'helmetVisor',
@@ -7047,27 +7082,21 @@ _refillTrainingLoadout() {
   }
 
   _actionWheel(){
-    if(document.querySelector('.action-wheel'))return;
-    document.exitPointerLock?.();
-    this.engine.input.releaseAll();
-    const wheel=document.createElement('dialog');
-    wheel.className='action-wheel';
-    const actions=[['检视','inspectWeapon'],['射击模式','fireMode'],['侧瞄','sideSight'],['灭火 / 拔除','hazardAction'],['热像','thermalVision'],['面罩','faceShield'],['取消',null]];
-    actions.forEach(([label,key],i)=>{
-      const b=document.createElement('button');
-      b.textContent=label;
-      const a=Math.PI*i/3;
-      if(key){b.style.left=50+35*Math.sin(a)+'%';b.style.top=50-35*Math.cos(a)+'%';}
-      b.onclick=()=>{
-        wheel.close();
-        if(key && this.player?.alive){this._behaviorOpen=false;(this.player._touchEdges ||= new Set()).add(key);}
-      };
-      wheel.append(b);
-    });
-    this._behaviorOpen=true;
-    wheel.onclose=()=>{this._behaviorOpen=false;this.engine.input.releaseAll();wheel.remove();};
-    document.body.append(wheel);
-    wheel.showModal();
+    if(this.replayMode || !this.player?.alive || this.player.status?.isDowned())return;
+    this._buildNadeWheel();
+    if(this._nadeWheelOpen && this._wheelMode==='actions')return this._closeNadeWheel();
+    this._wheelMode='actions';
+    if(!this._nadeWheelOpen)return this._openNadeWheel();
+    this._renderNadeWheel();
+    this._updateWheelAim(0,0,false);
+  }
+
+  _behaviorItems(){
+    const list=[['检视','inspectWeapon'],['射击模式','fireMode'],['侧瞄','sideSight'],['热像','thermalVision'],['面罩','faceShield']];
+    const st=this.player.status;
+    if(st.hasEffect('burning'))list.push(['灭火','hazardAction']);
+    else if(st.hasEffect('fiber_acute') || st.hasEffect('fiber_chronic'))list.push(['拔除','hazardAction']);
+    return list.map(([name,key])=>({def:{name},key}));
   }
 
   _registerInputActions(){
@@ -7445,6 +7474,12 @@ _updatePlayer(dt){
 
   const e = this.engine;
   this._refreshEdges();
+  const collision=p.body.wallImpact||0;
+  p.body.wallImpact=0;
+  if(collision>8 && !p.status.godMode){
+    p._staggerUntil=Math.max(p._staggerUntil||0,this.time+Math.min(1.4,collision*.065));
+    this._damagePlayer(p,Math.min(3500,7*(collision*collision-64)),0,'thorax',undefined,undefined,null,'fall');
+  }
   // ★ 失衡：被重击/爆炸打出硬直时，短暂失去移动与开火控制，只能等身体恢复。
   if (p._staggerUntil && this.time < p._staggerUntil) {
     p.ads = false;
@@ -7743,8 +7778,8 @@ if (!mantled && jumpPressed && p.body.grounded && p.body.velocity.y <= 0.1) {
 //   脚步和声纹。没有这个，跳/落地都像“浮”在空中，手感发虚。
 const groundedNow = !!p.body.grounded;
 if (p._wasGrounded === undefined) p._wasGrounded = groundedNow;
-if (!p._wasGrounded && groundedNow) {
-  const impact = Math.abs(p._fallVy || 0);
+if ((!p._wasGrounded && groundedNow) || p.body.landingSpeed>12) {
+  const impact = Math.max(p.body.landingSpeed||0, Math.abs(p._fallVy || 0));
   if (impact > 5.0) {
     // 普通起跳落地约 9.4m/s，旧版按 12m/s 给足 0.15m 下沉，像地震。
     // 现在常规落地只有 2~5cm 下沉，真正高处坠落才明显。
@@ -7766,10 +7801,12 @@ if (!p._wasGrounded && groundedNow) {
     const fallEnergy = 0.5 * bodyMass * (impact * impact - 144) * 0.20;
     if (fallEnergy > 40) {
       this._damagePlayer(p, fallEnergy, 0, 'legs', undefined, undefined, null, 'fall');
+      if(!p.status.godMode)p._staggerUntil=this.time+Math.min(1.5,impact*.045);
       this._log('坠落冲击：' + Math.round(fallEnergy) + ' J 作用于腿部', 'r');
     }
   }
 }
+p.body.landingSpeed=0;
 p._wasGrounded = groundedNow;
 p._fallVy = groundedNow ? 0 : p.body.velocity.y;
 
@@ -7915,7 +7952,7 @@ if (!isSprinting && !p._controllingDrone && p.body.grounded) {
 }
 if (p.bracing && !p._braceHinted) {
   p._braceHinted = true;
-  this._hint(p.ads ? '已依托掩体：散布与后坐大幅下降' : '已依托掩体：开镜后散布与后坐进一步下降', 'p');
+  this._hint('已依托掩体', 'p');
 } else if (!p.bracing) {
   p._braceHinted = false;
 }
@@ -7957,11 +7994,19 @@ for (const sk of p.skills) {
 const isDowned = p.status && p.status.isDowned();
 const isStunned = (p._stunnedUntil && this.time < p._stunnedUntil)
   || knockedNow || (p._staggerUntil && this.time < p._staggerUntil);
-const reloading = this.actionProcess.isRunning('reload') || this.actionProcess.isRunning('loadmag') || this.actionProcess.isRunning('search_corpse');
+const handsBusy=isHandling(this.actionProcess.current?.id);
+if(handsBusy){p.ads=false; p._throwAiming=false;delete p._inspectT;}
+const reloading = handsBusy || this.actionProcess.isRunning('reload') || this.actionProcess.isRunning('loadmag') || this.actionProcess.isRunning('search_corpse');
 if (!this._searching && !isDowned && !isStunned) {
   if (p.fireCd > 0) p.fireCd -= dt;
   const cw = this.currentWeapon;
-  if (p.activeThrowable) {
+  const cycle=this._cycles?.get(cw?.item || cw);
+  if(cycle && !p.activeThrowable && !reloading && !this.actionProcess.current && p._inspectT===undefined && !p._controllingDrone){
+    cycle.elapsed+=dt;
+    p.ads=false;
+    if(cycle.elapsed>=cycle.duration)this._cycles.delete(cw.item || cw);
+  }
+  if (!handsBusy && p.activeThrowable && !this.actionProcess.isRunning('extinguish') && !this.actionProcess.isRunning('fiber')) {
     // ★ 已选中投掷物：攻击键按住 = 拔保险/瞄准/蓄力，松手投出。
     //   保险式在按住瞬间拔销并开始倒计时；压感式没有引信，撞到即爆。
     const def = this.engine.content.get('nade', p.activeThrowable);
@@ -7977,7 +8022,7 @@ if (!this._searching && !isDowned && !isStunned) {
     if (p._throwAiming) {
       p._throwCharge = Math.min(1, (p._throwCharge || 0.35) + dt / 1.35);
     }
-  } else if (!reloading && p.fireCd <= 0 && cw) {
+  } else if (!cycle && !reloading && p.fireCd <= 0 && cw && !this.actionProcess.isRunning("extinguish") && !this.actionProcess.isRunning("fiber")) {
   if (cw.isFist || (cw.def && cw.def.melee)) {
     if (e.input.isActive('fire')) this._meleeAttack(p, cw);
   } else if (cw.mag <= 0) {
@@ -8110,7 +8155,15 @@ _updateSpeedFeedback(dt, isMoving) {
   const bobX = Math.cos(this._bob.phase) * bobAmp * 0.18;
   // ★ 失稳时镜头轻微摇晃/侧倾，视觉上能感到“站不稳”，但幅度不超过 2cm。
   const unstable = 1 - this._stabilityOf(p);
-  const unstableRoll = Math.sin(this.time * 4.4) * 0.018 * unstable;
+  const until=Math.max(p._staggerUntil||0,p._knockdownUntil||0);
+  if(until!==p._balanceEnd){p._balanceEnd=until;p._balanceStart=this.time;}
+  const phase=until>this.time?(this.time-p._balanceStart)/Math.max(.01,until-p._balanceStart):1;
+  const balance=Math.sin(Math.PI*Math.min(1,phase<.2?phase*2.5:.5+(phase-.2)*.625));
+  p._brace=balance;
+  p._eyeCover=Math.max(0,Math.min(1,((p._shieldEyesUntil||0)-this.time)*4));
+  p._pat=this.actionProcess.isRunning('extinguish') ? .5+.5*Math.sin(this.time*9) : 0;
+  bobY-=balance*(.19+.12*Math.cos(phase*7));
+  const unstableRoll = balance*(.31*Math.cos(phase*6)+.14)+ Math.sin(this.time * 4.4) * 0.018 * unstable;
   bobY += Math.sin(this.time * 5.4) * 0.018 * unstable;
   // 落地/起跳的垂直冲击：短促下沉或上抬，而不是只靠屏幕震动。
   if (p._landDip > 0) {
@@ -8134,7 +8187,9 @@ _updateSpeedFeedback(dt, isMoving) {
   // 4 倍镜/2 倍镜开镜时不再隐藏枪模；改为把枪移到画面中心，让镜筒对准视线
   if (p.weaponGroup) {
     // 手里拿着投掷物时收起枪模，避免“手里是雷、画面里还端着枪”
-    const holdingThrow = !!(p.activeThrowable || p._throwAiming);
+    const handlingJob=this.actionProcess.current?.id;
+    const holdingThrow = !isHandling(handlingJob) && !['extinguish','fiber'].includes(handlingJob) &&
+      !(p._shieldEyesUntil>this.time) && !!(p.activeThrowable || p._throwAiming);
     p.weaponGroup.visible = !p._controllingDrone && !holdingThrow;
   }
 
@@ -8236,6 +8291,33 @@ _updateSpeedFeedback(dt, isMoving) {
     }
   }
 
+  if(p.weaponGroup?.visible && p._grip && p._triggerHand){
+    const left=p._grip,right=p._triggerHand,gun=p.weaponGroup;
+    right.position.copy(right.userData.rest);
+    right.rotation.set(.32,0,0);
+    left.rotation.set(0,0,p.activeWeapon?.def?.melee?0:1.05);
+    const action=this.actionProcess.current;
+    const cycle=this._cycles?.get(this.currentWeapon?.item || this.currentWeapon);
+    const eyes=Math.max(0,(p._shieldEyesUntil-this.time)/.85 || 0);
+    if(eyes>0 || balance>0){
+      const k=Math.max(balance,Math.min(1,eyes*4,(1-eyes)*7));
+      left.position.lerp(p._eyeTarget ||= new THREE.Vector3(-.29,.23,-.06),k);
+      left.rotation.z=-1.28*k;
+      left.rotation.y=.65*k;
+      gun.rotation.x-=.18*k;
+      gun.rotation.z-=.24*k;
+    }else if(action?.id==='extinguish' || action?.id==='fiber'){
+      const t=Math.min(1,action.elapsed/action.duration),k=Math.min(1,t*7,(1-t)*7);
+      const pat=Math.sin(t*Math.PI*8);
+      gun.rotation.z-=.42*k;
+      gun.rotation.x-=.25*k;
+      left.position.set(-.12-.22*k, -.055+(.19+.09*pat)*k,-.28+.24*k);
+      left.rotation.z=-k*(1+.42*pat);
+      right.position.y+=.11*k;
+      right.rotation.x+=.45*k*pat;
+    }
+    poseHands(p,action,cycle,balance,eyes);
+  }
   // ★ FOV 唯一来源：开镜倍率 > 蹲下 > 冲刺。旧版 _updateSpeedFeedback 与
   //   _updateAimFovAndLaser 同时写 FOV，4 倍镜会被 45° 反复覆盖，看起来“拉不近”。
   const cw = this.currentWeapon;
@@ -8810,6 +8892,7 @@ _switchWeapon(){
   }
 
   _startReload(){
+    if(this._cycles?.has(this.currentWeapon?.item || this.currentWeapon))return;
     const p = this.player;
     const w = this.currentWeapon;
     if (!w || !p.alive) return;
@@ -9753,19 +9836,9 @@ _meleeAttack(owner, weapon) {
       const peak = (def && def.flashPeak) || 1.0;
       // AI 投掷闪光时会背身/闭眼：只豁免投掷者本人，其他 AI 仍会被闪到
       const flashExclude = (pr.owner && pr.owner !== this.player) ? pr.owner : null;
-      const res = this._applyFlash(x, z, pr.radius, dur, peak, flashExclude, y + 0.4, pr.owner === this.player);
+      this._applyFlash(x, z, pr.radius, dur, peak, flashExclude, y + 0.4, pr.owner === this.player);
       this._spawnLightField(x, y + 0.4, z, pr.radius, peak, 0xffffff);
-      const p = this.player;
-      if (p && p.alive && p.status && (p.status.hasEffect('blind') || p.status.hasEffect('dazzle'))) {
-        // 只有 _applyFlash 判定为真实受影响（含墙体遮挡）时才补一层屏幕白光，
-        // 否则隔墙爆炸也会闪白屏幕，与“闪光被墙挡住”的逻辑矛盾。
-        const d = Math.hypot(p.body.position.x - x, p.body.position.z - z);
-        if (d < pr.radius) {
-          const f = Math.max(0, 1 - d / pr.radius);
-          this._flashScreen(Math.min(0.9, 0.18 + f * f * 0.85));
-        }
-      }
-      this._log('闪光弹引爆：失明 ' + res.blind + ' 人，强光刺眼 ' + res.dazzle + ' 人', 'y');
+
       return;
     }
 
@@ -9887,17 +9960,18 @@ _meleeAttack(owner, weapon) {
         }
       }
       const falloff = Math.max(0, 1 - d / pr.radius);
-      const energy = pr.damage * falloff * falloff * cover;
+      const energy = pr.damage * falloff * (effect==='he' ? Math.sqrt(falloff) : falloff) * cover;
       this._pendingHitSrcX = x;
       this._pendingHitSrcZ = z;
       if (energy >= 40) {
         const part = vParts[Math.floor(Math.random() * vParts.length)];
         if (v === this.player) {
-          this._damagePlayer(v, energy, 0, part, x, z, { spec: { name: '破片手雷' } }, 'blast');
+          this._damagePlayer(v, energy, 0, part, x, z, { spec: { name: effect==='he'?'高爆导弹':'破片手雷' } }, 'blast');
         } else {
           this._damageEnemy(v, energy, 0, part, byPlayer, 'blast');
         }
       }
+      if(effect==='he') continue;
       // ★ 真实手雷有上百枚预制破片；逐枚结算不现实，这里按弹体数据抽样 8~12 枚，
       //   每一枚都是独立伤害、独立失血与独立日志，不再固定“三颗”。
       //   cover 同时减少“飞到目标身上的破片数”和单枚能量。
@@ -9998,10 +10072,12 @@ _meleeAttack(owner, weapon) {
     return el;
   }
 
-  _blindOverlay(duration, intensity) {
+  _blindOverlay(duration, intensity, spot={x:0,y:0}) {
+    this.player._shieldEyesUntil=this.time+.85;
     const el = this._ensureBlindOverlay();
     // 真实闪光弹不是“闪一下 0.12s 就恢复”：先接近全白，保持一小段，再随失明时间恢复。
-    const peak = Math.min(0.985, 0.55 + (intensity || 1) * 0.45);
+    el.style.background=`radial-gradient(circle at ${50+50*spot.x}% ${50-50*spot.y}%,white 2%,#fffdebeb 9%,#f6faff99 24%,rgba(236,244,255,${Math.min(.8,intensity*.84)}) 60%)`;
+    const peak=Math.min(.98,.28+intensity);
     el.style.transition = 'opacity .09s';
     el.style.opacity = String(peak);
     clearTimeout(this._blindTimer);
@@ -10417,7 +10493,7 @@ _meleeAttack(owner, weapon) {
     const wrap = el.querySelector('.nw-slots');
     if (wrap) wrap.innerHTML = '';
     const isMed = this._wheelMode === 'med';
-    const list = isMed ? this._getMedicalWheelList() : this._getThrowableList();
+    const list = this._wheelMode==='actions'?this._behaviorItems():isMed ? this._getMedicalWheelList() : this._getThrowableList();
     this._wheelItems = list;
     this._wheelCenterX = window.innerWidth / 2;
     this._wheelCenterY = window.innerHeight / 2;
@@ -10435,14 +10511,14 @@ _meleeAttack(owner, weapon) {
       this._wheelActive = -1;
       return;
     }
-    if (centerTitle) centerTitle.textContent = isMed ? '医疗用品' : '投掷物';
+    if (centerTitle) centerTitle.textContent = this._wheelMode==='actions'?'行为':isMed ? '医疗用品' : '投掷物';
     if (centerSub) centerSub.textContent = '中间取消';
     for (let i = 0; i < n; i++) {
       const it = list[i];
       const ang = this._wheelAngles[i];
       const x = Math.cos(ang) * this._wheelRadius;
       const y = Math.sin(ang) * this._wheelRadius;
-      const icon = isMed
+      const icon = it.key ? '' : isMed
         ? (it.def.icon || (it.def.use && it.def.use.kind === 'blood' ? '🩸' : '🩹'))
         : (it.def.effect === 'flash' ? '⚡'
         : (it.def.effect === 'stun' ? '💫'
@@ -10454,9 +10530,9 @@ _meleeAttack(owner, weapon) {
       slot.style.setProperty('--x', x.toFixed(1) + 'px');
       slot.style.setProperty('--y', y.toFixed(1) + 'px');
       slot.innerHTML =
-        '<div class="nw-icon">' + icon + '</div>' +
+        '<div class="nw-icon">' + (it.key?'':itemArt(isMed?'medical':'nade',it.def,null,null,icon)) + '</div>' +
         '<div class="nw-text"><div class="nw-name">' + this._esc(String(this.engine.i18n.t(it.def.name))) + '</div>' +
-        '<div class="nw-qty">×' + (it.qty || 1) + (isMed ? ' · 点击使用' : '') + '</div></div>';
+        (it.key?'':'<div class="nw-qty">×'+(it.qty||1)+'</div>')+'</div>';
       // ★ 卡片自己的兜底：document 捕获层没接住指针事件时，click 仍能选中
       slot.addEventListener('pointerdown', (ev) => {
         ev.stopPropagation();
@@ -10524,7 +10600,7 @@ _meleeAttack(owner, weapon) {
       if (centerSub) centerSub.textContent = this._wheelMode === 'med' ? '松开 / 点击使用' : '松开 / 点击确认';
     } else {
       const isMed = this._wheelMode === 'med';
-      if (centerTitle) centerTitle.textContent = (this._wheelItems && this._wheelItems.length) ? (isMed ? '医疗用品' : '投掷物') : (isMed ? '没有医疗用品' : '没有投掷物');
+      if (centerTitle) centerTitle.textContent = (this._wheelItems && this._wheelItems.length) ? (this._wheelMode==='actions'?'行为':isMed ? '医疗用品' : '投掷物') : (isMed ? '没有医疗用品' : '没有投掷物');
       if (centerSub) centerSub.textContent = (this._wheelItems && this._wheelItems.length) ? '移到扇区选择' : '点击任意处关闭';
     }
   }
@@ -10533,6 +10609,11 @@ _meleeAttack(owner, weapon) {
     if (!this._nadeWheelOpen) return;
     if (this._wheelActive >= 0 && this._wheelItems && this._wheelItems[this._wheelActive]) {
       const picked = this._wheelItems[this._wheelActive];
+      if(picked.key){
+        this._closeNadeWheel();
+        (this.player._touchEdges ||= new Set()).add(picked.key);
+        return;
+      }
       if (this._wheelMode === 'med') {
         this._closeNadeWheel();
         this._useMedical(picked.uid);
@@ -10700,11 +10781,16 @@ _meleeAttack(owner, weapon) {
 
   // 手持投掷物（隐藏枪模，右手显示投掷物）
   _updateHeldThrowable(p) {
+    if(isHandling(this.actionProcess.current?.id) || this.actionProcess.isRunning('extinguish') || this.actionProcess.isRunning('fiber') || p._shieldEyesUntil>this.time){
+      if(this._heldThrowable)this._heldThrowable.visible=false;
+      if(p.weaponGroup)p.weaponGroup.visible=!p._controllingDrone;
+      return;
+    }
     const def = p.activeThrowable ? this.engine.content.get('nade', p.activeThrowable) : null;
     if (!def) { this._removeHeldThrowable(); return; }
     if (!this._heldThrowable || this._heldThrowable.userData.defId !== p.activeThrowable) {
       this._removeHeldThrowable();
-      const geo = new THREE.IcosahedronGeometry(0.13, 0);
+      const geo = def.effect==='frag' ? new THREE.SphereGeometry(.077,16,12) : new THREE.CylinderGeometry(.061,.062,.162,14);
       const mat = new THREE.MeshStandardMaterial({ color: def.color || 0x3a3a3a, metalness: 0.4, roughness: 0.6 });
       const mesh = new THREE.Mesh(geo, mat);
       mesh.position.set(0.32, -0.26, -0.72);
@@ -10714,10 +10800,21 @@ _meleeAttack(owner, weapon) {
         new THREE.CylinderGeometry(0.03, 0.03, 0.08, 6),
         new THREE.MeshBasicMaterial({ color: def.effect === 'flash' ? 0xffffff : (def.effect === 'stun' ? 0x9fa8ff : 0xff9a3c) })
       );
-      cap.position.y = 0.15;
-      const palm=glove(THREE,1);
+      cap.position.y=.096;
+      const ring=new THREE.Mesh(new THREE.TorusGeometry(.026,.003,6,20),new THREE.MeshStandardMaterial({color:0xa6a9ac,metalness:.65}));
+      ring.position.set(-.033,.117,.02);
+      mesh.add(ring);
+      for(const y of [-.043,.035]){
+        const band=new THREE.Mesh(new THREE.CylinderGeometry(.068,.068,.011,16),new THREE.MeshStandardMaterial({color:0x222529}));
+        band.position.y=y;
+        mesh.add(band);
+      }
+      const palm=glove(THREE,1,true);
       palm.scale.setScalar(1.55);
-      palm.position.set(.086,-.063,.035);
+      palm.position.set(.064,-.022,.041);
+      mesh.userData.inverse=new THREE.Quaternion();
+      mesh.userData.palm=palm;
+      fitSleeve(mesh,palm,1);
       mesh.add(cap,palm);
       this.engine.renderer.camera.add(mesh);
       this._heldThrowable = mesh;
@@ -10731,7 +10828,8 @@ _meleeAttack(owner, weapon) {
     this._heldThrowable.position.x += (tx - this._heldThrowable.position.x) * 0.22;
     this._heldThrowable.position.y += (ty - this._heldThrowable.position.y) * 0.22;
     this._heldThrowable.position.z += (tz - this._heldThrowable.position.z) * 0.22;
-    this._heldThrowable.rotation.z = aim ? -0.35 : 0;
+    this._heldThrowable.rotation.z=aim?-.35:0;
+    updateSleeve(this._heldThrowable,this._heldThrowable.userData.palm);
     if (p.weaponGroup) p.weaponGroup.visible = false;
     this._updateThrowChargeUI();
   }
@@ -10985,7 +11083,7 @@ _meleeAttack(owner, weapon) {
     const baseYaw = enemy.angle || 0;
     const def = {
       name: 'content.nade.boss_missile.name',
-      effect: 'frag', damage: 2400, radius: 6.5, fragmentCount: 10,
+      effect: 'he', damage: 7200, radius: 9, fragmentCount: 0,
       color: 0xb05a2a,
     };
     for (let i = 0; i < 4; i++) {
@@ -11007,7 +11105,7 @@ _meleeAttack(owner, weapon) {
         damage: def.damage,
         radius: def.radius,
         def,
-        effect: 'frag',
+        effect: def.effect,
         // ★ BOSS 导弹是碰炸/近炸引信，不是会弹跳的定时手雷。
         //   旧版用 timed，撞墙后按弹性反射飞回来，才会出现“导弹在屋里打台球”。
         trigger: 'impact',
@@ -11143,6 +11241,7 @@ _meleeAttack(owner, weapon) {
   }
 
  _fireWeapon(owner, weapon, isPlayer, target){
+  if(isPlayer && this._cycles?.has(weapon?.item || weapon))return;
   if (!weapon || !weapon.def) return;
   // ★ EMP 损坏的电子枪械：弹链还在，但击发/供弹组件失效
   if (weapon.disabled || (weapon.item && weapon.item.damaged) || (weapon.loaded && weapon.loaded.disabled)) {
@@ -11169,7 +11268,7 @@ _meleeAttack(owner, weapon) {
     if (isPlayer) {
       if (!this._noMagHintAt || this.time - this._noMagHintAt > 1.5) {
         this._noMagHintAt = this.time;
-        this._hint('没有安装弹匣：先在背包里装上适配口径的弹匣', 'y');
+        this._hint('未装弹匣', 'y');
       }
     } else if (owner && owner.weapons && owner.weapons.melee && owner.weapon !== owner.weapons.melee) {
       // AI 的枪没有供弹具：拔刀而不是继续“空气弹匣”。
@@ -11204,7 +11303,14 @@ if (weapon.loaded && weapon.loaded.queue && weapon.loaded.queue.length > 0) {
 const ammo = this.engine.content.get('ammo', currentAmmoId);
 if (!ammo) return;
 
-  if (isPlayer) owner.fireCd = (60 / def.rpm) / (owner.skillFireRateMul || 1);
+  if(isPlayer){
+    const mode=weapon.fireMode || (def.auto?'auto':'semi');
+    if(def.cycle && !target){
+      (this._cycles ||= new WeakMap()).set(weapon.item || weapon,{kind:def.cycle,elapsed:0,duration:def.cycleSeconds});
+      delete owner._inspectT;
+    }
+    owner.fireCd=(def.cycle || mode==='semi') && !target ? 0 : 60/def.rpm/(owner.skillFireRateMul||1);
+  }
 else owner.fireCd = 60 / def.rpm * (0.9 + Math.random() * 0.4);
   // ★ 在 Moments 警告距离内开火 = 主动挑衅，不能继续“被动站桩”
   if (isPlayer && this.asce && this.asce.breached && !this._momentAggro) {
@@ -14262,6 +14368,11 @@ _updateNearbyList() {
   }
 
   const list = this._scanNearby();
+  const act=this.raidDirector && !this.raidDirector.cinematicActive && this.raidDirector._currentAction?.();
+  if(act || this.asce?.pulseStart!=null){
+    const label=act?.label || (act?'互动':'同步相位');
+    list.unshift({kind:'objective',ref:{label},label,dist:0});
+  }
 
   // ★ 只有列表内容变化时才重绘，避免每帧重建 DOM 干扰点击
   const sig = list.map(i => i.kind + ':' + Math.round(i.dist) + ':' + (i.ref.label || '')).join('|');
@@ -14285,7 +14396,7 @@ _updateNearbyList() {
     } else {
       name = item.ref.label || item.label;
     }
-    const icon = item.kind === 'station' ? (item.ref.icon || '◈') : (item.kind === 'container' ? '📦' : (item.kind === 'corpse' ? '💀' : '🎁'));
+    const icon = item.kind==='objective'?'◇':item.kind === 'station' ? (item.ref.icon || '◈') : (item.kind === 'container' ? '📦' : (item.kind === 'corpse' ? '💀' : '🎁'));
     html += `<div class="nb-item" data-idx="${i}">` +
             `<span class="nb-icon">${icon}</span>` +
             `<span class="nb-name">${this._esc(name)}</span>` +
@@ -14344,10 +14455,27 @@ _interactHintLabel() {
 }
 
 _openNearbyContainer(entry) {
+  if(entry?.kind==='objective')return this._interactNearest();
   if (!entry) return;
   const target = entry.ref;
   if (entry.kind === 'station') {
-    if (this.field) this.field.interactStation(target);
+    if(!this.field)return;
+    const bank=target.action==='bank.vault', take=target.action==='bank.records';
+    const card=bank && carriedCard(this.engine.app.inventory,'bank_vault');
+    const flags=this.engine.app.asakaSave?.data?.flags;
+    if((bank && card && !flags?.bank_vault_open) || (take && !flags?.bank_vault_card_taken)){
+      const field=this.field;
+      const valid=()=>this.running && this.field===field && this.player?.alive &&
+        !this.player.status?.isDowned() && this._scanNearby().some(e=>e.ref===target) &&
+        (!bank || !!carriedCard(this.engine.app.inventory,'bank_vault',card.uid));
+      this.actionProcess.start({
+        id:bank?'bank_card':'bank_pickup',duration:bank?1.25:.85,label:bank?'刷卡':'取卡',
+        onTick:()=>{if(!valid())this.actionProcess.cancel('操作中断');},
+        onComplete:()=>{if(valid())field.interactStation(target);}
+      });
+      return;
+    }
+    this.field.interactStation(target);
     return;
   }
 
@@ -14357,6 +14485,25 @@ _openNearbyContainer(entry) {
     return;
   }
 
+  const w=this;
+  if(!['corpse','ground','container'].includes(entry.kind))return;
+  if(this.actionProcess.current || this.player.status?.isDowned())return;
+  const valid=()=>w.running && w.player?.alive && !w.player.status?.isDowned() &&
+    !w.replayMode && !w.engine.app.bagUI.open && w._scanNearby().some(e=>e.ref===target && e.kind===entry.kind);
+  if(!valid())return;
+  this.actionProcess.start({
+    id:'reach_loot',label:entry.kind==='ground'?'拾取':'翻找',duration:entry.kind==='ground'?.41:.62,
+    onTick:()=>{if(!valid())this.actionProcess.cancel('离开物品');},
+    onComplete:()=>{
+      if(!valid())return;
+      this._playSFX('loot',{volume:.48});
+      this._openLootNow(entry);
+    }
+  });
+}
+
+_openLootNow(entry){
+  const target=entry.ref;
   if (entry.kind === 'corpse') {
     if (!target.lootInv) target.lootInv = new Inventory(this.engine.content);
     // ★ 尸体上的东西也是缴获物：开尸体时标记，回据点自动入仓并登记归属。
@@ -16113,7 +16260,19 @@ _trySearchContainer(){
       const blocked = this.physics.raycast(x, y, z,
         (e.body.position.x - x) / len, (ey - y) / len, (e.body.position.z - z) / len, len,
         body => body.userData && body.userData.type === 'obstacle');
-      const los = blocked ? 0.18 : 1;
+      if(blocked)continue;
+      let spot,los=1;
+      if(item.isPlayer){
+        const camera=this.engine.renderer.camera;
+        camera.updateMatrixWorld();
+        spot=new THREE.Vector3(x,y,z).project(camera);
+        if(Math.abs(spot.x)>1 || Math.abs(spot.y)>1 || Math.abs(spot.z)>1)continue;
+        los=1-.45*Math.min(1,Math.hypot(spot.x,spot.y));
+      }else{
+        const facing=((x-e.body.position.x)*Math.cos(e.angle||0)+(z-e.body.position.z)*Math.sin(e.angle||0))/len;
+        if(facing<=0)continue;
+        los=Math.sqrt(facing);
+      }
       // 平方反比式衰减 + 半径线性衰减；闪光弹在 5~8m 仍应明显致盲
       const falloff = Math.max(0, 1 - d / radius);
       const intensity = Math.min(1.2, Math.pow(falloff, 1.05) * los * (strength || 1));
@@ -16131,11 +16290,11 @@ _trySearchContainer(){
         if (p._immuneNeg) continue; // Hate：无视一切负面状态
         if (isBlind) {
           p.status.addEffect('blind', blindT, Math.min(2, 1 + intensity));
-          this._blindOverlay(blindT, intensity);
+          this._blindOverlay(blindT,intensity,spot);
           blindCount++;
         } else {
           p.status.addEffect('dazzle', dazzleT, 1);
-          this._dazzleScreen(intensity, dazzleT);
+          this._blindOverlay(dazzleT,intensity,spot);
           dazzleCount++;
         }
         // 强光/失明期间不允许开镜
@@ -16786,7 +16945,7 @@ _trySearchContainer(){
     const unitLabel = use.kind === 'blood' ? 'ml' : (use.kind === 'repair' ? '耐久' : '级封堵');
 
     this.actionProcess.start({
-      id: 'medical',
+      id: 'medical', visualKind:use.kind,
       label,
       duration,
       cancelable: true,
@@ -18405,7 +18564,10 @@ _trySearchContainer(){
   // 战局通知只在 HUD 逐条出队，背包期间冻结。
   _hint(text) {
     if(!text || /反光|^调试|直觉：无人机|微型无人机信号/.test(text)) return;
+    if(!/失败|错误|缺少|警告|无法/.test(text) && (text.length>28 || /机制|判定|规则|等级|概率|教学|教程/.test(text)))return;
+    if(this._notices?.includes(text))return;
     (this._notices ||= []).push(text);
+    if(this._notices.length>2)this._notices.shift();
   }
 
   _updateNotices(dt){
@@ -18441,9 +18603,9 @@ _trySearchContainer(){
       const row=box.children[i];
       if((row.ttl-=dt)<=0)row.remove();
     }
-    if(this._notices?.length && box.childElementCount<3 && (!box.lastChild||box.lastChild.ttl<2.7)){
+    if(this._notices?.length && box.childElementCount<1 && (!box.lastChild||box.lastChild.ttl<2.7)){
       const row=document.createElement('div');
-      row.textContent='AI  '+this._notices.shift();
+      row.textContent='ⓘ '+this._notices.shift();
       row.ttl=3.4;
       box.append(row);
     }
@@ -19942,7 +20104,7 @@ _updateSoundSystem(dt) {
 
   _syncFaceShield() {
     const uid = this.engine.app?.inventory?.equipped.helmetVisor || null;
-    const stage = fractureStage(this.player?.armor?.visor);
+    const stage = uid ? fractureStage(this.player?.armor?.visor) : 0;
     if (stage !== this._crackStage || uid !== this._shieldUid) {
       const el = document.getElementById('face-shield');
       if (el) el.innerHTML = cracks(stage);
@@ -20469,6 +20631,8 @@ _syncMeshes(dt){
     p.mesh.position.set(p.body.position.x, p.body.footY, p.body.position.z);
     p.mesh.rotation.set(0,Math.PI-p.angle,0);
     p.mesh.walkPose?.(p.body.position,dt,p.prone || !!p.maneuver);
+    const action=this.actionProcess?.current;
+    p._reaching=isHandling(action?.id)?Math.sin(Math.PI*action.elapsed/action.duration):0;
     p.mesh.poseActor?.(p);
   }
   for (const e of this.enemies) {
@@ -20531,6 +20695,8 @@ _syncMeshes(dt){
 
     if (e.mesh.walkPose && !this._storyPlaying) e.mesh.walkPose(e.body.position, dt, e.prone || e.status?.isDowned());
     if (!e.isDownedState && !this._storyPlaying) {
+      e._eyeCover=Math.max(0,Math.min(1,((e.blindedUntil||0)-this.time)*4));
+      e._brace=Math.max(0,Math.min(1,((e._knockdownUntil||0)-this.time)*3));
       e.mesh.poseActor?.(e);
       if (e._gunVis) e._gunVis.position.y = e.ads ? 1.86 : 1.55;
     }
@@ -20846,6 +21012,8 @@ if (this.engine.app && this.engine.app.bagUI && this.engine.app.bagUI.open) {
 /* ============================================================
    [6] GameApp
    ============================================================ */
+setModelPreview((...args)=>modelPreview(GameWorld.prototype,...args));
+
 export class GameApp {
   constructor(engine){
     this.engine = engine;
@@ -21490,7 +21658,7 @@ export class GameApp {
     if (!host) return;
     const content = this.engine.content;
     const i18n = this.engine.i18n;
-    const weapons = (content.all('weapons') || []).filter(d => !d.melee);
+    const weapons = (content.all('weapons') || []).filter(d => !d.melee && !d.momentOnly && !d.storyOnly);
     host.innerHTML = weapons.map(d => `
       <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;padding:7px 8px;background:rgba(20,34,52,.85);border:1px solid rgba(105,170,235,.22);border-radius:6px">
         <div style="min-width:0">
@@ -21522,10 +21690,18 @@ export class GameApp {
       for (const c of ['bag', 'chest', 'pocket', 'stash']) {
         if (inv.addToContainer(c, r.swapped).ok) { placed = true; break; }
       }
-      if (!placed) inv.destroyItem(r.swapped);
+      if(!placed){
+        inv.unequip(slot);
+        inv.destroyItem(uid);
+        inv.equip(slot,r.swapped);
+        alert('没有空间存放原武器');
+        return;
+      }
     }
     this._ensureWeaponMagazines(inv);
     w._syncWeaponsFromInventory();
+    w._switchToSlot(slot==='main'?'primary':'secondary');
+    document.getElementById('rack-modal')?.classList.remove('on');
     w._log('武器架：已替换' + (slot === 'main' ? '主武器' : '副武器') + '为 ' + this.engine.i18n.t(def.name), 'p');
   }
 
@@ -21641,11 +21817,57 @@ export class GameApp {
     if (this.world) this.world._log('创造模式：已发放 ' + this.engine.i18n.t(def.name) + qty, 'p');
   }
 
-  _openTrainingModal(){
+  _openTrainingModal(dummy=null){
     const w = this.world;
     if (!w || !w.training) return;
     this._ensureTrainingDevUI(w);
-    const t = w.training;
+    this._rangeTarget=dummy;
+    const t = dummy?._rangeSettings || w.training;
+    const modal=document.getElementById('training-modal');
+    modal.querySelector('h2').textContent=dummy?'设置当前人偶':'靶场设置';
+    let quick=modal.querySelector('#range-quick');
+    if(!quick){
+      quick=document.createElement('div');
+      quick.id='range-quick';
+      modal.querySelector('h2').after(quick);
+    }
+    quick.replaceChildren();
+    for(const box of modal.querySelectorAll('input[type=checkbox]'))box.closest('label')?.toggleAttribute('hidden',!!dummy);
+    if(!dummy){
+      const rack=document.createElement('button');
+      rack.className='icon-btn';
+      rack.textContent='快速换枪';
+      rack.onclick=()=>{modal.classList.remove('on');this._openTrainingWeaponRack();};
+      quick.append(rack);
+      const gun=w.currentWeapon;
+      if(gun?.item && gun.def.ammoType){
+        const ammo=document.createElement('select');
+        ammo.setAttribute('aria-label','当前武器可用弹种');
+        for(const def of this.engine.content.all(gun.def.launcher?'nade':'ammo')){
+          if(def.momentOnly || def.storyOnly || (!gun.def.launcher && !this.inventory.isAmmoCompatible(gun.def,def)))continue;
+          const id=(gun.def.launcher?'nade:':'')+def.id;
+          ammo.add(new Option(this.engine.i18n.t(def.name),id,false,id===gun.loaded?.queue?.[0]));
+        }
+        const load=document.createElement('button');
+        load.className='icon-btn';
+        load.textContent='换弹种';
+        load.onclick=()=>{
+          if(!ammo.value || gun!==w.currentWeapon || w.actionProcess.isRunning() || !gun.loaded?.queue)return;
+          if((gun.def.feed||'mag')==='mag' && !gun.def.launcher && !gun.item.attachments?.mag){
+            alert('请先安装弹匣');
+            return;
+          }
+          gun.item.loadedPreference=ammo.value;
+          const L=gun.loaded;
+          L.queue.splice(0,L.queue.length,...Array(gun.magCap||gun.def.mag).fill(ammo.value));
+          L.qty=L.queue.length;
+          L.ammoType=ammo.value;
+          w._syncWeaponsFromInventory();
+          modal.classList.remove('on');
+        };
+        if(ammo.length)quick.append(ammo,load);
+      }
+    }
     const set = (id, val) => { const el = document.getElementById(id); if (el) el.checked = !!val; };
     const sel = (id, val) => { const el = document.getElementById(id); if (el) el.value = String(val); };
     this._populateTrainingArmorSelects();
@@ -21672,6 +21894,9 @@ export class GameApp {
     const w = this.world;
     if (!w || !w.training) return;
     const get = (id) => { const el = document.getElementById(id); return el ? (el.type === 'checkbox' ? el.checked : el.value) : null; };
+    const dummy=this._rangeTarget;
+    this._rangeTarget=null;
+    if(!dummy){
     w.training.showDamage = !!get('tr-show-damage');
     w.training.showAttackPanel = !!get('tr-show-panel');
     w.training.infiniteAmmo = !!get('tr-infinite-ammo');
@@ -21679,16 +21904,25 @@ export class GameApp {
     w.training.skills = !!get('tr-skills');
     w.training.noCd = !!get('tr-nocd');
     w.training.creative = !!get('tr-creative');
-    w.training.dummyMoveMode = get('tr-dummy-move') || 'still';
-    w.training.dummyMove = w.training.dummyMoveMode !== 'still';
-    w.training.dummyHp = parseInt(get('tr-dummy-hp'), 10) || 100;
-    w.training.dummyGear = {
+    }
+    const settings=dummy?{}:w.training;
+    settings.dummyMoveMode = get('tr-dummy-move') || 'still';
+    settings.dummyMove = settings.dummyMoveMode !== 'still';
+    settings.dummyHp = parseInt(get('tr-dummy-hp'), 10) || 100;
+    settings.dummyGear = {
       shell: get('tr-dummy-shell') || null,
       visor: get('tr-dummy-visor') || null,
       fiber: get('tr-dummy-fiber') || null,
       plate: get('tr-dummy-plate') || null,
     };
-    w._applyTrainingSettings();
+    if(dummy){
+      if(w.enemies.includes(dummy) && dummy.trainingDummy){
+        dummy._rangeSettings=settings;
+        if(!dummy.alive)w._reviveTrainingDummy(dummy);
+        w._configureTrainingDummy(dummy);
+        w.hud._dummyInfoSig='';
+      }
+    }else w._applyTrainingSettings();
     this._syncTrainingDevUI(w);
     document.getElementById('training-modal')?.classList.remove('on');
   }
@@ -21799,27 +22033,34 @@ export class GameApp {
   
   const content = this.engine.content;
   const tables = ['weapons', 'ammo', 'melee', 'nade', 'attach', 'helmetShell', 'helmetVisor', 'helmetEar', 'helmetMount', 'vestFiber', 'vestPlate', 'battery', 'backpack', 'chestRig', 'valuables', 'medical'];
-  let html = '';
-  
-  for (const t of tables) {
-    for (const item of content.all(t)) {
-      if (!item.value) continue;
-      // ★ 门禁卡/画册/账本等剧情物品不进市场，避免靠刷新刷出剧情道具。
-      if (item.storyOnly || item.momentOnly || item.asc) continue;
-      const price = this.market.getPrice(t, item.id);
-      const name = this.engine.i18n.t(item.name);
-      
-      html += `<div class="market-item">
-        <div class="market-info">
-          <span class="market-name">${name}</span>
-          <span class="market-price">${price} cp</span>
-        </div>
-        <button class="market-buy" data-table="${t}" data-id="${item.id}" data-price="${price}">购买</button>
-      </div>`;
-    }
+  const names = {weapons:'枪械',ammo:'弹药',attach:'配件',nade:'投掷物',medical:'医疗',melee:'近战',valuables:'物资',battery:'电池'};
+  const category = t => names[t] || '装备';
+  const group = this._shopGroup || '弹药';
+  const title = item => this.engine.i18n.t(item.name);
+  const caliber = item => title(item).split(' ').slice(0,/^(12 Gauge|[.]357 Magnum|[.]45 ACP)/.test(title(item))?2:1).join(' ');
+  const stock = tables.flatMap(t => content.all(t).filter(item=>this.market.getPrice(t,item.id)>0).map(item=>({t,item})));
+  const calibers = [...new Set(stock.filter(r=>r.t==='ammo').map(r=>caliber(r.item)))].sort();
+  const selected = this._shopCal || (calibers.includes('5.56x45mm')?'5.56x45mm':calibers[0]);
+  const groups = [...new Set(stock.map(r=>category(r.t)))];
+  const tabs = groups.map(name=>`<button data-group="${name}" aria-pressed="${group===name}">${name} <b>${group===name?'⌃':'⌄'}</b></button>`+
+    (name==='弹药' && group===name?calibers.map(c=>`<button data-cal="${c}" aria-pressed="${selected===c}">${c}</button>`).join(''):'')).join('');
+  let cards = '';
+  for(const {t,item} of stock){
+    if(category(t)!==group || (t==='ammo' && caliber(item)!==selected))continue;
+    const qty=this.market.packSize(t,item.id);
+    const price=this.market.getPrice(t,item.id)*qty;
+    cards+=`<button class="market-buy" data-table="${t}" data-id="${item.id}" aria-label="购买 ${title(item)} ×${qty}，${price} cp">
+      <span>${title(item)}</span><div class="shop-art">${itemArt(t,item,null,null,"◇")}</div>${t==='ammo'?'<small>'+qty+' 发 / 盒</small>':'<small>购买</small>'}
+      <strong>${price.toLocaleString()} cp</strong></button>`;
   }
-  el.innerHTML = html;
-  
+  const scroll = el.querySelector('nav')?.scrollTop || 0;
+  el.innerHTML=`<nav>${tabs}</nav><section>${cards}</section>`;
+  el.querySelector('nav').scrollTop=scroll;
+  el.querySelectorAll('nav button').forEach(btn=>btn.onclick=()=>{
+    if(btn.dataset.cal)this._shopCal=btn.dataset.cal;
+    else this._shopGroup=btn.dataset.group;
+    this._renderMarketList();
+  });
   el.querySelectorAll('.market-buy').forEach(btn => {
     btn.onclick = () => {
       const r = this.market.buy(btn.dataset.table, btn.dataset.id);
@@ -22603,8 +22844,9 @@ _stripInventoryForLoadout(){
     for (const c of ['chest', 'bag', 'pocket', 'safe']) {
       if (inv.addToContainer(c, uid).ok) return uid;
     }
-    inv.addToContainer('stash', uid);
-    return uid;
+    if(table!=='keycards' && inv.addToContainer('stash', uid).ok)return uid;
+    inv.destroyItem(uid);
+    return null;
   }
 
   // ★ 制式券附带备用弹匣：先创建标准弹匣，再用随身散装弹药逐发压满。
@@ -25904,20 +26146,7 @@ _bindCameraControls() {
 
   // 门禁卡只认“随身容器”里的；仓库/搜刮网格里的卡不能直接刷门。
   _hasKeycardOnPerson(defId) {
-    const inv = this.inventory;
-    if (!inv || !inv.items) return false;
-    for (const it of inv.items.values()) {
-      if (!it || it.table !== 'keycards' || (defId && it.defId !== defId)) continue;
-      const parent = inv.parentOf && inv.parentOf.get ? inv.parentOf.get(it.uid) : null;
-      // ★ 与 RaidDirector.hasKeycard 同一规则：随身容器是 'c:pocket' / 'c:chest' / 'c:bag'。
-      //   旧版把所有 'c:' 开头都排除，等于“捡到卡也永远不算在身上”。
-      if (!parent) continue;
-      const p = String(parent);
-      if (p === 'stash' || p === 'c:stash') continue;
-      if (p === 'c:loot' || p.startsWith('c:loot')) continue;
-      return true;
-    }
-    return false;
+    return !!carriedCard(this.inventory,defId);
   }
 
   // 所有现场交互的唯一分发口（field.js 只回传 action 字符串）。
@@ -27892,6 +28121,7 @@ _bindCameraControls() {
     document.getElementById('game-screen').appendChild(container);
   }
 
+  placePanels(this.engine.profile);
   const gameScreenEl = document.getElementById('game-screen');
   if (!isMobile) {
     container.style.display = 'none';

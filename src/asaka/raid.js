@@ -1,3 +1,4 @@
+import {carriedCard,ease} from '../interactions.js';
 /* ============================================================
    LaiAsaka · NF-17C 剧情 raid 的切片导演
    ------------------------------------------------------------
@@ -234,7 +235,7 @@ export class RaidDirector {
     let glow = null;
     try {
       const scene = this.world.engine.renderer.scene;
-      mesh = this.world.engine.meshes.build('obstacle', { w: 0.38, h: 0.05, d: 0.24, color: 0x6fe0ff });
+      mesh = this.world._makeAccessCard?.(false) || this.world.engine.meshes.build('obstacle', { w: 0.38, h: 0.05, d: 0.24, color: 0x6fe0ff });
       mesh.position.set(cfg.x, cfg.y || 1.4, cfg.z);
       scene.add(mesh);
       glow = this.world.engine.meshes.build('spark', { color: 0x8fe0ff });
@@ -247,22 +248,7 @@ export class RaidDirector {
   }
 
   hasKeycard(requires) {
-    const inv = this.app && this.app.inventory;
-    if (!inv || !inv.items) return false;
-    for (const it of inv.items.values()) {
-      if (!it || it.table !== 'keycards') continue;
-      if (requires && it.defId !== requires) continue;
-      const parent = inv.parentOf && inv.parentOf.get ? inv.parentOf.get(it.uid) : null;
-      // ★ 随身容器里的卡才算“带着”。旧版把 'c:pocket' / 'c:chest' 也一起排除了，
-      //   于是玩家明明捡到卡，读卡门仍显示“需要门禁卡”，按钮当然没反应。
-      //   只排除仓库和搜刮临时网格（c:loot*），随身口袋/胸挂/背包/安全箱都算。
-      if (!parent) continue;
-      const p = String(parent);
-      if (p === 'stash' || p === 'c:stash') continue;
-      if (p === 'c:loot' || p.startsWith('c:loot')) continue;
-      return true;
-    }
-    return false;
+    return !!carriedCard(this.app?.inventory,requires);
   }
 
   _nearCardDoor() {
@@ -310,6 +296,9 @@ export class RaidDirector {
   _openCardDoor(cd) {
     if (!cd || cd.open) return;
     cd.open = true;
+    const at=this.world.pois.indexOf(cd.poi);
+    if(at>=0)this.world.pois.splice(at,1);
+    cd.reader?.userData?.led?.material?.color?.setHex(0x69efaa);
     const o = cd.obs;
     if (o) {
       try { if (o.mesh) this.world.engine.renderer.scene.remove(o.mesh); } catch (_) {}
@@ -327,6 +316,15 @@ export class RaidDirector {
   destroy() {
     if (this._destroyed) return;
     this._destroyed = true;
+    const process=this.world?.actionProcess;
+    if(process?.current?.id?.startsWith('raid_'))process.cancel('结束战局',true);
+    for(const mesh of [this._cardPickup?.mesh,this._cardPickup?.glow,...(this.cardDoors||[]).flatMap(cd=>[cd.reader,cd.reader?.userData?.led])]){
+      mesh?.removeFromParent?.();
+    }
+    for(const poi of [this._cardPickup?.poi,...(this.cardDoors||[]).map(cd=>cd.poi)]){
+      const index=this.world?.pois?.indexOf(poi);
+      if(index>=0)this.world.pois.splice(index,1);
+    }
     this._clearPoi();
     this._stopCinematicKey();
     try { raidDoc()?.getElementById('hud')?.classList.remove('raid-cinema-on'); } catch (_) {}
@@ -618,14 +616,40 @@ export class RaidDirector {
       this.world._hint('当前动作尚未完成', 'y');
       return true;
     }
+    const door=act.key.startsWith('card_')?this.cardDoors.find(cd=>cd.cfg===act.obj):null;
+    const card=door && carriedCard(this.app.inventory,door.cfg.requires);
+    const pickup=act.key==='keycard'?this._cardPickup:null;
+    const shutter=door?.obs?.mesh;
+    const startY=shutter?.position.y||0;
+    const led=door?.reader?.userData?.led?.material?.color;
+    const valid=()=>{
+      if(this._destroyed || !this.world.running || this.world.player?.alive===false || this.world.player?.status?.isDowned?.())return false;
+      if(door && (!card || !carriedCard(this.app.inventory,door.cfg.requires,card.uid)))return false;
+      if(pickup && pickup!==this._cardPickup)return false;
+      return this._currentAction()?.key===act.key;
+    };
+    const restore=()=>{
+      if(shutter)shutter.position.y=startY;
+      if(pickup?.mesh)pickup.mesh.visible=true;
+      led?.setHex(0x8fe0ff);
+    };
     this.world.actionProcess.start({
       id: 'raid_' + act.key,
+      onTick:t=>{
+        if(!valid()){this.world.actionProcess.cancel('交互中断');return;}
+        if(pickup?.mesh)pickup.mesh.visible=t<.34;
+        if(door){
+          led?.setHex(t<.52?0xf4b941:0x69efaa);
+          if(shutter)shutter.position.y=startY+ease((t-.54)/.46)*((door.cfg.yMax||6.8)-(door.cfg.yMin||0));
+        }
+      },
       label: act.label,
       duration: act.duration,
       cancelable: true,
       onComplete: () => {
+        if(!valid()){restore();return;}
         if (act.key === 'keycard') {
-          this._pickupKeycard();
+          if(!this._pickupKeycard())restore();
         } else if (act.key.startsWith('card_')) {
           const id = act.key.slice(5);
           const cd = this.cardDoors.find(c => c.cfg.id === id);
@@ -649,7 +673,7 @@ export class RaidDirector {
           this._setStage('extract');
         }
       },
-      onCancel: () => this.world._log('动作被打断', 'y'),
+      onCancel: () => {restore();this.world._log('动作被打断', 'y');},
     });
     return true;
   }

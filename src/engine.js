@@ -1392,11 +1392,13 @@ const buildHumanoid = (spec, opts) => {
   const pivot = new THREE.Vector3();
   g.poseActor = actor => {
     const {tilt,lean,hip,bend,slide,fold} = stanceTransform(actor);
-    g.rotation.x += tilt;
-    g.rotation.z += lean;
+    const brace=actor._brace||0, cover=actor._eyeCover||0, pat=actor._pat||0;
+    g.rotation.x += tilt+.37*brace+.17*cover+.12*pat;
+    g.rotation.z += lean+.34*brace;
+
     pivot.set(0,1,0).applyQuaternion(g.quaternion);
     g.position.x -= pivot.x;
-    g.position.y += hip-pivot.y;
+    g.position.y += hip-pivot.y-.24*brace;
     g.position.z -= pivot.z;
     for (const leg of [lleg,rleg]) {
       leg.rotation.x = leg.rotation.x*(1-bend*.65) - bend + slide*.65 - fold*.65;
@@ -1410,7 +1412,25 @@ const buildHumanoid = (spec, opts) => {
         arm.children[0].rotation.x=-1.65;
       }else arm.rotation.z=0;
     }
-    head.rotation.x = actor.prone ? -.94 : fold*.48;
+    if(actor._reaching){
+      larm.rotation.x=-1.26*actor._reaching;
+      larm.rotation.z=.24*actor._reaching;
+      larm.children[0].rotation.x=-.38-.52*actor._reaching;
+      rarm.rotation.x=-.47*actor._reaching;
+    }
+    if(brace || cover || pat){
+      for(const arm of [larm,rarm]){
+        const side=arm===larm?-1:1;
+        arm.rotation.z=side*(.97*brace+.36*cover-.28*pat);
+        arm.rotation.x=-.62*brace-1.19*cover-(side<0?.85:.42)*pat;
+        arm.children[0].rotation.x=-.38-.75*brace-1.32*cover-.91*pat;
+      }
+      lleg.rotation.x-=.75*brace;
+      rleg.rotation.x+=.34*brace;
+      leftKnee.rotation.x+=1.1*brace;
+      rightKnee.rotation.x+=.41*brace;
+    }
+    head.rotation.x = actor.prone ? -.94 : fold*.48+.54*cover+.24*brace;
   };
 
   //   只影响视觉，不参与碰撞与伤害判定。
@@ -2090,6 +2110,7 @@ _solveGround(b){
   if (stoodOn) {
     b.position.y = bestGroundY + b.halfH;
     if (vY < 0) {
+      if(-vY>5)b.landingSpeed=Math.max(b.landingSpeed||0,-vY);
       b.velocity.y = -vY * b.restitution;
       if (Math.abs(b.velocity.y) < 0.5) b.velocity.y = 0;
     }
@@ -2173,6 +2194,7 @@ _solveGround(b){
   c.position.z += nz * overlap;
   const vn = c.velocity.x * nx + c.velocity.z * nz;
   if (vn < 0) {
+    if(-vn>8)c.wallImpact=Math.max(c.wallImpact||0,-vn);
     const e = c.restitution;
     c.velocity.x -= (1 + e) * vn * nx;
     c.velocity.z -= (1 + e) * vn * nz;

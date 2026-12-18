@@ -387,7 +387,7 @@ export const AISystem = {
   },
 
   _trainingDummyMove(world, enemy, dt) {
-    const mode = (world.training && (world.training.dummyMoveMode || (world.training.dummyMove ? 'patrol' : 'still'))) || 'still';
+    const mode = enemy._rangeSettings?.dummyMoveMode || (world.training && (world.training.dummyMoveMode || (world.training.dummyMove ? 'patrol' : 'still'))) || 'still';
     if (!enemy._dummyHome) {
       const h = enemy.home || { x: enemy.body.position.x, z: enemy.body.position.z };
       enemy._dummyHome = { x: h.x, z: h.z };
