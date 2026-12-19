@@ -60,3 +60,14 @@ export function shieldContact(actor,ox,oy,oz,dx,dy,dz,maxDistance){
   if(pane && !(shield.windowDur>0))return null;
   return {t,point:{x,y,z},shield,key:pane?'windowDur':'dur'};
 }
+
+// Local perforation and whole-panel durability are separate. A compromised
+// panel can still stop a weaker round on a different impact.
+export function shieldAbsorption(item,key,energy,pen){
+  const pane=key==='windowDur',max=pane?90:item.durMax||1600;
+  const health=Math.min(1,Math.max(0,item[key]/max));
+  const limit=(pane?1250:4150)*(.32+.68*health)/(1+Math.max(0,pen-(pane?1:3))*.72);
+  const absorbed=Math.min(energy,limit,item[key]*(pane?25:45));
+  item[key]=Math.max(0,item[key]-(absorbed+.35*Math.min(energy-absorbed,limit))/(pane?25:45));
+  return absorbed;
+}

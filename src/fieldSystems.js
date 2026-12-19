@@ -131,6 +131,48 @@ export function createVehicle(w,type,x,z,base=0){
       }
     }
   }
+  if(!w.training){
+    // Viewport and occupant are positioned in the same local frame as crewImpact.
+    const z=air?3.04:tank?3.34:3.06,y=air?1.64:tank?1.35:2.09;
+    target.port={z,y,w:tank?.36:.87,h:tank?.13:.32};
+    target.glassHP=tank?3200:air?900:640;
+    const {w:hw,h:hh}=target.port;
+    part(0x101820,0,y,z,hw*2+.08,hh*2+.07,.042);
+    const occupant=target.occupant=new T.Group();
+    root.add(occupant);occupant.visible=false;
+    block(occupant,trim,0,y-.14,z+.054,.54,.14,.05);
+    block(occupant,0xbd9676,0,y,z+.058,.245,.24,.055);
+    block(occupant,metal,0,y+.092,z+.062,.29,.113,.078);
+    block(occupant,rubber,0,y+.007,z+.089,.248,.054,.032);
+    target.glass=part(0x83bdd2,0,y,z+.136,hw*2,hh*2,.014,.32);
+    const cabin=target.cabin=new T.Group();
+    w.engine.renderer.scene.add(cabin);cabin.visible=false;
+    const inside=(color,...args)=>block(cabin,color,...args);
+    inside(trim,0,-.47,.92,2.4,.32,.51);
+    inside(rubber,0,-.309,.91,2.35,.048,.52);
+    inside(metal,0,tank?.32:.57,.89,2.35,.11,.34);
+    for(const s of [-1,1]){
+      inside(trim,s*.87,.02,.88,.075,1.34,.095).rotation.x=-.22;
+      inside(rubber,s*.99,-.49,0,.23,.57,1.85);
+      inside(metal,s*.75,-.39,.614,.31,.13,.064);
+      for(let j=0;j<4;j++)inside(j===3?0xc97f38:0x69878b,s*(.65+.063*j),-.375,.574,.041,.052,.025);
+      inside(0x060f13,s*.28,-.36,.618,.43,.133,.055);
+      for(let j=0;j<9;j++)inside(j===8?0xd99946:0x53c6bc,s*(.117+.04*j),-.35,.587,.027,.036,.008);
+    }
+    if(!air&&!tank){
+      target.wheel=new T.Mesh(new T.TorusGeometry(.192,.016,8,32),new T.MeshStandardMaterial({color:rubber}));
+      cabin.add(target.wheel);target.wheel.position.set(0,-.382,.486);
+      for(let i=0;i<3;i++){
+        const a=i*Math.PI*2/3;
+        block(target.wheel,trim,.096*Math.sin(a),-.096*Math.cos(a),0,.025,.19,.022).rotation.z=a;
+      }
+    }else{
+      for(const s of [-1,1]){
+        inside(rubber,s*.29,-.35,.476,.05,.237,.065).rotation.x=.19;
+        inside(0xc06235,s*.29,-.229,.496,.032,.018,.037);
+      }
+    }
+  }
   return target;
 }
 

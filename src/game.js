@@ -1,5 +1,5 @@
 import {checkAction,fragmentBurst,weaponCloud} from './weaponEffects.js';
-import {setupVehicle,fleetTick,vehicleCamera,board,dismount,nearestVehicle} from './asaka/fleet.js';
+import {reloadVehicle,mountCrew,releaseCrew,crewImpact,setupVehicle,fleetTick,vehicleCamera,board,dismount,nearestVehicle} from './asaka/fleet.js';
 import {suitTick,trackSuitTarget,frontContact} from './suit.js';
 import {createVehicle,shieldView} from './fieldSystems.js';
 import {guide} from './asaka/navigation.js';
@@ -18,7 +18,7 @@ import { glove, CombatParticles } from './combatVisuals.js';
 import { bindings, editControls, positions, place, placePanels } from './controls.js';
 import {actorFrame, replayPair, replayAngle, replayWindow} from './replay.js';
 import {startMove, advanceMove} from './stance.js';
-import {spawnIdentity, shieldContact, faceCovered, fractureStage, cracks} from './fieldGear.js';
+import {spawnIdentity, shieldAbsorption, shieldContact, faceCovered, fractureStage, cracks} from './fieldGear.js';
 import { faceOf } from './gallery.js';
 import { finish, inspectPose, reloadPose, resetProp } from './viewPose.js';
 import { enamel, prism, furniture, magazine } from './propArt.js';
@@ -569,6 +569,7 @@ class EntityStatus {
       const p = this.parts[k];
       if (p.fracture > 0 && p.fracture <= maxSeverity) {
         p.fracture = 0;
+        p.hp=Math.max(p.hp,p.maxHp*(limbsOnly ? .09:.16));
         fixed++;
       }
     }
@@ -586,8 +587,8 @@ class EntityStatus {
     const apply = (p) => {
       if (!p || p.hp >= p.maxHp) return;
       const before = p.hp;
-      p.hp = Math.min(p.maxHp, p.hp + p.maxHp * amount);
-      healed += p.hp - before;
+      p.hp = Math.min(p.maxHp, Math.max(0,p.hp) + p.maxHp * amount);
+      healed += p.hp - Math.max(0,before);
     };
     if (typeof partOrAll === 'string') apply(this.parts[partOrAll]);
     else for (const k in this.parts) apply(this.parts[k]);
@@ -1247,6 +1248,12 @@ this._navGrid = null;
       });
     }
     this._spawnEnemies();
+    for(const v of this.fleet||[]){
+      if(!v.hostile)continue;
+      const spec=this.engine.content.get('enemies','nipsel_guard');
+      this._spawnEnemy(spec,v.slot.x,v.slot.z,1,{prazer:false});
+      mountCrew(v,this.enemies.at(-1));
+    }
     if (this.matchAllies) {
       try { this._spawnAllies(); }
       catch (e) { console.warn('[World] 友方 AI 生成失败（不影响本局）:', e); }
@@ -4641,6 +4648,24 @@ _dropItemToGround(uid) {
   const dropX = p.body.position.x + Math.sin(angle) * dropDist;
   const dropZ = p.body.position.z - Math.cos(angle) * dropDist;
 
+  // Move the complete special-equipment tree. Serialising just the root
+  // would refill broken viewports and discard weapons mounted on the frame.
+  if(inv.isSpecial(item) && cName!=='loot'){
+    const old=inv.containers.loot,grid=new GridContainer(8,6);
+    inv.containers.loot=grid;
+    let accepted=false;
+    try{accepted=inv.addToContainer('loot',uid,{noMerge:true}).ok;}
+    finally{inv.containers.loot=old;}
+    if(!accepted)return false;
+    inv.parentOf.set(uid,null); // The loose grid is not bound until opened.
+    const drop=this._spawnGroundLoot(dropX,dropZ,[],'特殊装备');
+    drop.grid=grid;drop.opened=true;item.searched=true;
+    this._syncWeaponsFromInventory();
+    this._syncArmorFromInventory();
+    this._weightT=0;
+    return true;
+  }
+
   const makeSpec = (it) => ({
     table: it.table,
     defId: it.defId,
@@ -4652,6 +4677,7 @@ _dropItemToGround(uid) {
     attachments: it.attachments || undefined,
     extras: {
       lockValue: true,
+      windowDur: it.windowDur,
       valueMul: it.valueMul,
       damaged: !!it.damaged,
       empSurge: it.empSurge || 0,
@@ -5047,9 +5073,14 @@ if (!this.engine.renderer.scene.children.includes(this.engine.renderer.camera)) 
   // ★ 本局开局时的随身重量。重装/特种配装本身可能已经超过 1.35 倍硬上限，
   //   若硬上限仍按裸负重算，玩家一进图就无法再捡任何东西。这里给“开局负重”
   //   留 6kg 余量，保证再重也有最低限度的拾取空间，同时不随拾取无限膨胀。
-  this.player._carryWeightFloor = inv ? inv.getCarryWeight() : 0;
+  this.player._carryWeightFloor = inv ? inv.getCarryWeight()-inv.equippedLoad() : 0;
   this.player.carryHardLimit = Math.round(Math.max(carryLimit * 1.35, this.player._carryWeightFloor + 6) * 10) / 10;
-  if (inv) inv.maxCarryWeight = this.player.carryHardLimit;
+  if (inv){
+    inv.maxCarryWeight=this.player.carryHardLimit;
+    this.player.carryHardLimit=inv.maxCarryWeight;
+    this.player.baseCarryLimit=carryLimit;
+    this.player.carryLimit=carryLimit+inv.assistKg();
+  }
   this._carriedValueTimer = 0;
   this._bob = { phase: 0 };
   this._sprintProgress = 0;
@@ -7362,6 +7393,7 @@ _refillTrainingLoadout() {
   if(this.riding){
     this._refreshEdges();
     if(this._edge.interact)dismount(this);
+    else if(this._edge.reload)reloadVehicle(this);
   }else this._updatePlayer(dt);
   if(this.fleet)fleetTick(this,dt);
   // ★ 暴露提示已按反馈取消：位置是否暴露由 AI 行为和声音/激光反馈体现，
@@ -7420,7 +7452,7 @@ this._updateNearbyList();
   // ★ 5. 物理同步与渲染
   this.physics.step(dt);
   // ★ 物理之后做一次玩家脱困：墙角/门框/家具缝里被挤住时，主动挪到最近空位。
-  this._unstickPlayer(dt);
+  if(!this.riding)this._unstickPlayer(dt);
   this._syncMeshes(dt);
   this._syncRiotView(dt);
   this._updateAimFovAndLaser(dt);
@@ -7572,7 +7604,9 @@ _updatePlayer(dt){
   if (!this._weightT || this.time - this._weightT > 0.25) {
     this._weightT = this.time;
     const inv = this.engine.app && this.engine.app.inventory;
+    if(inv)inv.shieldBack=!!p.shieldStowed;
     p.carryWeight = inv ? inv.getCarryWeight() : 0;
+    p.carryLimit=(p.baseCarryLimit??=p.carryLimit||34)+(inv?.assistKg?.()||0);
     // 装备槽变化（脱甲/换甲/背包内挪甲）同步到承伤模型
     this._syncArmorFromInventory();
     const lim = p.carryLimit || 34;
@@ -7581,8 +7615,8 @@ _updatePlayer(dt){
     //   若开局配装已超过该值（重装/特种），则以开局重量 + 6kg 作为下限，
     //   避免“一进图就超硬限、连一枚弹匣都捡不起来”。
     const raidFloor = Math.max(0, p._carryWeightFloor || 0);
-    p.carryHardLimit = Math.round(Math.max(lim * 1.35, raidFloor + 6) * 10) / 10;
-    if (inv) inv.maxCarryWeight = p.carryHardLimit;
+    p.carryHardLimit = Math.round(Math.max(p.baseCarryLimit * 1.35, raidFloor + 6) * 10) / 10;
+    if (inv){inv.maxCarryWeight=p.carryHardLimit;p.carryHardLimit=inv.maxCarryWeight;}
     if (p.carryWeight > p.carryHardLimit && !p._overCapLogged) {
       p._overCapLogged = true;
       this._log('负重超过硬上限（' + p.carryWeight.toFixed(1) + '/' + p.carryHardLimit.toFixed(1) + 'kg），无法再拾取物品', 'r');
@@ -10048,6 +10082,7 @@ _meleeAttack(owner, weapon) {
           cover = 0.12 + 0.12 * ratio * ratio;
         }
       }
+      if(v.vehicleSeat?.hp>0)cover*=v.vehicleSeat.type==='tank' ? .075:.38;
       const falloff = Math.max(0, 1 - d / pr.radius);
       const energy = pr.damage * falloff * (effect==='he' ? Math.sqrt(falloff) : falloff) * cover;
       this._pendingHitSrcX = x;
@@ -10055,12 +10090,15 @@ _meleeAttack(owner, weapon) {
       if (energy >= 40) {
         const part = vParts[Math.floor(Math.random() * vParts.length)];
         if (v === this.player) {
-          this._damagePlayer(v, energy, 0, part, x, z, { spec: { name: effect==='he'?'高爆导弹':'破片手雷' } }, 'blast');
+          this._damagePlayer(v, energy, 0, part, x, z, pr.owner?.spec?pr.owner:{ spec: { name: effect==='he'?'高爆弹':'破片手雷' } }, 'blast');
         } else {
           this._damageEnemy(v, energy, 0, part, byPlayer, 'blast',pr.owner);
         }
       }
-      if(effect==='he') continue;
+      if(effect==='he'){
+        this._pendingHitSrcX=this._pendingHitSrcZ=undefined;
+        continue;
+      }
       // ★ 真实手雷有上百枚预制破片；逐枚结算不现实，这里按弹体数据抽样 8~12 枚，
       //   每一枚都是独立伤害、独立失血与独立日志，不再固定“三颗”。
       //   cover 同时减少“飞到目标身上的破片数”和单枚能量。
@@ -11762,7 +11800,7 @@ this.emitSound('malignant', 1.0 * audibleMul, (def.range ? def.range * 1.5 : 150
 
 _raycastBullet(owner, ox, oy, oz, dirX, dirY, dirZ, baseEnergy, range, weaponDef, ammoDef, isPlayer, velMul,plume=null){
   // ★ 只要不是自己，物理上都可以挡住子弹
-  const hitFilter = (body) => body !== owner.body && (body.userData?.type === 'enemy' || body.userData?.type === 'player' || body.userData?.type === 'obstacle' || body.userData?.type === 'container');
+  const hitFilter = (body) => body !== owner.body && body!==owner.vehicleSeat?.body && !body.userData?.ref?.vehicleSeat && (body.userData?.type === 'enemy' || body.userData?.type === 'player' || body.userData?.type === 'obstacle' || body.userData?.type === 'container');
 
   const dirLen = Math.hypot(dirX, dirY, dirZ) || 1;
   let nx = dirX / dirLen, ny = dirY / dirLen, nz = dirZ / dirLen;
@@ -11814,7 +11852,7 @@ _raycastBullet(owner, ox, oy, oz, dirX, dirY, dirZ, baseEnergy, range, weaponDef
   if(groundT>0 && groundT<(hit?.t??range)){
     hit={body:{userData:{type:'obstacle'}},t:groundT,point:{x:ox+nx*groundT,y:0,z:oz+nz*groundT}};
   }
-  const shieldHit=owner!==this.player && shieldContact(this.player,ox,oy,oz,nx,ny,nz,hit?.t??range);
+  const shieldHit=!this.riding && owner!==this.player && shieldContact(this.player,ox,oy,oz,nx,ny,nz,hit?.t??range);
   const behindShield=hit;
   if(shieldHit)hit={...shieldHit,body:this.player.body};
   const useDrone = !!(droneHit && (!hit || droneT < hit.t));
@@ -11896,9 +11934,7 @@ const pen = currentPen;
     const {shield,key}=shieldHit;
     const defender=this.player;
     if(defender.armor?.shield!==shield || !defender.alive)return;
-    const cost=key==='windowDur'?36:80;
-    const absorbed=Math.min(energy,shield[key]*cost);
-    shield[key]=Math.max(0,shield[key]-absorbed/cost);
+    const absorbed=shieldAbsorption(shield,key,energy,pen);
     if(absorbed>=3200 && defender.status?.parts?.larm)defender.status.parts.larm.fracture=true;
     if(absorbed>0){
       this._playSFX('fracture',{volume:.34});
@@ -11920,6 +11956,10 @@ const pen = currentPen;
   const vehicle=hit?.body?.userData?.vehicle;
   if(vehicle && !useAppendage && vehicle.hp>0 && (vehicle===this.rangeVehicle||this.fleet?.includes(vehicle))){
     this._spawnSpark(endX,endY,endZ);
+    if(vehicle.field && crewImpact(this,vehicle,{x:ox,y:oy,z:oz},{x:nx,y:ny,z:nz},energy,pen,owner)){
+      if(isPlayer)this._hint(vehicle.glassHP?'观察窗受损':'观察窗击穿','y');
+      return;
+    }
     const report=hitTarget(vehicle,hit.point,energy);
     if(isPlayer)this._hint(report,'y');
     return;
@@ -12806,6 +12846,7 @@ _damagePlayer(player, energy, pen, part = 'thorax', srcX, srcZ, sourceEnt = null
   dmg = Math.max(0, Number(dmg) || 0);
   dist = Math.max(0, Math.round(Number(dist) || 0));
   this._endMimic(enemy, true);
+  if(enemy.vehicleSeat)releaseCrew(enemy.vehicleSeat);
   enemy.alive = false;
   enemy.isDownedState = false;
   // ★ 尸体不是“打开就全知道”：所有遗物先处于未搜索状态，玩家在背包里逐件搜索。
@@ -14259,6 +14300,7 @@ _updateDeathCamera(dt) {
     for (const e of this.enemies) {
       if (e._mimicLock && (!e.alive || this.time >= e._mimicUntil)) this._endMimic(e, true);
       if (!e.alive) continue;
+      if(e.vehicleSeat)continue;
       this._updateStability(e, dt);
       if (e.isCivilian) {
         this._updateCivilian(e, dt);
@@ -17675,8 +17717,7 @@ _trySearchContainer(){
         const r = st.parts[k].hp / st.parts[k].maxHp;
         if (r < ratio) { ratio = r; worst = k; }
       }
-      if (worst) st.parts[worst].hp = Math.min(st.parts[worst].maxHp,
-        st.parts[worst].hp + st.parts[worst].maxHp * 0.15);
+      if (worst) st.restorePartHp(worst,0.15);
     } else {
       st.blood = Math.min(st.maxBlood, st.blood + st.maxBlood * 0.08);
       st.sealBleeding(use.bleedSeal || 1);
@@ -17685,8 +17726,7 @@ _trySearchContainer(){
         const r = st.parts[k].hp / st.parts[k].maxHp;
         if (r < ratio) { ratio = r; worst = k; }
       }
-      if (worst) st.parts[worst].hp = Math.min(st.parts[worst].maxHp,
-        st.parts[worst].hp + st.parts[worst].maxHp * 0.1);
+      if (worst) st.restorePartHp(worst,0.1);
     }
     st.updateOverallHealth();
     if (healer && healer.isAlly) {
@@ -20293,6 +20333,8 @@ _updateSoundSystem(dt) {
     const p=this.player;
     if(!p?.alive||!(p.armor?.shield?.dur>0)||this.riding||p._controllingDrone||this.replayMode)return;
     p.shieldStowed=!p.shieldStowed;
+    this.engine.app.inventory.shieldBack=p.shieldStowed;
+    this._weightT=0;
     this._playSFX('reload',{volume:.26});
   }
 
@@ -20335,7 +20377,7 @@ _updateSoundSystem(dt) {
     const lights = Array.isArray(lightEntries) ? lightEntries : [];
     const mount = this._helmThermalItem();
     const hasThermal = !!(mount && this._hasHelmetShell());
-    if (!p?.alive || p._controllingDrone || this.replayMode || (!lasers.length && !lights.length && !hasThermal && !this._shieldUid && !(p.armor?.shield?.dur>0))) { panel.style.display = 'none'; return; }
+    if (!p?.alive || this.riding || p._controllingDrone || this.replayMode || (!lasers.length && !lights.length && !hasThermal && !this._shieldUid && !(p.armor?.shield?.dur>0))) { panel.style.display = 'none'; return; }
     panel.style.display = 'flex';
     const SLOT = { grip: '握把', sideTactical: '侧轨', muzzle: '枪口', sight: '瞄具' };
     const rows = [];
@@ -20949,6 +20991,7 @@ _syncMeshes(dt){
 
     // ★ 视觉平滑：碰撞体换高度（蹲/起身/翻越）与朝向突变（绕障/转身）时，
     //   模型不再逐帧瞬移或像陀螺一样旋转；逻辑朝向 enemy.angle 仍即时生效。
+    if(e.vehicleSeat){e.mesh.visible=false;continue;}
     syncProtection(e.mesh,e.armor);
     this._refreshEnemyWeaponVisual(e);
     if (e._visY === undefined || Math.abs(e._visY - e.body.footY) > 2.5) e._visY = e.body.footY;
@@ -21011,7 +21054,7 @@ _syncMeshes(dt){
   }
 }
 
-  pause(){ this.paused = true; this.player?._touchEdges?.clear(); try { this.engine.input.releaseAll(); } catch (_) {} this._thermalHide(); this._renderOutpostHud(null); }
+  pause(){ this.riding?.control.clear(); this.paused = true; this.player?._touchEdges?.clear(); try { this.engine.input.releaseAll(); } catch (_) {} this._thermalHide(); this._renderOutpostHud(null); }
   resume(){ this.paused = false; try { this.engine.input.releaseAll(); } catch (_) {} }
 
 _end(success){
@@ -21061,6 +21104,11 @@ if(this._riotView){
   this._riotView=null;
 }
 this._ammoCloud?.dispose();this._ammoCloud=null;
+this.removeDrivePanel?.();
+for(const v of this.fleet||[]){
+  v.cabin?.removeFromParent();
+  v.cabin?.traverse(o=>{o.geometry?.dispose();o.material?.dispose();});
+}
 this.fleetHud?.remove();
 this.fleet=null;
 this.engine.app?.bagUI?._cancelDrag?.();

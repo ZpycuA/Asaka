@@ -1207,9 +1207,9 @@ this._rimLight = rim;
 // Only replace matching surfaces, so existing blink, tail and limb tracks stay live.
 const castAssets = new Map();
 export function loadCastSurfaces(id) {
-  if (!Object.hasOwn(looks,id)) return Promise.resolve(null);
+  if (id!=='guard' && !Object.hasOwn(looks,id)) return Promise.resolve(null);
   if (!castAssets.has(id)) {
-    const url = new URL('../assets/actors/' + id + '.glb', import.meta.url);
+    const url = new URL('../assets/actors/blender/' + id + '.glb', import.meta.url);
     const task = new GLTFLoader().loadAsync(url.href).then(({scene}) => {
       const surfaces = new Map();
       scene.traverse(node => {
@@ -1235,10 +1235,27 @@ export function applyCastSurfaces(group,surfaces) {
   group.traverse(node => {
     if (!node.isMesh || node.userData.isGlow) return;
     const key = node.name || node.userData.part;
+    // The exported outfit contains cuffs, boots, ornaments and the shaped torso.
+    // Keep the old limb pivots and physics volumes without drawing duplicate shells.
+    if(['shoulder','boot','ribbon','blossom','thorax','abdomen'].includes(key) ||
+        (surfaces.has('back-hair') && ['ear-left','ear-right'].includes(key))){
+      node.material=node.material.clone();
+      node.material.visible=false;
+      return;
+    }
     const source = surfaces.get(key);
     if (!source || !key || key.startsWith('__')) return;
     const previous = node.geometry;
     node.geometry = source.clone();
+    if(source.hasAttribute('color')){
+      // Limb materials were originally shared with the torso.
+      node.material=node.material.clone();
+      node.material.color.setHex(0xffffff);
+      node.material.vertexColors=true;
+      node.material.metalness=.035;
+      node.material.roughness=key==='eyes'?.28:.68;
+      node.material.needsUpdate=true;
+    }
     applied++;
     for (const child of node.children) {
       if (child.userData.isGlow) child.geometry = node.geometry;
@@ -1565,8 +1582,10 @@ const buildHumanoid = (spec, opts) => {
   }
   if (rank !== 'dummy') {
     dressActor(g,spec,{head,thorax,abdomen,larm,rarm,lleg,rleg},lodDetailEnabled());
-    if (!spec.studio && looks[spec.charId] && lodDetailEnabled() && typeof window !== 'undefined') {
-      g.castReady = loadCastSurfaces(spec.charId).then(surfaces => applyCastSurfaces(g,surfaces));
+    const actorId=Object.hasOwn(looks,spec.charId)?spec.charId:
+      (!spec.civilian && !spec.prazer && !spec.charId && rank!=='boss'?'guard':null);
+    if (actorId && (spec.studio || lodDetailEnabled() || actorId==='guard') && typeof window !== 'undefined') {
+      g.castReady = loadCastSurfaces(actorId).then(surfaces => applyCastSurfaces(g,surfaces));
     }
   }
 

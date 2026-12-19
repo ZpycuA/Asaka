@@ -374,6 +374,8 @@ if (extras.loadedQueue && Array.isArray(extras.loadedQueue)) {
     }
     const def = this.content.get(item.table, item.defId);
     if (!def) return;
+    if(def.shield || def.exoskeleton)item.weight=def.weight;
+    if(def.shield)item.windowDur??=def.windowDur;
     if (item.electronics === undefined) item.electronics = def.electronics === true;
     if (item.empShielded === undefined) item.empShielded = def.empShielded === true;
     if (item.empShieldMax === undefined) item.empShieldMax = def.empShieldMax || (def.empShielded ? 100 : 0);
@@ -824,7 +826,7 @@ if (extras.loadedQueue && Array.isArray(extras.loadedQueue)) {
     return total;
   }
 
-  consumeCompatibleAmmo(weaponDef, count, containerNames) {
+  consumeCompatibleAmmo(weaponDef, count, containerNames, queue=null) {
     if (!weaponDef || count <= 0) return 0;
     const names = containerNames || ['chest', 'pocket', 'bag', 'safe', 'stash'];
     const launcher = this.isLauncher(weaponDef);
@@ -845,6 +847,7 @@ if (extras.loadedQueue && Array.isArray(extras.loadedQueue)) {
           if (!this.isAmmoCompatible(weaponDef, ad)) continue;
         }
         const take = Math.min(it.qty || 0, left);
+        if(queue)for(let n=0;n<take;n++)queue.push(it.defId);
         it.qty -= take;
         left -= take;
         if (it.qty <= 0) this.destroyItem(uid);
@@ -1000,6 +1003,35 @@ if (extras.loadedQueue && Array.isArray(extras.loadedQueue)) {
     return out;
   }
 
+  // The base limit belongs to the wearer. Read the cell live so that an
+  // EMP, a battery swap or an unequip cannot leave behind a cached bonus.
+  set maxCarryWeight(value){this._baseLimit=value;}
+  get maxCarryWeight(){
+    return this._baseLimit>0?this._baseLimit+this.assistKg():0;
+  }
+  assistKg(uid=this.equipped.special){
+    const suit=this.items.get(uid);
+    if(!suit || suit.damaged || !(suit.dur>0))return 0;
+    const cell=this.items.get(suit.subSlots?.battery);
+    return cell?.dur>0 && !cell.damaged ? this.getDef(suit)?.assistKg||0 : 0;
+  }
+  equippedLoad(uid=this.equipped.special){
+    if(!uid)return 0;
+    const def=this.getDef(uid);
+    return this.getItemWeight(uid)*(def?.shield?(uid===this.equipped.special&&this.shieldBack?def.backLoad:def.heldLoad):1);
+  }
+  specialFits(source,uid){
+    if(!(this._baseLimit>0))return true;
+    const carried=source===this && this.isCarried(uid);
+    const before=this.getCarryWeight()-this.equippedLoad();
+    const moving=carried && uid!==this.equipped.special?this.getItemWeight(uid):0;
+    const limit=this._baseLimit+source.assistKg(uid);
+    return before-moving+source.equippedLoad(uid)<=limit+.0001;
+  }
+  shieldBlocked(item,name){
+    return item?.defId==='riot_shield' && (name.startsWith('inner:') || this._isCarryTarget(name));
+  }
+
   getCarryWeight() {
     let w = 0;
     const eqSlots = ['main', 'side', 'melee', 'helmetShell', 'helmetVisor', 'helmetEar', 'helmetMount', 'vestFiber', 'special', 'vestPlate', 'backpack', 'chestRig'];
@@ -1008,7 +1040,8 @@ if (extras.loadedQueue && Array.isArray(extras.loadedQueue)) {
       if (!uid) continue;
       const item = this.items.get(uid);
       if (!item) continue;
-      if (slot === 'backpack' || slot === 'chestRig') {
+      if(slot==='special')w+=this.equippedLoad(uid);
+      else if (slot === 'backpack' || slot === 'chestRig') {
         w += (item.weight || 0) * (item.qty || 1);
       } else {
         w += this.getItemWeight(item);
@@ -1158,6 +1191,7 @@ if (extras.loadedQueue && Array.isArray(extras.loadedQueue)) {
 
   const item = this.items.get(uid);
   if (!container || !item) return { ok: false, reason: 'no_target' };
+  if(this.shieldBlocked(item,name))return {ok:false,reason:'shield_slot'};
   if (!container.isActive) return { ok: false, reason: 'no_capacity' };
 
   if (this.wouldCreateCycle(uid, parentPath)) {
@@ -1255,6 +1289,7 @@ if (extras.loadedQueue && Array.isArray(extras.loadedQueue)) {
     const container = this.containers[name];
     const item = this.items.get(uid);
     if (!container || !item) return { ok: false, reason: 'no_target' };
+  if(this.shieldBlocked(item,name))return {ok:false,reason:'shield_slot'};
     const pos = container.items.get(uid);
     if (!pos) return { ok: false, reason: 'not_in_container' };
 
@@ -1292,7 +1327,7 @@ if (extras.loadedQueue && Array.isArray(extras.loadedQueue)) {
     //   已在身上的物品换槽不重复计重。
     // 插板槽单独处理：installPlate 会按“新插板 - 被换下旧插板”的净增重判断，
     // 否则从地上捡一块同重量的新板替换时会被当前旧板的重量重复卡住。
-    if (slot !== 'vestPlate' && this.maxCarryWeight > 0 && !this.isCarried(uid) && this.wouldExceedCarryWeight(uid)) {
+    if (slot==='special' ? !this.specialFits(this,uid) : slot !== 'vestPlate' && this.maxCarryWeight > 0 && !this.isCarried(uid) && this.wouldExceedCarryWeight(uid)) {
       return { ok: false, reason: 'overweight' };
     }
 
@@ -1466,7 +1501,7 @@ this.equipped[slot] = uid;
         extra -= targetInv.getItemWeight(oldPlateUid);
       }
     }
-    if (targetInv.getCarryWeight() + Math.max(0, extra) > targetInv.maxCarryWeight + 1e-4) {
+    if (eqSlot==='special' ? !targetInv.specialFits(this,uid) : targetInv.getCarryWeight() + Math.max(0, extra) > targetInv.maxCarryWeight + 1e-4) {
       return { ok: false, reason: 'overweight' };
     }
   }

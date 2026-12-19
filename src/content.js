@@ -237,14 +237,14 @@ const VEST_FIBER = {
   lv5: { name: 'content.vestFiber.lv5.name', desc: 'content.vestFiber.lv5.desc', w: 3, h: 3, weight: 4.0, armorLv: 5, maxDur: 100, value: 3200, rarity: 'L4', stackLimit: 1, subSlots: ['plate'] },
   // ★ Incredible 级：尼珀斯尔“执政官”智能外骨骼。占护甲槽，不可修补，靠科技电池供电。
   riot_shield: {
-    name:'防爆盾牌',desc:'正面防护。观察窗破裂后失去遮挡，重击可能造成持盾臂骨折。',
-    w:4,h:5,weight:12.4,maxDur:1600,windowDur:90,value:14000,rarity:'L4',stackLimit:1,
+    name:'防爆盾牌',desc:'展开时防护正面，背负时防护后方。盾体和观察窗独立磨损，可被击穿。仅限特殊装备位、仓库或地面。',
+    w:4,h:5,weight:25.4,heldLoad:1.18,backLoad:.82,maxDur:1600,windowDur:90,value:14000,rarity:'L4',stackLimit:1,
     shield:true,
   },
   exo_nipsel: {
     name: 'content.vestFiber.exo_nipsel.name',
     desc: 'content.vestFiber.exo_nipsel.desc',
-    w: 5, h: 4, weight: 18.5, armorLv: 6, maxDur: 1200,
+    w: 5, h: 4, weight: 42, assistKg: 58, armorLv: 6, maxDur: 1200,
     value: 68000, rarity: 'INC', stackLimit: 1,
     subSlots: ['battery'], electronics: true, empShielded: true,
     // ★ 抗磁层耐久：一次 EMP 先扣抗磁层，层破前不会直接损坏头显/外骨骼。

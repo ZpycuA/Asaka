@@ -363,8 +363,8 @@ export class BagUI {
     } else {
       const p = this.engine.app && this.engine.app.world && this.engine.app.world.player;
       const w = this.inv.getCarryWeight();
-      const lim = p ? (p.carryLimit || 24) : 24;
-      const hard = p && p.carryHardLimit ? p.carryHardLimit : lim * 1.35;
+      const lim = p ? (p.baseCarryLimit??p.carryLimit??34)+this.inv.assistKg() : 34;
+      const hard = this.inv.maxCarryWeight || lim*1.35;
       const state = w > lim ? '超重' : (w > lim * 0.75 ? '负重' : '正常');
       // 超过软上限后同时显示硬上限，让玩家知道“最多还能超到多少”
       const limText = w > lim ? `${lim.toFixed(0)}/硬 ${hard.toFixed(0)}` : lim.toFixed(0);
@@ -990,7 +990,8 @@ export class BagUI {
       const pItem = inv.items.get(item.subSlots.plate);
       if (pItem && pItem.durMax > 0) platePct = Math.max(0, Math.min(100, Math.round(pItem.dur / pItem.durMax * 100)));
     }
-    const plateTxt = platePct >= 0 ? `<span class="bagui-item-durpct upper" style="color:${platePct > 60 ? '#9fd8ff' : platePct > 30 ? '#ffe066' : '#ff8b7b'}">🛡${platePct}%</span>` : '';
+    if(def?.shield)platePct=Math.round(100*(item.windowDur??def.windowDur)/def.windowDur);
+    const plateTxt = platePct >= 0 ? `<span class="bagui-item-durpct upper" style="color:${platePct > 60 ? '#9fd8ff' : platePct > 30 ? '#ffe066' : '#ff8b7b'}">${def?.shield?'窗':'板'}${platePct}%</span>` : '';
     // ★ 医疗剩余量：血包 ml / 绷带封堵等级 / 维修耐久，不再只显示“一整个”。
     let medTxt = '';
     if (item.table === 'medical') {
@@ -1052,7 +1053,8 @@ export class BagUI {
       const pItem = inv.items.get(item.subSlots.plate);
       if (pItem && pItem.durMax > 0) platePct = Math.max(0, Math.min(100, Math.round(pItem.dur / pItem.durMax * 100)));
     }
-    const plateTxt = platePct >= 0 ? `<span class="bagui-item-durpct upper" style="color:${platePct > 60 ? '#9fd8ff' : platePct > 30 ? '#ffe066' : '#ff8b7b'}">🛡${platePct}%</span>` : '';
+    if(def?.shield)platePct=Math.round(100*(item.windowDur??def.windowDur)/def.windowDur);
+    const plateTxt = platePct >= 0 ? `<span class="bagui-item-durpct upper" style="color:${platePct > 60 ? '#9fd8ff' : platePct > 30 ? '#ffe066' : '#ff8b7b'}">${def?.shield?'窗':'板'}${platePct}%</span>` : '';
     // ★ 医疗剩余量：血包 ml / 绷带封堵等级 / 维修耐久，不再只显示“一整个”。
     let medTxt = '';
     if (item.table === 'medical') {
@@ -1715,7 +1717,8 @@ else if (item.table === 'helmetShell') targetSlot = 'helmetShell';
 
     // ★ 护甲纤维：无论在战局内还是仓库/配装页，详情都必须显示内嵌插板并允许取出。
     //   旧版只在 inMatchNow 时渲染，导致大厅里插板“看不见也拿不出来”，等于永远困在护甲里。
-    if(def?.shield)html+='<div>观察窗 '+(item.windowDur>0?Math.ceil(item.windowDur)+' / '+def.windowDur:'已破裂')+'</div>';
+    if(def?.shield)html+=`<div>盾体 ${Math.ceil(item.dur/item.durMax*100)}%　观察窗 ${Math.ceil(item.windowDur/def.windowDur*100)}%</div>
+      <div>展开负荷 ${(def.weight*def.heldLoad).toFixed(1)} kg　背负 ${(def.weight*def.backLoad).toFixed(1)} kg</div>`;
     if (item.table === 'vestFiber' && !def?.shield && !def?.exoskeleton) {
       const pUid = item.subSlots && item.subSlots.plate;
       if (pUid) {
@@ -1768,6 +1771,7 @@ else if (item.table === 'helmetShell') targetSlot = 'helmetShell';
     }
     // ★ 外骨骼电池子槽 + 6 个挂载硬点 + 头显/自动火力开关
     if (def && def.exoskeleton) {
+      html+=`<div>机架 ${def.weight} kg · 供电助力 +${def.assistKg} kg · ${inv.assistKg(uid)?'可用':'离线'}</div>`;
       const bUid = item.subSlots && item.subSlots.battery;
       const bItem = bUid ? inv.items.get(bUid) : null;
       const pct = bItem ? Math.round((bItem.dur || 0) / Math.max(1, bItem.durMax || 100) * 100) : 0;
@@ -3772,6 +3776,8 @@ _swapGridItems(inv, uidA, cNameA, posA, uidB, cNameB, posB) {
     inv = inv || (grid === this.inv.containers.loot ? this.inv : this.viewInv);
     const item = inv.items.get(uid);
     if (!item) return { ok: false };
+    if(inv.shieldBlocked(item,containerName))return {ok:false,reason:'shield_slot'};
+    if(inv._isCarryTarget(containerName)&&!inv.isCarried(uid)&&inv.wouldExceedCarryWeight(uid))return {ok:false,reason:'overweight'};
     // ★ 防御旧存档/异常物品缺尺寸：否则旋转到 1×2 格时占格计算为 NaN，物品会“卡没”。
     if (!item.w || item.w < 1) item.w = 1;
     if (!item.h || item.h < 1) item.h = 1;

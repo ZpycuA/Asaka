@@ -292,3 +292,24 @@ body:has(#game-screen.mobile-ui) #device-panel{top:30%!important;bottom:auto;max
 .bagui-grid-wrap.round-grid{display:grid;grid-template-columns:repeat(auto-fill,48px);grid-auto-rows:48px;overflow:auto;gap:0}
 .round-grid .bagui-item.filled,.round-grid>span{position:relative;width:48px;height:48px;box-sizing:border-box;touch-action:none}
 .round-grid>span{color:#b6cada;border:1px dashed #7791a9;font-size:18px}
+.drive-pad{display:none;pointer-events:none}
+@media(pointer:coarse),(any-pointer:coarse){
+ .drive-pad:not([hidden]){display:grid}
+}
+.drive-pad{position:absolute;bottom:max(12px,env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);grid-template-columns:repeat(5,clamp(44px,6vw,64px));grid-auto-rows:clamp(43px,7.5vh,62px);gap:4px;z-index:68}
+ .drive-pad button{pointer-events:auto;touch-action:none;user-select:none;-webkit-user-select:none;border-radius:9px;font:600 13px sans-serif;background:#142129dc;border:1px solid #7b9ba2;color:#fff}
+ .drive-pad button:active{background:#397378}
+ .drive-pad [data-act=forward]{grid-area:1/2}
+ .drive-pad [data-act=back]{grid-area:2/2}
+ .drive-pad [data-act=left]{grid-area:2/1}
+ .drive-pad [data-act=right]{grid-area:2/3}
+ .drive-pad [data-act=brake]{grid-area:1/3}
+ .drive-pad [data-act=rise]{grid-area:1/4}
+ .drive-pad [data-act=descend]{grid-area:2/4}
+ .drive-pad [data-act=fire]{grid-area:1/5/3/6;border-color:#be8451;background:#613b20dc}
+ .drive-pad:not([data-type=heli]) :is([data-act=rise],[data-act=descend]),.drive-pad[data-type=truck] [data-act=fire]{display:none}
+#game-screen.mobile-ui .fleet-hud{bottom:auto;top:12%;max-width:62%;font-size:11px;padding:7px}
+.drive-pad [data-act=load]{grid-area:1/1}
+.drive-pad:not([data-type=heli]) [data-act=load]{display:none}
+#game-screen:has(.drive-pad:not([hidden])) #mobile-controls .mobile-btn{display:none!important}
+#game-screen.mobile-ui .drive-pad:not([hidden]){display:grid}
