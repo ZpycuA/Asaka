@@ -1086,6 +1086,16 @@ export const AISystem = {
   },
 
   _patrol(world, enemy, dt){
+    if(enemy.patrolRoute?.length && world.layout?.transfer){
+      const route=enemy.patrolRoute, b=enemy.body;
+      const index=enemy.patrolIndex||0;
+      const [x,z,floor=0]=route[index];
+      if(Math.hypot(b.position.x-x,b.position.z-z)<1.45 && Math.abs(b.footY-floor)<.48){
+        enemy.patrolIndex=(index+1)%route.length;
+        enemy._floorRoute=null;
+      }else world._aiMoveTo(enemy,x,z,enemy.spec.speed*.54,dt,floor);
+      return;
+    }
     enemy.isCrouching = false; enemy.body.height = 2.4; enemy.body.halfH = 1.2;
     enemy.wanderT -= dt;
     const home = enemy.home || enemy.body.position;

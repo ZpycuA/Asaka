@@ -2,10 +2,10 @@ import * as THREE from 'three';
 
 // Palette and silhouettes taken from the four supplied character sheets.
 export const looks = {
-  kate:   { hair:0xef94a7, light:0xffd4df, coat:0x313447, trim:0xbd4658, iris:0xb23e63, fall:.86, plume:1 },
-  lingna: { hair:0xe68745, light:0xffdd9e, coat:0xe9e5d8, trim:0xf17028, iris:0xa9451c, fall:.68, plume:1.32 },
-  buwen:  { hair:0xc7b57e, light:0xffebc3, coat:0xe5e0cd, trim:0x75804b, iris:0x648355, fall:1.25, mantle:true },
-  yukino: { hair:0x72514c, light:0xb08b77, coat:0x413239, trim:0xc59a58, iris:0x556995, fall:1.12, plume:1.12, mantle:true }
+  kate:   { hair:0xef94a7, light:0xffd4df, coat:0x313447, trim:0xbd4658, iris:0xffbb65, fall:.86, plume:1 },
+  lingna: { hair:0xe68745, light:0xffdd9e, coat:0xe9e5d8, trim:0xf17028, iris:0xfc759e, fall:.68, plume:1.32 },
+  buwen:  { hair:0xc7b57e, light:0xffebc3, coat:0xe5e0cd, trim:0x75804b, iris:0x92ba74, fall:1.25, mantle:true },
+  yukino: { hair:0x72514c, light:0xb08b77, coat:0x413239, trim:0xc59a58, iris:0x7ba8ea, fall:1.12, plume:1.12, mantle:true }
 };
 
 // Pack strips of varying elliptical cross-section together per moving joint.
@@ -261,12 +261,22 @@ export function dressActor(group,spec,bones,detail) {
   if(fur){
     const scale=style?.plume || 1;
     let parent=group;
-    const radii=[.052,.09,.119,.137,.14,.096,.009];
+    const radii=spec.charId==='kate' ? [.039,.047,.051,.05,.046,.042,.01] :
+      [.052,.09,.119,.137,.14,.096,.009];
     for(let j=0;j<6;j++){
       const a=radii[j]*scale,b=radii[j+1]*scale;
-      const joint=new Sections(detail?10:6).add(j>=4?pale:hair,[
-        [-.168,b,b],[.026,a,a]
-      ]).mount(parent,'tail-'+j);
+      const tufts=new Sections(detail?16:8);
+      const color=j>=4?pale:hair;
+      tufts.add(color,[[-.165,b*.92,b*.92],[-.135,b,b],[-.067,(a+b)*.52,(a+b)*.52],[0,a,a],[.018,.9*a,.9*a]]);
+      if(detail) for(let i=0;i<13;i++){
+        const phi=i*2.4+j, x=Math.sin(phi), z=Math.cos(phi);
+        const tip=j===5?.002:b*1.18;
+        tufts.add(j===3&&i%3===0?pale:color,[
+          [-.19+.022*Math.sin(i*7),.0005,.0005,tip*x,tip*z],
+          [-.097,.23*a,.21*a,(a+b)*.46*x,(a+b)*.46*z],
+          [0,.12*a,.13*a,a*.81*x,a*.81*z]]);
+      }
+      const joint=tufts.mount(parent,'tail-'+j);
       joint.position.set(0,j===0?1.086:-.15,j===0?-.133:0);
       tail.push(joint);
       parent=joint;
@@ -284,7 +294,21 @@ export function dressActor(group,spec,bones,detail) {
       rarm.children[0].rotation.x=-.25-.16*speed-.03*breath;
     }
     const blink=(clock%4.31);
-    lids.scale.y=blink<.17?Math.max(.04,Math.abs(blink-.085)/.085):1;
+    const weights=lids.morphTargetInfluences;
+    if(weights?.length){
+      lids.scale.y=1;
+      const keys=lids.morphTargetDictionary;
+      const expression=group.userData.expression;
+      const smile=expression==='smiling'||expression==='relieved';
+      const angry=expression==='angry'||expression==='serious';
+      const relax=1-Math.exp(-Math.max(0,dt)*14);
+      weights[keys.blink]=Math.max(expression==='tired'?.4:0,1-Math.abs(blink-.085)/.085);
+      weights[keys.smile]+=((smile?1:Math.min(1,react+(spec.charId==='kate'?.46:.13)))-weights[keys.smile])*relax;
+      weights[keys.anger]+=((angry?1:expression==='worried'?-.8:0)-weights[keys.anger])*relax;
+      weights[keys.talk]+=((group.userData.speaking?Math.abs(Math.sin(clock*13))*.82:0)-weights[keys.talk])*relax;
+    } else lids.scale.y=blink<.17?Math.max(.04,Math.abs(blink-.085)/.085):1;
+    if(locksMesh.morphTargetInfluences?.length)
+      locksMesh.morphTargetInfluences[0]=(.24+.58*speed)*Math.sin(clock*2.1);
     locksMesh.rotation.x=.024*Math.sin(clock*1.65)+speed*.092;
     for(let i=0;i<ears.length;i++){
       const flutter=Math.pow(Math.max(0,Math.cos(clock*1.7+i*.6)),22);

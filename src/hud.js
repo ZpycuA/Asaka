@@ -1149,8 +1149,19 @@ _updateCouplingFX(p) {
         if(v.hp&&!v.hostile){ctx.fillStyle='#83f6c0';ctx.fillText(v.name,q.x,q.y-12);}
       }
       for(const t of w.layout.raid.terminals){
-        const q=P(t.x,t.z);
-        ctx.fillStyle=w.raidDirector?.[t.id]?'#82949b':'#68e0ff';ctx.fillText(t.label.split(' · ')[0],q.x,q.y);
+        const q=P(t.x,t.z),raid=w.raidDirector;
+        const active=raid?.[t.id] || (t.id==='dispatch' && raid?.rail);
+        const until=t.id==='coolant'?raid?.steamUntil:t.id==='interlock'?raid?.interlockUntil:0;
+        const timer=until>w.time?'  '+Math.ceil(until-w.time)+'s':'';
+        const floor=t.y>5?'3F':t.y>2?'2F':'1F';
+        const label=(active?'✓ ':floor+' ')+t.label.split(' · ')[0]+timer;
+        const tint=timer?'#ffc873':active?'#91acaa':'#68e0ff';
+        const width=ctx.measureText(label).width+12;
+        const y=q.y+19;
+        ctx.fillStyle='#081923ed';ctx.fillRect(q.x-width/2,y-9,width,18);
+        ctx.fillStyle=tint;ctx.fillRect(q.x-2,q.y-2,4,4);
+        ctx.fillRect(q.x-1,q.y+2,2,8);
+        ctx.fillText(label,q.x,y);
       }
       ctx.restore();
     }

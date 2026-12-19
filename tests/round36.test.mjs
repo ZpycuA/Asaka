@@ -77,15 +77,15 @@ function scenario(){
     engine:{input:{getMoveVector:()=>({x:0,z:0}),isActive:()=>false},cameraCtl:{follow(x,y,z){this.eye={x,y,z}}}},_hint(){},_pointBlocked:()=>false};
   return {v,w,actor};
 }
-test('触屏升空、第一人称机舱、失能后乘员留在机内，着陆后离机',()=>{
+test('触屏升空、第一人称机舱、结构归零后空中不弹出，着陆后自动撤离',()=>{
   const {v,w}=scenario();assert.ok(board(w,v));
   v.control.add('rise');
   for(let i=0;i<50;i++)fleetTick(w,.02);
   vehicleCamera(w,w.engine.cameraCtl);
   assert.ok(v.mesh.position.y>1);assert.ok(w.engine.cameraCtl.eye.y>2.74);assert.ok(v.cabin.visible);
-  v.hp=0;
+  v.hp=0;fleetTick(w,.02);assert.equal(w.riding,v);
   for(let i=0;i<200;i++)fleetTick(w,.02);
-  assert.equal(w.riding,v);assert.equal(v.mesh.position.y,0);assert.ok(dismount(w));
+  assert.equal(w.riding,null);assert.equal(v.mesh.position.y,0);assert.equal(v.driver,null);
   assert.equal(w.player.body.mask,7);assert.equal(v.cabin.visible,false);
 });
 test('车辆撞击有冲量，接触冷却避免逐帧伤害，乘员可被击穿',()=>{

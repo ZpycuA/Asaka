@@ -150,6 +150,30 @@ export function industrialPlant(scene,layout){
   for(const x of [-16,16])for(let i=0;i<10;i++)slab(0xf5d67f,x,.025,71-i*6,.15,.04,3);
   for(const x of [67,73])slab(0xf6edc4,x,.02,82,.7,.04,8);
   slab(0xf6edc4,70,.02,82,6,.04,.7);
+  // Inspection galleries, trunk pipes and bay markings match the physical decks.
+  for(const side of [-1,1]){
+    const x=112*side;
+    for(let z=-54;z<=54;z+=9){
+      slab(paint,x+side*12.6,6.8,z,.34,6.2,.38);
+      glow.push([0xc7f5ff,x+side*12.3,7.6,z,.18,.18,5.8]);
+      for(const offset of [-1,1]){
+        slab(iron,x+offset*5.7,6.44,z,.38,.55,.62);
+
+        slab(0xf7be54,x+offset*2.4,.018,z,.12,.025,4);
+      }
+    }
+    for(let k=0;k<3;k++){
+      drum(k===1?paint:pipe,x+side*(10+k),9.2,0,.29,114,1);
+      for(let z=-54;z<=54;z+=9)drum(iron,x+side*(10+k),9.2,z,.36,.22,1);
+    }
+    for(const sign of [-1,1]){
+      for(const y of [3.22,6.54])slab(iron,x+sign*5.75,y,0,.21,.29,51);
+      for(const z of [-48,48])slab(iron,x+sign*9.6,3.18,z,.29,.38,20);
+    }
+    for(let z=-126;z<132;z+=6)slab(0xe4e1b9,side*132,.02,z,.14,.03,3);
+    for(let i=0;i<20;i++)slab(0xe5b138,side*(i*3+3),.02,-96,1.8,.03,.14);
+  }
+  for(let x=-38;x<=38;x+=4)glow.push([0x8ddfe5,x,3.26,-107,.99,.08,.19]);
   for(const t of layout.raid.terminals){
     slab(iron,t.x,t.y+.76,t.z,1,1.52,.52);
     glow.push([0x60faca,t.x,t.y+1.16,t.z+.27,.78,.42,.04]);
@@ -170,7 +194,9 @@ export function industrialPlant(scene,layout){
   batch(round,new T.CylinderGeometry(1,1,1,24),new T.MeshStandardMaterial({roughness:.58,metalness:.41}));
   const lights=batch(glow,new T.BoxGeometry(),new T.MeshBasicMaterial());
   for(const [x,y,z,text,w] of [[0,5.45,5.56,'A1   /   总装车间',9],[58,2.48,64.38,'E1   /   成品仓',8],
-    [-57,4.5,61.39,'W1   /   机修库',9],[4,4.25,56.16,'S2   /   高架转运',6],[-52,11.8,-84.06,'N1   /   北线',7]]){
+    [-57,4.5,61.39,'W1   /   机修库',9],[4,4.25,56.16,'S2   /   高架转运',6],[-52,11.8,-84.06,'N1   /   北线',7],
+    [112,3,58.02,'E4   /   电芯封装线',8],[-112,3,58.02,'W4   /   循环水处理厂',8],
+    [0,2.85,-106.95,'N2   /   自动分拣站',8],[0,11.8,113.1,'S3   /   南部物资集散地',9]]){
     const c=document.createElement('canvas');c.width=768;c.height=128;
     const g=c.getContext('2d');g.fillStyle='#142730';g.fillRect(0,0,768,128);
     g.fillStyle='#f9b03c';g.fillRect(0,0,16,128);g.font='bold 68px sans-serif';g.fillStyle='#f5f6e8';g.fillText(text,40,88);

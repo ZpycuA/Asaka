@@ -1206,18 +1206,33 @@ this._rimLight = rim;
 // GLB surfaces are cached per cast member. Gameplay owns the joints and hit boxes.
 // Only replace matching surfaces, so existing blink, tail and limb tracks stay live.
 const castAssets = new Map();
+let textile;
+function castTexture(){
+  if(!textile) textile=new THREE.TextureLoader().loadAsync(
+    new URL('../assets/actors/weave.png', import.meta.url).href
+  ).then(map=>{
+    map.flipY=false;
+    map.anisotropy=4;
+    return map;
+  }).catch(error=>{console.warn('角色织物纹理加载失败',error);textile=null;return null;});
+  return textile;
+}
 export function loadCastSurfaces(id) {
-  if (id!=='guard' && !Object.hasOwn(looks,id)) return Promise.resolve(null);
+  if (id!=='captain' && id!=='guard' && !Object.hasOwn(looks,id)) return Promise.resolve(null);
   if (!castAssets.has(id)) {
-    const url = new URL('../assets/actors/blender/' + id + '.glb', import.meta.url);
-    const task = new GLTFLoader().loadAsync(url.href).then(({scene}) => {
+    const url = new URL('../assets/actors/blender/' + id + '.glb?v=37', import.meta.url);
+    const task = Promise.all([new GLTFLoader().loadAsync(url.href),id==='guard'?null:castTexture()]).then(([{scene},atlas]) => {
       const surfaces = new Map();
       scene.traverse(node => {
-        if (node.isMesh) surfaces.set(node.name,node.geometry);
+        if (!node.isMesh) return;
+        node.geometry.userData.rest=node.position.toArray();
+        node.geometry.userData.keys=node.morphTargetDictionary;
+        surfaces.set(node.name,node.geometry);
       });
       for (const key of ['head','eyes','fringe','uniform','larm','rarm','lleg','rleg']) {
         if (!surfaces.has(key)) throw Error('missing surface ' + key);
       }
+      surfaces.atlas=atlas;
       return surfaces;
     }).catch(error => {
       console.warn('使用内置角色模型',id,error);
@@ -1232,6 +1247,9 @@ export function loadCastSurfaces(id) {
 export function applyCastSurfaces(group,surfaces) {
   if (!surfaces || group.userData.castDisposed) return false;
   let applied = 0;
+  if(surfaces.get('larm-distal')?.hasAttribute('uv')) group.traverse(node=>{
+    if(node.name==='glove'||node.name==='fieldHand')node.visible=false;
+  });
   group.traverse(node => {
     if (!node.isMesh || node.userData.isGlow) return;
     const key = node.name || node.userData.part;
@@ -1247,13 +1265,25 @@ export function applyCastSurfaces(group,surfaces) {
     if (!source || !key || key.startsWith('__')) return;
     const previous = node.geometry;
     node.geometry = source.clone();
+    if(source.userData.rest && /^[lr](arm|leg)$/.test(key)) node.position.fromArray(source.userData.rest);
+    node.updateMorphTargets();
+    if(source.userData.keys) node.morphTargetDictionary={...source.userData.keys};
     if(source.hasAttribute('color')){
       // Limb materials were originally shared with the torso.
       node.material=node.material.clone();
       node.material.color.setHex(0xffffff);
       node.material.vertexColors=true;
       node.material.metalness=.035;
-      node.material.roughness=key==='eyes'?.28:.68;
+      node.material.roughness=key==='eyes'?.55:.78;
+      node.material.side=THREE.DoubleSide;
+      if(source.hasAttribute('uv') && surfaces.atlas){
+        node.material.map=surfaces.atlas;
+        // Unmapped vertices (buckles, skin, piping) use UV (0,0).
+        node.material.onBeforeCompile=shader=>{
+          shader.fragmentShader=shader.fragmentShader.replace('#include <map_fragment>',
+            'if(vMapUv.x > .001) diffuseColor.rgb *= mix(vec3(1.),texture2D(map,vMapUv).rgb * 1.25,.57);');
+        };
+      }
       node.material.needsUpdate=true;
     }
     applied++;
@@ -1349,6 +1379,7 @@ const buildHumanoid = (spec, opts) => {
   const rarm = limb('rarm', .34,1.87,sleeve,cuff,.33);
   for(const arm of [larm,rarm]){
     const hand=glove(THREE,arm===larm?-1:1);
+    hand.name='fieldHand';
     hand.position.y=-.36;
     hand.rotation.x=Math.PI/2;
     arm.children[0].add(hand);
@@ -1366,6 +1397,7 @@ const buildHumanoid = (spec, opts) => {
     stride += (Math.min(1, distance / Math.max(.001, dt * 3)) - stride) * Math.min(1, dt * 14);
     phase = (phase + distance * 3.7) % (Math.PI * 2);
     g.motionStrength = stride;
+
     const swing = Math.sin(phase) * stride;
     const lift = Math.cos(phase) * stride;
     lleg.rotation.x = -.48 * swing;
@@ -1582,9 +1614,9 @@ const buildHumanoid = (spec, opts) => {
   }
   if (rank !== 'dummy') {
     dressActor(g,spec,{head,thorax,abdomen,larm,rarm,lleg,rleg},lodDetailEnabled());
-    const actorId=Object.hasOwn(looks,spec.charId)?spec.charId:
+    const actorId=spec.charId==='captain'||Object.hasOwn(looks,spec.charId)?spec.charId:
       (!spec.civilian && !spec.prazer && !spec.charId && rank!=='boss'?'guard':null);
-    if (actorId && (spec.studio || lodDetailEnabled() || actorId==='guard') && typeof window !== 'undefined') {
+    if (actorId && typeof window !== 'undefined') {
       g.castReady = loadCastSurfaces(actorId).then(surfaces => applyCastSurfaces(g,surfaces));
     }
   }

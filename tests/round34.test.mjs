@@ -119,3 +119,12 @@ test('战局连续帧从键盘切至摇杆，动作、AI、粒子、物理与镜
   assert.ok(finished);
   assert.deepEqual([ai,particles,frames],[90,90,90]);
 });
+test('两翼检修平台、北线分拣台和屋顶北梯可连续步行',()=>{
+  for(const x of [-112,112]){
+    assert.equal(walk(x,73,0,0,-1,52),7.08);
+    assert.equal(walk(x,-73,0,0,1,52),7.08);
+  }
+  assert.equal(walk(57,-114,0,-1,0,19),3.68);
+  assert.equal(walk(21,-82,0,-1,0,18),3.68);
+  assert.equal(walk(0,-82,3.68,0,1,22),7.08);
+});

@@ -71,3 +71,48 @@ export function shieldAbsorption(item,key,energy,pen){
   item[key]=Math.max(0,item[key]-(absorbed+.35*Math.min(energy-absorbed,limit))/(pane?25:45));
   return absorbed;
 }
+
+// Trace across the same shield plane used by bullets. Broken glass is a hole.
+export function shieldSweep(actor,from,to,limit=Infinity){
+  if(!actor?.armor?.shield || actor.vehicleSeat)return null;
+  const x=to.x-from.x,y=to.y-from.y,z=to.z-from.z;
+  const len=Math.hypot(x,y,z);
+  if(len<.001)return null;
+  const hit=shieldContact(actor,from.x,from.y,from.z,x/len,y/len,z/len,Math.min(len,limit));
+  if(!hit)return null;
+  const angle=actor.angle+(actor.shieldStowed?Math.PI:0);
+  return {...hit,nx:Math.sin(angle),nz:-Math.cos(angle)};
+}
+
+export function shieldBlast(actor,origin,energy){
+  if(!actor?.armor?.shield||actor.vehicleSeat||!(energy>0))return 1;
+  const {position:p,halfH:h}=actor.body;
+  // Sample legs, thorax and face separately so a low or oblique burst can wrap around.
+  let stopped=0;
+  for(const [offset,share] of [[-.6,.23],[.12,.54],[.71,.23]]){
+    const hit=shieldSweep(actor,origin,{x:p.x,y:p.y+offset*h,z:p.z});
+    if(!hit)continue;
+    const efficiency=hit.key==='dur'?.76:.42;
+    stopped+=shieldAbsorption(hit.shield,hit.key,energy*share*efficiency,0);
+  }
+  return Math.max(.2,1-stopped/energy);
+}
+
+export function poweredImpact(exo,energy,pen,type){
+  const shell=exo.item,cell=exo.battery;
+  const integrity=shell?Math.min(1,shell.dur/(shell.durMax||1200)):1;
+  const blast=type==='blast'||type==='thermo';
+  const capacity=(blast?6200:8400)*(.45+.55*integrity)/(1+.68*Math.max(0,pen-5));
+  const chargeRate=blast?175:420;
+  const wearRate=blast?215:360;
+  const absorbed=Math.min(energy*(blast?.958:.998),capacity,cell.dur*chargeRate,
+    shell?shell.dur*wearRate:Infinity);
+  const energyCost=absorbed/chargeRate,wear=absorbed/wearRate;
+  cell.dur=Math.max(0,cell.dur-energyCost);
+  exo.energy=cell.dur;
+  if(shell)shell.dur=Math.max(0,shell.dur-wear);
+  if(cell.dur<=0||shell?.dur<=0)exo.active=false;
+  const pierced=energy>capacity || absorbed<energy*(blast?.95:.99);
+  return {remaining:energy-absorbed,snapshot:{layer:'外骨骼',lv:6,absorbed,wear,
+    broke:!exo.active,pierced,blunt:blast?.042:.002,energyCost}};
+}

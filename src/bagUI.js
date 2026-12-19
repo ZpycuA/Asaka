@@ -3911,7 +3911,9 @@ _swapGridItems(inv, uidA, cNameA, posA, uidB, cNameB, posB) {
     const w = host.clientWidth || 200, h = host.clientHeight || 240;
     const world=this.engine.app.world;
     const live=world?.running && world.player?.mesh;
-    const keyId = [charId,w,h,live?world.time:'menu',...Object.values(this.inv.equipped)].join(':');
+    const portrait=!!this._previewPortrait;
+    const yaw=this._previewYaw||0;
+    const keyId = [charId,w,h,portrait,yaw,live?world.time:'menu',...Object.values(this.inv.equipped)].join(':');
     if (this._previewKey === keyId && this._previewCanvas) {
       host.replaceChildren(this._previewCanvas);
       this._appendPreviewName(host, spec);
@@ -3925,28 +3927,24 @@ _swapGridItems(inv, uidA, cNameA, posA, uidB, cNameB, posB) {
 
     const camera = new THREE.PerspectiveCamera(35, w / h, 0.1, 100);
     camera.position.set(0,1.24,Math.max(4.5, 2.4*h/w));
-    camera.lookAt(0,1.24,0);
+    if(portrait) camera.position.set(0,2.04,Math.max(1.64,1.26*h/w));
+    camera.lookAt(0,portrait?2.04:1.24,0);
     this._charPreviewCamera = camera;
 
     scene.add(new THREE.AmbientLight(0xffffff, 1.2));
     const key = new THREE.DirectionalLight(0xfff4e0, 1.4); key.position.set(3, 6, 4); scene.add(key);
     const rim = new THREE.DirectionalLight(0x88aaff, 0.8); rim.position.set(-4, 3, -3); scene.add(rim);
 
-    const mesh = live || this.engine.meshes.build('player', {...spec, charId});
-    if (!live && mesh.castReady) {
-      mesh.castReady.then(ready => {
-        if (ready && this._previewCanvas === canvas && canvas.isConnected) draw();
-      });
-    }
-    const parent=mesh.parent, pos=mesh.position.clone(), rot=mesh.quaternion.clone(),visible=mesh.visible;
+    const mesh = live || this.engine.meshes.build('player', {...spec, charId, studio:true});
     // Share the main context. Keep just a snapshot between inventory redraws.
-    const ratio = Math.min(1.5, devicePixelRatio || 1, 768/Math.max(w,h));
+    const ratio = Math.min(2.5, Math.max(2,devicePixelRatio || 1), 1440/Math.max(w,h));
     const canvas = document.createElement('canvas');
     canvas.width = Math.ceil(w*ratio);
     canvas.height = Math.ceil(h*ratio);
     canvas.style.cssText = 'width:100%;height:100%;transform:scaleY(-1)';
     const draw = () => {
       const target = new THREE.WebGLRenderTarget(canvas.width, canvas.height);
+      target.samples=renderer.capabilities.isWebGL2?4:0;
       target.texture.colorSpace = THREE.SRGBColorSpace;
       const old = renderer.getRenderTarget();
       const clear = renderer.getClearColor(new THREE.Color());
@@ -3971,14 +3969,24 @@ _swapGridItems(inv, uidA, cNameA, posA, uidB, cNameB, posB) {
       }
     };
     const dispose = () => mesh.traverse(o => { o.geometry?.dispose(); o.material?.dispose(); });
-    if(live){
+    const snapshot=()=>{
+      const parent=mesh.parent, pos=mesh.position.clone(), rot=mesh.quaternion.clone(),visible=mesh.visible;
+      const hidden=[];
+      mesh.traverse(node=>{
+        if(node.visible && (node.name.startsWith('__default_') || node.userData.isGlow)){
+          hidden.push(node);
+          node.visible=false;
+        }
+      });
       try{
         scene.add(mesh);
         mesh.visible=true;
         mesh.position.set(0,0,0);
-        mesh.rotation.set(0,-.22,0);
+        mesh.rotation.set(0,yaw-.12,0);
+        if(!live) mesh.animateCast?.(.09);
         draw();
       }finally{
+        hidden.forEach(node=>node.visible=true);
         mesh.removeFromParent();
         parent?.add(mesh);
         mesh.position.copy(pos);
@@ -3986,12 +3994,12 @@ _swapGridItems(inv, uidA, cNameA, posA, uidB, cNameB, posB) {
         mesh.visible=visible;
         mesh.updateMatrixWorld(true);
       }
-    }else{
-      scene.add(mesh);
-      draw();
-      if(mesh.castReady)mesh.castReady.then(dispose);
-      else dispose();
-    }
+    };
+    snapshot();
+    if(mesh.castReady) mesh.castReady.then(ready=>{
+      if(ready && this._previewCanvas===canvas && canvas.isConnected) snapshot();
+    }).finally(()=>{if(!live)dispose();});
+    else if(!live)dispose();
   }
 
   _appendPreviewName(host, spec) {
@@ -4000,6 +4008,25 @@ _swapGridItems(inv, uidA, cNameA, posA, uidB, cNameB, posB) {
     nameEl.style.cssText = 'position:absolute;bottom:8px;left:8px;right:8px;text-align:center;font-size:11px;color:#a8d8ff;letter-spacing:2px;text-shadow:0 1px 3px #000';
     nameEl.textContent = this.engine.i18n.t(spec.name);
     host.appendChild(nameEl);
+    const controls=document.createElement('div');
+    controls.style.cssText='position:absolute;right:8px;top:8px;display:flex;gap:3px;z-index:8';
+    for(const [text,turn] of [['↶',-1],[this._previewPortrait?'全身':'近看',0],['↷',1]]){
+      const btn=document.createElement('button');
+      btn.type='button';
+      btn.textContent=text;
+      btn.setAttribute('aria-label',turn?(turn>0?'向右转':'向左转'):text);
+      btn.style.cssText='height:32px;min-width:34px;padding:0 8px;background:#0c1a28db;border:1px solid #658095;color:#e7f6ff;border-radius:5px;cursor:pointer';
+      btn.onpointerdown=e=>e.stopPropagation();
+      btn.onclick=e=>{
+        e.stopPropagation();
+        if(turn) this._previewYaw=((this._previewYaw||0)+turn*Math.PI/4)%(Math.PI*2);
+        else this._previewPortrait=!this._previewPortrait;
+        this._renderCharPreview();
+        this._renderBagStatus();
+      };
+      controls.appendChild(btn);
+    }
+    host.appendChild(controls);
   }
 
   _renderBagEffectPanel() {
@@ -4124,7 +4151,7 @@ _swapGridItems(inv, uidA, cNameA, posA, uidB, cNameB, posB) {
       tail: 0.92
     };
     
-    if (!this._charPreviewCamera || !this._charPreviewW) {
+    if (this._previewPortrait || !this._charPreviewCamera || !this._charPreviewW) {
        el.innerHTML = '';
        return;
     }
@@ -4161,12 +4188,15 @@ _swapGridItems(inv, uidA, cNameA, posA, uidB, cNameB, posB) {
       const burnLv = p.status.burningParts && p.status.burningParts[pt];
       if (burnLv) chips.push('🔥Lv' + burnLv);
 
+      if(ratio>=1 && !chips.length) continue;
+      if(degree==='完好' && ratio<1) degree=Math.floor(ratio*100)+'%';
       let pColor = '#5fd47a';
       if (d.hp <= 0) pColor = '#ff3030';
       else if (d.hp < d.maxHp * 0.5) pColor = '#ff8b7b';
       else if (d.hp < d.maxHp * 0.8) pColor = '#ffd93d';
 
-      const [ox, oy] = offsets[pt] || [12, 0];
+      const oy = offsets[pt]?.[1] || 0;
+      const ox = ['ear','larm','tail'].includes(pt) ? 2-x : Math.max(12,x-72);
       html += `<div style="position:absolute;left:${x}px;top:${y}px;transform:translate(${ox}px, calc(-50% + ${oy}px));background:rgba(10,18,30,0.88);padding:2px 8px;border-radius:4px;border-left:3px solid ${pColor};color:${pColor};font-size:11px;white-space:nowrap;box-shadow:0 2px 8px rgba(0,0,0,0.5);">
         ${partNames[pt]} ${degree}${chips.length ? ' ' + chips.join(' ') : ''}
       </div>`;

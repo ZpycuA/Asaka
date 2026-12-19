@@ -70,3 +70,44 @@ export function advanceTarget(w,v,dt){
   v.radarAt=w.time+8;
   w.addAlert(1,'位置暴露：直升机搜索雷达照射',3);
 }
+
+// Measure blast distance from the hull surface, including the underside.
+// Apply a pressure load even when the closest point is a wheel or a track.
+export function blastVehicles(world,origin,radius,energy,effect,owner){
+  if(!(radius>0&&energy>0)||!['he','frag','thermo'].includes(effect))return;
+  const vehicles=new Set(world.fleet||[]);
+  if(world.rangeVehicle)vehicles.add(world.rangeVehicle);
+  for(const v of vehicles){
+    if(!(v.hp>0))continue;
+    const p=v.mesh.position,b=v.body;
+    const near=(n,c,r)=>Math.max(c-r,Math.min(c+r,n));
+    const x=near(origin.x,p.x,b.halfW),z=near(origin.z,p.z,b.halfD);
+    const y=Math.max(p.y,Math.min(p.y+(b.height||2.4),origin.y));
+    const dx=x-origin.x,dy=y-origin.y,dz=z-origin.z;
+    const d=Math.hypot(dx,dy,dz);
+    if(d>=radius)continue;
+    const wall=d>.1&&world.physics.raycast(origin.x,origin.y,origin.z,dx/d,dy/d,dz/d,d-.05,
+      obstacle=>obstacle!==b&&obstacle.userData?.type==='obstacle');
+    const load=energy*(1-d/radius)**1.55*(wall?.12:1);
+    const tank=v.type==='tank';
+    const pressure=effect==='he'?(tank?3.35:2.2):effect==='thermo'?1.3:1;
+    const loss=load*pressure*(tank?.78:1);
+    v.hp=Math.max(0,v.hp-loss);
+    const localX=(x-p.x)*Math.cos(v.yaw||0)-(z-p.z)*Math.sin(v.yaw||0);
+    if(y-p.y<1.1||v.type==='heli'){
+      const exposed=Math.abs(localX)>.8||v.type==='heli';
+      v.mobility=Math.max(0,v.mobility-load*(exposed?.85:.22));
+    }
+    if(!v.hp){
+      v.mesh.traverse(o=>o.material?.color?.multiplyScalar(.25));
+      const a=v.driver||v.crew;
+      if(a?.alive){
+        const shock=Math.min(1650,load*.32);
+        if(a===world.player)world._damagePlayer(a,shock,0,'thorax',origin.x,origin.z,owner,'blast');
+        else world._damageEnemy(a,shock,0,'thorax',owner===world.player,'blast',owner);
+      }
+    }
+    if((owner===world.player||v.driver===world.player)&&loss>=1)
+      world._hint?.(v.name+' · 结构 −'+Math.round(loss)+' · '+(v.hp?Math.ceil(v.hp):'摧毁'),v.hp?'y':'r');
+  }
+}

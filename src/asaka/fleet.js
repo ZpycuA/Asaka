@@ -204,7 +204,7 @@ export function fleetTick(w,dt){
       lift=key('rise')-key('descend')||lift;
       if((input.isActive('fire')||key('fire'))&&v.hp)fire(w,v);
       if(v.turret)v.turret.rotation.y=Math.PI-w.engine.cameraCtl.yaw-v.yaw;
-    }else if(v.hostile && online && w.raidDirector?.alarmSent){
+    }else if(v.hostile && online && (w.raidDirector?.alarmSent || !air)){
       const path=v.slot.route,[x,z]=path[v.waypoint];
       const error=Math.atan2(x-p.x,z-p.z)-v.yaw;
       turn=-clamp(Math.atan2(Math.sin(error),Math.cos(error))*2,-1,1);
@@ -212,7 +212,12 @@ export function fleetTick(w,dt){
       if(Math.hypot(x-p.x,z-p.z)<4)v.waypoint=(v.waypoint+1)%path.length;
       if(air)lift=clamp((14-p.y)*.5,-1,1);
       const dist=Math.hypot(w.player.body.position.x-p.x,w.player.body.position.z-p.z);
-      if(w.player.alive && dist<(air&&!v.radar?16:48)){
+      const target=w.player.body.position;
+      const dy=target.y-p.y-1.8,len=Math.hypot(dist,dy);
+      const sees=w.player.alive && dist<(air&&!v.radar?16:48) && len>.1 &&
+        !w.physics.raycast(p.x,p.y+1.8,p.z,(target.x-p.x)/len,dy/len,(target.z-p.z)/len,len,
+          b=>b!==v.body && b!==w.riding?.body && b.userData?.type==='obstacle');
+      if(sees){
         if(v.lockAt==null){
           v.lockAt=w.time+(air?1.7:2.4);
           w._hint(v.name+'正在瞄准 · 寻找遮挡','r');
@@ -220,7 +225,7 @@ export function fleetTick(w,dt){
         if(w.time>=v.lockAt)fire(w,v,w.player);
       }else v.lockAt=null;
     }
-    const active=pilot || v.hostile&&w.raidDirector?.alarmSent;
+    const active=pilot || v.hostile&&(!air||w.raidDirector?.alarmSent);
     v.speed=moveToward(v.speed,online?throttle*(air?17:v.type==='tank'?8:13):0,dt*(throttle?5:9));
     const yaw=v.yaw-(online?turn:0)*dt*(v.type==='truck'?Math.min(1,Math.abs(v.speed)/3)*Math.sign(v.speed):1.18);
     const oldYaw=v.yaw;
@@ -258,6 +263,11 @@ export function fleetTick(w,dt){
       if(pilot)v.cannon.rotation.x=-clamp(w.engine.cameraCtl.pitch,-.22,.46);
     }
     if(!pilot)continue;
+    if(!v.hp && (!air || p.y<=.3 || v.lift===0 && !canDrive(w,v,p.x,p.y-.1,p.z,v.yaw))){
+      dismount(w,true);
+      w._hint?.('载具结构损毁，已撤离','r');
+      continue;
+    }
     seat(w,v);
     if(!w.fleetHud){
       w.fleetHud=document.createElement('button');
@@ -329,7 +339,12 @@ export function releaseCrew(v){
 // axis-aligned hull used for navigation. Only residual energy reaches the crew.
 export function crewImpact(w,v,origin,dir,energy,pen,owner){
   const a=v.driver||v.crew;
-  if(!a?.alive||a===owner||!v.port)return false;
+  if(!a?.alive||a===owner)return false;
+  if(!v.hp && v.driver){
+    w._damagePlayer(a,energy,pen,'thorax',origin.x,origin.z,owner);
+    return true;
+  }
+  if(!v.port)return false;
   const c=Math.cos(v.yaw),s=Math.sin(v.yaw),p=v.mesh.position;
   const forward=dir.x*s+dir.z*c;
   if(forward>=-.05)return false;

@@ -2,12 +2,12 @@ import {carriedCard,ease} from '../interactions.js';
 /* ============================================================
    LaiAsaka · NF-17C 剧情 raid 的切片导演
    ------------------------------------------------------------
-   只服务主模式 factory_slice：
+   服务主模式与 Straight 的 factory_slice：
      · 开场 3 镜头过场（相机 / 字幕 / 跳过）
      · 目标阶段：断电 → 破门 / 东侧缺口 → Boss → 货运单 → 撤离
      · 目标 HUD、交互提示、门体碰撞、撤离锁定
    约束：
-     · 不改 Straight 的工厂图（factory.json），只读 factory_slice.json 的 raid 段；
+     · 只读 factory_slice.json 的 raid 段；
      · 不新增大系统；没有配置就完全不启动。
    ============================================================ */
 
@@ -428,9 +428,9 @@ export class RaidDirector {
     for (const ex of (this.world.extracts || [])) {
       if(ex.rail&&!this.rail)continue;
       ex.locked = false;
-      ex.label = '撤离点 · 南门';
+      ex.label = ex.rail?'撤离点 · 北线':'撤离点 · 南门';
     }
-    this.world._hint('货运单到手。南门撤离。', 'p');
+    this.world._hint(this.rail?'货运单到手，可走北线或南门':'货运单到手，南门已开放', 'p');
   }
 
   _addDoor() {
@@ -553,7 +553,8 @@ export class RaidDirector {
     if(this.cinematicActive||this.world.riding)return null;
     const pos=this._playerPos();
     if(pos)for(const t of this.cfg.terminals||[]){
-      if(this[t.id]||this.powered&&t.id!=='rail')continue;
+      if(this[t.id]||this.powered&&!t.backup&&t.id!=='rail')continue;
+      if(t.id==='dispatch' && this.rail)continue;
       if(Math.abs(pos.y-(this.world.player.body.halfH??.9)-t.y)<1.2 && Math.hypot(pos.x-t.x,pos.z-t.z)<2.8)
         return {key:'plant_'+t.id,obj:t,label:t.label,prompt:'互动 · '+t.label,duration:1.6};
     }
@@ -672,11 +673,24 @@ export class RaidDirector {
         if(!valid()){restore();return;}
         if(act.key.startsWith('plant_')){
           this[act.obj.id]=true;
+          if(act.obj.id==='dispatch')this.rail=true;
           if(this.rail && this.intelTaken)this._unlockExtracts();
-          if(act.obj.id==='pump'){
+          if(act.obj.id==='interlock'){
+            for(const v of this.world.fleet||[])if(v.hostile&&v.type==='tank'){
+              v.jammedUntil=Math.max(v.jammedUntil||0,this.world.time+90);
+              v.lockAt=null;
+            }
+            this.interlockUntil=this.world.time+90;
+            this.world._hint('装甲车停机 90 秒，可接管驾驶位','p');
+          }else if(act.obj.id==='coolant'){
+            this.steamUntil=this.world.time+60;
+            for(const z of [-25,-18,-11])this.world._spawnSmokeField(-39,z,6,60);
+            for(const s of this.stations||[])if(s.config.x<0)s.jammedUntil=this.steamUntil;
+            this.world._hint('西门蒸汽屏障已升起，西侧监控停用 60 秒','p');
+          }else if(act.obj.id==='pump'){
             for(const x of [-7,0,7])this.world._spawnSmokeField(x,12,5,32);
             this.world._hint('消防水雾遮蔽月台 · 32 秒','p');
-          }else this.world._hint(act.obj.id==='rail'?'北线授权完成 · 取得货运单后可撤离':'航空调度已停用','p');
+          }else this.world._hint(act.obj.id!=='radar'?(this.intelTaken?'北线撤离已开放':'北线授权完成 · 取得货运单后可撤离'):'航空调度已停用','p');
         }else if (act.key === 'keycard') {
           if(!this._pickupKeycard())restore();
         } else if (act.key.startsWith('card_')) {
@@ -757,6 +771,14 @@ export class RaidDirector {
   update(dt) {
     if (!this.world || !this.world.running || this.cinematicActive) return;
     this._security(dt);
+    if(this.interlockUntil && this.world.time>=this.interlockUntil){
+      this.interlockUntil=0;
+      this.world._hint('联锁解除，未接管的装甲车恢复运行','y');
+    }
+    if(this.steamUntil && this.world.time>=this.steamUntil){
+      this.steamUntil=0;
+      this.world._hint('西门蒸汽屏障已消散','y');
+    }
     const bs = this._bossState();
     if (bs.seen && !bs.alive && (this.stage === 'boss' || this.stage === 'breach' || this.stage === 'entry' || this.stage === 'power')) {
       this._setStage('intel');

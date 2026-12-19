@@ -2127,7 +2127,7 @@ c.registerAll('attach', ATTACH);
   factory_slice: {
     name: 'NF-17C · 转运枢纽',
     desc: 'content.map.factory.desc',
-    size: 200, obstacleCount: 0, enemyCount: 7,
+    size: 280, obstacleCount: 0, enemyCount: 14,
     layoutUrl: 'maps/factory_slice.json',
     raid: true,
   },

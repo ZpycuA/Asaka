@@ -11,9 +11,9 @@ import {checkAction,failureChance,fragmentBurst} from '../src/weaponEffects.js';
 const source=name=>readFileSync(new URL('../'+name,import.meta.url),'utf8');
 const layout=transferLayout(JSON.parse(source('maps/factory_slice.json')));
 const bodies=layout.obstacles.map(o=>({...o,alive:true,shape:'aabb',position:o,halfW:o.w/2,halfD:o.d/2,surface:o.type}));
-test('实图六组楼梯双向连通，跨层绕开厂房墙体',()=>{
-  const g=floorGraph(200,bodies,layout.transfer.flights);
-  assert.equal(g.links.size,12);
+test('实图全部楼梯双向连通，跨层绕开厂房墙体',()=>{
+  const g=floorGraph(layout.size,bodies,layout.transfer.flights);
+  assert.equal(g.links.size,36);
   const route=g.path({x:0,z:80,y:0},{x:-7,z:7,y:7.08});
   assert.equal(route.filter(p=>p.flight).length,2);
   assert.equal(route.at(-1).y,7.08);
@@ -99,4 +99,11 @@ test('坦克从炮口检查遮挡，跨越相机视差，弹着回调执行爆�
   assert.equal(hits.length,2);assert.ok(hits[1].dy>0);
   assert.equal(shots.length,1);assert.ok(shots[0].pos.z<7.01);
   assert.equal(v.ammo,17);assert.ok(v.cannon.position.z<0);
+});
+test('从南门到每个控制台均可走到同层互动距离内',()=>{
+  const g=floorGraph(layout.size,bodies,layout.transfer.flights);
+  for(const t of layout.raid.terminals){
+    const end=g.path({...layout.playerSpawn,y:0},t).at(-1);
+    assert.ok(end && end.y===t.y && Math.hypot(t.x-end.x,t.z-end.z)<2.8,t.id);
+  }
 });

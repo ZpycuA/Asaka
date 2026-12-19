@@ -7,7 +7,7 @@ import {deathRecord,inLootReach,dropFloor} from './combatRecord.js';
 import {factoryFinish,industrialPlant} from './asaka/factoryFinish.js';
 import {transferLayout} from './asaka/transfer.js';
 import {armorIcon} from './armorIcon.js';
-import {advanceTarget,hitTarget} from './rangeVehicle.js';
+import {advanceTarget,hitTarget,blastVehicles} from './rangeVehicle.js';
 import {carriedCard} from './interactions.js';
 import {jamMachines,damageMachine,patrolTick} from './asaka/security.js';
 import {armorContact,buildStation,rangeVehicle,syncProtection,buildPatrol,removeMachine} from './fieldSystems.js';
@@ -18,7 +18,7 @@ import { glove, CombatParticles } from './combatVisuals.js';
 import { bindings, editControls, positions, place, placePanels } from './controls.js';
 import {actorFrame, replayPair, replayAngle, replayWindow} from './replay.js';
 import {startMove, advanceMove} from './stance.js';
-import {spawnIdentity, shieldAbsorption, shieldContact, faceCovered, fractureStage, cracks} from './fieldGear.js';
+import {spawnIdentity, shieldSweep, shieldBlast, poweredImpact, shieldAbsorption, shieldContact, faceCovered, fractureStage, cracks} from './fieldGear.js';
 import { faceOf } from './gallery.js';
 import { finish, inspectPose, reloadPose, resetProp } from './viewPose.js';
 import { enamel, prism, furniture, magazine } from './propArt.js';
@@ -4919,7 +4919,7 @@ _spawnExtractAt(ex, ez){
 
   _spawnPlayer(){
   const spec = this.charSpec;
-  const mesh = this.engine.meshes.build('player', { ...spec, charId: this.charId });
+  const mesh = this.engine.meshes.build('player', { ...spec, charId: spec.id || this.charId, studio:true });
   this.engine.renderer.scene.add(mesh);
   
   // FPS模式隐藏玩家身体
@@ -5824,7 +5824,7 @@ _consumeAmmoInInventory(inv, ammoType, count) {
   if (this.mapSpec && this.mapSpec.storyOnly) return;
   const specs = this.engine.content.all('enemies').filter(s => !s.moment);
   if (!specs.length) return;
-  const count = this.layout?.transfer ? this._enemySpawnPositions.length : (this.mapSpec.enemyCount || 12);
+  const count = this.layout?.transfer ? Math.min(this.mapSpec.raidLimit||Infinity,this._enemySpawnPositions.length) : (this.mapSpec.enemyCount || 12);
   const half = this.mapSpec.size / 2 - 6;
   // ★ 敌人数量由地图布置决定，敌人属性由兵种体质决定；这里不再应用难度倍率。
   const diffMul = 1;
@@ -6047,6 +6047,7 @@ _consumeAmmoInInventory(inv, ammoType, count) {
     faction: spec.faction || 'nipsel',
     squad: spawnInfo.squad || spec.squad || null,
     home: { x: spawnInfo.homeX !== undefined ? spawnInfo.homeX : x, z: spawnInfo.homeZ !== undefined ? spawnInfo.homeZ : z },
+    patrolRoute: spawnInfo.route,
     patrolRadius: spawnInfo.patrolRadius || spec.patrolRadius || 14,
     hp: spec.hp * statMul,
     maxHp: spec.hp * statMul,
@@ -6086,7 +6087,7 @@ _consumeAmmoInInventory(inv, ammoType, count) {
     status: new EntityStatus(spec, isPrazer),
     lootInv
   };
-  // ★ Boss 外骨骼：与玩家同规则的能量抵消层（每点 50J，最多吸收 78%）。
+  // ★ Boss 外骨骼：与玩家共用供电与结构损耗规则。
   if (spec.exo) {
     const cap = spec.exo.battery || 460;
     enemy.exo = {
@@ -9685,8 +9686,13 @@ _meleeAttack(owner, weapon) {
             const hit = this.physics.raycast(ox, oy, oz, dx / len, dy / len, dz / len, len,
               body => body !== (pr.owner && pr.owner.body) &&
                 body.userData && (body.userData.type === 'obstacle' || body.userData.type === 'container' || body.userData.type === 'enemy' || body.userData.type === 'player'));
+            const shield=shieldSweep(this.player,{x:ox,y:oy,z:oz},pr.pos,hit?.t);
+            if(shield){
+              Object.assign(pr.pos,shield.point);
+              exploded=true;
+            }
             // 忽略“出发瞬间就在体内/贴脸”的 0 距离命中
-            if (hit && hit.t > 0.12) {
+            if (!exploded && hit && hit.t > 0.12) {
               pr.pos.x = hit.point.x; pr.pos.y = hit.point.y; pr.pos.z = hit.point.z;
               exploded = true;
             }
@@ -9709,7 +9715,14 @@ _meleeAttack(owner, weapon) {
         if (len > 0.001) {
           const hit = this.physics.raycast(ox, oy, oz, dx / len, dy / len, dz / len, len,
             body => body.userData && (body.userData.type === 'obstacle' || body.userData.type === 'container'));
-          if (hit && hit.t > 0.02) {
+          const shield=shieldSweep(this.player,{x:ox,y:oy,z:oz},pr.pos,hit?.t);
+          if(shield){
+            const {point,nx,nz}=shield;
+            Object.assign(pr.pos,{x:point.x+.06*nx,y:point.y,z:point.z+.06*nz});
+            this._reflectProjectile(pr,nx,0,nz);
+            shieldAbsorption(shield.shield,shield.key,Math.min(80,.6*Math.hypot(pr.vel.x,pr.vel.y,pr.vel.z)**2),0);
+            bounced=true;
+          }else if (hit && hit.t > 0.02) {
             const b = hit.body;
             let nx = 0, ny = 0, nz = 0;
             if (b.shape === 'aabb') {
@@ -9941,11 +9954,6 @@ _meleeAttack(owner, weapon) {
     }
     const x = pr.pos.x, y = Math.max(0.2, pr.pos.y), z = pr.pos.z;
     this._spawnExplosionFX(x, y, z, false, _se);
-    if(_se!=='emp')for(const u of this.fleet||[]){
-      const p=u.mesh.position;
-      const distance=Math.hypot(p.x-x,p.y+1-y,p.z-z);
-      if(distance<pr.radius+2)this._vehicleImpact(u,{x,y,z},pr.damage*(1-distance/(pr.radius+2)));
-    }
     this._playSFXAt('explosion', x, z, { volume: 1.0, maxDist: 220 });
     this.emitSound('malignant', 1.0, 80, x, z, pr.owner === this.player ? 'player' : 'enemy',
       pr.owner && pr.owner.spec ? pr.owner.spec.faction : 'player');
@@ -10047,6 +10055,7 @@ _meleeAttack(owner, weapon) {
       return;
     }
 
+    blastVehicles(this,{x,y,z},pr.radius,pr.damage,effect,pr.owner);
     // ===== 破片手雷：中心冲压 + 四面破片 =====
     const byPlayer = pr.owner === this.player;
     const victims = [];
@@ -10076,7 +10085,7 @@ _meleeAttack(owner, weapon) {
         const wall = this.physics.raycast(x, y, z,
           (v.body.position.x - x) * inv, (nearestY - y) * inv, (v.body.position.z - z) * inv,
           Math.max(0.05, d - 0.25),
-          body => body.userData && body.userData.type === 'obstacle');
+          body => body!==v.vehicleSeat?.body && body.userData?.type === 'obstacle');
         if (wall) {
           const ratio = Math.max(0, Math.min(1, wall.t / d));
           cover = 0.12 + 0.12 * ratio * ratio;
@@ -10084,7 +10093,9 @@ _meleeAttack(owner, weapon) {
       }
       if(v.vehicleSeat?.hp>0)cover*=v.vehicleSeat.type==='tank' ? .075:.38;
       const falloff = Math.max(0, 1 - d / pr.radius);
-      const energy = pr.damage * falloff * (effect==='he' ? Math.sqrt(falloff) : falloff) * cover;
+      const pressure=pr.damage*falloff*(effect==='he'?Math.sqrt(falloff):falloff);
+      cover*=shieldBlast(v,{x,y,z},pressure*cover);
+      const energy=pressure*cover;
       this._pendingHitSrcX = x;
       this._pendingHitSrcZ = z;
       if (energy >= 40) {
@@ -11954,12 +11965,13 @@ const pen = currentPen;
     return;
   }
   const vehicle=hit?.body?.userData?.vehicle;
-  if(vehicle && !useAppendage && vehicle.hp>0 && (vehicle===this.rangeVehicle||this.fleet?.includes(vehicle))){
+  if(vehicle && !useAppendage && (vehicle.hp>0 || vehicle.driver) && (vehicle===this.rangeVehicle||this.fleet?.includes(vehicle))){
     this._spawnSpark(endX,endY,endZ);
     if(vehicle.field && crewImpact(this,vehicle,{x:ox,y:oy,z:oz},{x:nx,y:ny,z:nz},energy,pen,owner)){
       if(isPlayer)this._hint(vehicle.glassHP?'观察窗受损':'观察窗击穿','y');
       return;
     }
+    if(!vehicle.hp)return;
     const report=hitTarget(vehicle,hit.point,energy);
     if(isPlayer)this._hint(report,'y');
     return;
@@ -12135,37 +12147,11 @@ _applyArmorLayers(entity, energy, pen, hitPart, damageType, front = false, direc
   let remaining = energy;
   let snapshot = null;
 
-  // ★ 外骨骼是全身能量抵消层，先于所有护具结算；对枪弹/破片/爆炸/钝击都有效。
-  //   能量层在线时按“全身密封装甲”单独承伤，不再叠加普通护具；
-  //   电池耗尽后才回到头盔/插板/纤维结算。旧版的问题是电池一空也直接 return，
-  //   导致 Boss 外骨骼停机后完全裸奔。
-  let exoDead = false;
-  let exoSnap = null;
-  if (entity && entity.exo) {
-    const exoLive = entity.exo.active && entity.exo.battery &&
-      !entity.exo.battery.damaged && (entity.exo.battery.dur || 0) > 0;
-    if (!exoLive) {
-      // 电池耗尽/电子损坏：外骨骼只剩死重，不再拿它自带的 lv6 层承伤。
-      exoDead = true;
-    } else {
-      const exo = entity.exo;
-      const maxAbsorb = Math.max(0, exo.battery.dur || 0) * 50;
-      const absorbed = Math.min(energy * 0.78, maxAbsorb);
-      remaining = Math.max(0, energy - absorbed);
-      exo.battery.dur = Math.max(0, (exo.battery.dur || 0) - absorbed / 50);
-      exo.energy = exo.battery.dur;
-      if (exo.item) exo.item.dur = Math.max(0, (exo.item.dur || 0) - absorbed / 120);
-      if ((exo.battery.dur || 0) <= 0 || (exo.item && exo.item.dur <= 0)) exo.active = false;
-      exoSnap = {
-        layer: '外骨骼', lv: 6, absorbed,
-        wear: absorbed / 120, broke: !exo.active, pierced: false,
-        blunt: 0.05, energyCost: absorbed / 50,
-      };
-      // 能量层在线时就是“全身密封装甲”，不再叠加普通护具；
-      // 电池耗尽后才回到头盔/插板/纤维结算（见下方 exoDead）。
-      return { remaining, snapshot: exoSnap };
-    }
-  }
+  const exo=entity?.exo;
+  const exoDead=!!exo && (!exo.active || !exo.battery || exo.battery.damaged ||
+    !(exo.battery.dur>0) || exo.item?.damaged || exo.item?.dur<=0);
+  if(exo && !exoDead)return poweredImpact(exo,energy,pen,damageType);
+  const exoSnap=null;
 
   // 爆炸冲击波（超压/内脏伤）不是子弹，硬质插板不能像挡弹一样把它吃掉
   if (damageType === 'blast') return { remaining, snapshot: exoSnap };
@@ -16638,10 +16624,6 @@ _trySearchContainer(){
     requestAnimationFrame(step);
   }
 
-  _vehicleImpact(v,point,energy){
-    if(v.hp>0)hitTarget(v,point,energy);
-  }
-
   _applyEmpField(x, y, z, radius, peak, owner){
     for(const u of this.fleet||[]){
       const p=u.mesh.position;
@@ -16968,6 +16950,7 @@ _trySearchContainer(){
     const fuel = Math.max(0.4, Number(def && def.fuel) || 1);
     const radius = 3.6 + 5.4 * confinement;
     const life = (.55 + .85 * confinement) * (.8 + .2 * fuel);
+    blastVehicles(this,{x,y,z},radius,(def?.damage||1800)*fuel,'thermo',owner);
     const dps = (def && def.damage ? def.damage : 1800) * (0.40 + confinement * 1.35) * fuel;
     const decay = 3.2 - confinement * 1.2;
 
@@ -16986,7 +16969,8 @@ _trySearchContainer(){
       const d = Math.hypot(v.body.position.x - x, v.body.position.z - z);
       if (d > radius * 0.9 || Math.abs(v.body.position.y-y)>radius || this._blastBlocked(x,y,z,v.body)) continue;
       const f = Math.max(0, 1 - d / (radius * 0.9));
-      const energy = (def && def.damage ? def.damage : 1800) * (0.35 + confinement * 0.65) * fuel * f * f;
+      let energy = (def && def.damage ? def.damage : 1800) * (0.35 + confinement * 0.65) * fuel * f * f;
+      energy*=shieldBlast(v,{x,y,z},energy);
       if (energy < 10) continue;
       const byPlayer = owner === this.player;
       this._pendingHitSrcX = x;
@@ -20958,6 +20942,7 @@ _syncMeshes(dt){
     p.mesh.position.set(p.body.position.x, p.body.footY, p.body.position.z);
     p.mesh.rotation.set(0,Math.PI-p.angle,0);
     p.mesh.walkPose?.(p.body.position,dt,p.prone || !!p.maneuver);
+    p.mesh.animateCast?.(dt,p.mesh.motionStrength||0);
     const action=this.actionProcess?.current;
     p._reaching=isHandling(action?.id)?Math.sin(Math.PI*action.elapsed/action.duration):0;
     p.mesh.poseActor?.(p);
@@ -21030,6 +21015,8 @@ _syncMeshes(dt){
       e.mesh.poseActor?.(e);
       if (e._gunVis) e._gunVis.position.y = e.ads ? 1.86 : 1.55;
     }
+    e.mesh.userData.expression=e._npcPerf?.until>this.time?e._npcPerf.expression:'neutral';
+    e.mesh.userData.speaking=e._npcPerf?.until>this.time;
     e.mesh.animateCast?.(dt, e.mesh.motionStrength || 0, Math.min(1, (e._petReactT || 0) * 3));
     this._updateGlowState(e, dt);
 
@@ -27138,8 +27125,8 @@ _bindCameraControls() {
         mission: 'factory_job',
         flag: 'factory_done',
         story: 'asaka.factory_after',
-        enemyCount: 7,
-        raidLimit: 7,
+        enemyCount: 14,
+        raidLimit: 14,
       },
     };
     const raid = RAID[mapId];
