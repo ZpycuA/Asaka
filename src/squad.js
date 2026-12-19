@@ -1,5 +1,6 @@
 // Local orders and dialogue use observed positions and live inventories only.
 export function areaName(map, pos) {
+  const zone=map?.zones?.find(q=>Math.abs(q.x-pos.x)<=q.w/2 && Math.abs(q.z-pos.z)<=q.d/2);
   let nearest = null, range = Infinity;
   for (const place of [...Object.values(map?.objectives || {}), ...(map?.sideDoors || [])]) {
     const d = Math.hypot(pos.x - place.x, pos.z - place.z);
@@ -12,6 +13,7 @@ export function areaName(map, pos) {
   const bearing = (Math.abs(x) > 4 ? x > 0 ? '东' : '西' : '')
     + (Math.abs(z) > 4 ? z > 0 ? '南' : '北' : '');
   if (nearest) return nearest.label.split(' · ')[0] + (bearing ? bearing + '侧' : '');
+  if(zone)return zone.name;
   return bearing ? bearing + '区' : '中央区';
 }
 

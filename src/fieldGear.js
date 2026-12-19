@@ -46,7 +46,8 @@ export function shieldContact(actor,ox,oy,oz,dx,dy,dz,maxDistance){
   const shield=actor?.armor?.shield;
   if(!actor?.alive || !(shield?.dur>0))return null;
   const {position:p,halfH}=actor.body;
-  const sx=Math.sin(actor.angle),cz=Math.cos(actor.angle);
+  const yaw=actor.angle+(actor.shieldStowed?Math.PI:0);
+  const sx=Math.sin(yaw),cz=Math.cos(yaw);
   const incidence=dz*cz-dx*sx;
   if(incidence<=0)return null;
   const t=((ox-p.x)*sx-(oz-p.z)*cz-.52)/incidence;

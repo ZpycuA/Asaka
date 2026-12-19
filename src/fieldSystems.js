@@ -39,11 +39,17 @@ export function rangeVehicle(w,type){
     w.rangeVehicle=null;
   }
   if(!type)return;
+  const p=w.player;
+  w.rangeVehicle=createVehicle(w,type,p.body.position.x+Math.sin(p.angle)*16,p.body.position.z-Math.cos(p.angle)*16,type==='heli'?7:0);
+}
+
+export function createVehicle(w,type,x,z,base=0){
   const air=type==='heli',tank=type==='tank';
-  const p=w.player, x=p.body.position.x+Math.sin(p.angle)*16,z=p.body.position.z-Math.cos(p.angle)*16;
-  const base=air?7:0, width=tank?3.6:2.6, length=tank?7:6;
+
+  const width=tank?3.6:2.6, length=tank?7:6;
   w._buildFromLayout({obstacles:[{x,z,w:width,d:length,yMin:base,yMax:base+2.6,noMesh:true,noPoi:true}]});
-  const target=w.rangeVehicle=w.obstacles.at(-1);
+  const target=w.obstacles.at(-1);
+  Object.assign(target,{width,length,wheels:[]});
   const root=target.mesh=new T.Group();
   root.position.set(x,base,z);
   w.engine.renderer.scene.add(root);
@@ -58,6 +64,16 @@ export function rangeVehicle(w,type){
     part(metal,0,1.55,-4,.5,.55,4.2).rotation.x=.12;
     part(trim,0,2.2,-5.8,.14,1.7,.85);
     part(rubber,0,2.52,0,.23,.74,.23);
+    target.tailRotor=new T.Group();
+    root.add(target.tailRotor);target.tailRotor.position.set(.13,2.47,-5.8);
+    for(let i=0;i<3;i++)block(target.tailRotor,rubber,0,0,0,.055,1.47,.085).rotation.x=i*Math.PI/3;
+    part(trim,0,1.43,2.93,.07,1.29,.075).rotation.x=-.24;
+    for(const side of [-1,1]){
+      part(metal,side*1.31,1.23,-.42,.47,.64,1.9);
+      part(trim,side*1.18,1.86,0,.09,.9,.09);
+      part(trim,side*.68,2.32,-.72,.61,.44,1.7);
+      part(side>0?0x6cdd94:0xf35d43,side*1.55,1.36,-.35,.07,.08,.14);
+    }
     target.rotor=new T.Group();
     root.add(target.rotor);
     for(let i=0;i<2;i++)block(target.rotor,trim,0,2.93,0,.25,.06,11).rotation.y=i*Math.PI/2;
@@ -75,16 +91,27 @@ export function rangeVehicle(w,type){
         const wheel=new T.Mesh(new T.CylinderGeometry(.47,.47,.48,16),new T.MeshStandardMaterial({color:tank?metal:rubber}));
         wheel.position.set(s*(width/2-.20),.48,-2.65+5.1*j/(count-1));
         wheel.rotation.z=Math.PI/2;
-        root.add(wheel);
+        root.add(wheel);target.wheels.push(wheel);
       }
     }
     if(tank){
       part(metal,0,1.3,0,3.55,.52,6.6);
-      part(trim,0,1.94,0,2.68,.83,3.4);
-      part(metal,0,2.14,3.5,.24,.24,5.7);
-      part(rubber,0,2.14,6.23,.32,.32,.28);
-      part(metal,.67,2.44,-.4,.82,.2,.86);
-      for(const s of [-1,1])for(let i=0;i<5;i++)part(metal,s*1.38,2,-1.4+i*.68,.22,.56,.57).rotation.z=s*.18;
+      target.turret=new T.Group();root.add(target.turret);
+      const top=(color,...args)=>block(target.turret,color,...args);
+      top(trim,0,1.94,0,2.68,.83,3.4);
+      target.cannon=new T.Group();target.turret.add(target.cannon);
+      target.cannon.position.y=2.14;
+      const tube=(radius,len,z,color)=>{
+        const m=new T.Mesh(new T.CylinderGeometry(radius,radius,len,16),new T.MeshStandardMaterial({color,metalness:.67,roughness:.39}));
+        m.rotation.x=Math.PI/2;m.position.z=z;target.cannon.add(m);
+      };
+      tube(.117,5.7,3.5,metal);tube(.16,.5,4.2,trim);tube(.153,.32,6.21,trim);tube(.105,.035,6.37,0x090b0a);
+      top(metal,0,2.09,1.68,.81,.52,.65);
+      top(rubber,-.94,2.66,-1.17,.024,1.62,.024);
+      top(trim,-.62,2.34,.83,.54,.29,.43);
+      top(glass,-.62,2.37,1.06,.38,.13,.04);
+      top(metal,.67,2.44,-.4,.82,.2,.86);
+      for(const s of [-1,1])for(let i=0;i<5;i++)top(metal,s*1.38,2,-1.4+i*.68,.22,.56,.57).rotation.z=s*.18;
     }else{
       part(metal,0,1.83,1.94,2.5,1.7,2);
       part(glass,0,2.1,2.96,2.24,.69,.05);
@@ -94,12 +121,21 @@ export function rangeVehicle(w,type){
         for(let i=0;i<4;i++)part(trim,s*1.29,1.58,-2.68+i*1.1,.08,.96,.11);
       }
       part(metal,0,1.6,-2.91,2.4,1,.13);
+      part(trim,0,2.09,3.01,.064,.74,.05);
+      for(let i=0;i<5;i++)part(rubber,0,1.21+.09*i,3.01,1.32,.05,.06);
+      for(const side of [-1,1]){
+        part(glass,side*1.26,2.08,1.98,.035,.65,1.65);
+        part(trim,side*1.34,2.04,2.48,.21,.065,.05);
+        part(trim,side*1.47,2.1,2.48,.12,.32,.15);
+        part(0xc33723,side*.94,1.25,-3,.32,.14,.05);
+      }
     }
   }
+  return target;
 }
 
 // Dimensions follow buildHumanoid, in metres above the actor's local origin.
-export function syncProtection(mesh,armor,lift=false){
+export function syncProtection(mesh,armor,lift=false,mount=null,travel=0,stowed=false){
   if(!mesh || !armor)return;
   const shell=armor.shell?.dur>0?armor.shell.lv:0;
   const visor=armor.visor?.dur>0&&!lift;
@@ -108,8 +144,13 @@ export function syncProtection(mesh,armor,lift=false){
   const shield=armor.shield?.dur>0;
   const pane=armor.shield?.windowDur>0;
   const exo=!!armor.exo;
-  const key=[shell,visor,fiber,plate,shield,pane,exo].join('/');
-  if(mesh._protection?.name===key)return;
+  const thermal=!!(shell && (mount||armor.shell.item?.subSlots?.helmetMount));
+  const key=[shell,visor,fiber,plate,shield,pane,exo,thermal,stowed].join('/');
+  if(mesh._protection?.name===key){
+    if(mesh._thermalPivot)mesh._thermalPivot.rotation.x=-1.92*(1-travel);
+    return;
+  }
+  mesh._thermalPivot=null;
   if(mesh._protection)disposeGroup(mesh._protection);
   const g=mesh._protection=new T.Group();
   g.name=key;
@@ -128,6 +169,22 @@ export function syncProtection(mesh,armor,lift=false){
     cap.position.y=2.11;shellGroup.add(cap);
     block(shellGroup,dark,0,2.09,-.181,.39,.22,.13);
     if(shell>=4)for(const s of [-1,1])block(shellGroup,dark,s*.223,2.13,-.048,.062,.194,.21);
+  }
+  if(thermal){
+    const pivot=mesh._thermalPivot=layer('thermal');
+    pivot.position.set(0,2.265,.236);
+    pivot.rotation.x=-1.92*(1-travel);
+    block(g,dark,0,2.268,.18,.12,.09,.12);
+    block(pivot,olive,0,-.068,.043,.061,.156,.063);
+    block(pivot,dark,.04,-.154,.082,.17,.105,.16);
+    for(const side of [-1,1]){
+      const barrel=new T.Mesh(new T.CylinderGeometry(.043,.048,.17,16),new T.MeshStandardMaterial({color:dark}));
+      barrel.rotation.x=Math.PI/2;
+      barrel.position.set(.04+side*.055,-.16,.105);
+      pivot.add(barrel);
+      const lens=new T.Mesh(new T.CircleGeometry(.032,16),new T.MeshStandardMaterial({color:0x27505d,roughness:.16,metalness:.74}));
+      lens.position.set(barrel.position.x,-.16,.193);pivot.add(lens);
+    }
   }
   if(visor){
     const glassGroup=layer('visor');
@@ -149,10 +206,12 @@ export function syncProtection(mesh,armor,lift=false){
     block(g,dark,s*.18,.63,-.14,.124,.88,.14);
   }
   if(shield){
-    block(g,dark,0,1.105,.52,.84,1.68,.076);
-    block(g,dark,0,2.247,.52,.84,.16,.076);
-    for(const s of [-1,1])block(g,dark,s*.341,2.056,.52,.158,.222,.076);
-    if(pane)block(g,0x6fc1d2,0,2.056,.52,.524,.222,.04,.45);
+    const riot=layer('riot');
+    if(stowed)riot.rotation.y=Math.PI;
+    block(riot,dark,0,1.105,.52,.84,1.68,.076);
+    block(riot,dark,0,2.247,.52,.84,.16,.076);
+    for(const s of [-1,1])block(riot,dark,s*.341,2.056,.52,.158,.222,.076);
+    if(pane)block(riot,0x6fc1d2,0,2.056,.52,.524,.222,.04,.45);
   }
 }
 
@@ -214,4 +273,25 @@ export function armorContact(mesh,part,x,y,z,dx,dy,dz,distance){
   }
   contacts.length=0;
   return coverage;
+}
+
+export function shieldView(camera){
+  const g=new T.Group(), frame=0x222c31, ceramic=0x354244;
+  camera.add(g);
+  block(g,ceramic,0,-.39,0,.84,.56,.043);
+  block(g,frame,0,.177,0,.84,.134,.048);
+  const glass=block(g,0x87cbd9,0,0,0,.53,.22,.014,.16);
+  g.userData.pane=glass;
+  for(const sign of [-1,1]){
+    block(g,frame,sign*.343,0,0,.154,.22,.048);
+    block(g,0x707d79,0,sign*.113,.024,.56,.009,.009);
+    block(g,0x11191c,sign*.27,0,.026,.015,.24,.008);
+    block(g,frame,sign*.21,-.29,.04,.042,.26,.047);
+    for(const y of [-.15,-.08,.08,.15]){
+      const bolt=new T.Mesh(new T.CylinderGeometry(.008,.008,.01,6),new T.MeshStandardMaterial({color:0x82908e,metalness:.74}));
+      bolt.rotation.x=Math.PI/2;bolt.position.set(sign*.291,y,.027);g.add(bolt);
+    }
+    for(let i=0;i<4;i++)block(g,frame,sign*(.045+.03*i),-.18,.024,.017,.062,.007);
+  }
+  return g;
 }

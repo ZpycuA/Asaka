@@ -25,3 +25,7 @@ Row 1 four very different lightweight helmets: retro slate blue helmet with webb
 Row 2 four different detached impact visors, standalone curved face shields with side bolts: short clear visor, gold tinted full visor, graphite framed smoke visor, heavy steel faceplate with eye slit.
 Row 3: slim beige soft body armor vest, slate blue light plate carrier vest, olive camo reinforced vest with wide straps, futuristic exoskeleton vest with black articulated steel frame and small cyan lights.
 Row 4: olive curved armor plate with canvas cover, white ceramic armor plate, black front chest rig, huge tan framed expedition pack with bedroll.
+
+## 第 35 轮
+
+本轮用图像生成工具制作两张透明 PNG。valuables.png 按 5 × 5 取样，用于贵重物和盾牌。field.png 按 4 × 4 取样，用于护具反馈和装备类别图。两张均为二维界面素材，无网格与音轨。优先保留已有独立预览。缺图会影响物品和命中部位辨认，名称与数值仍由界面提供。

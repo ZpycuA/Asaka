@@ -1081,7 +1081,7 @@ body.field-mode #minimap-container{cursor:pointer}
     const textures=new Map();
     const files=['assets/lobby-bg.png', 'assets/asaka-dusk.png', 'assets/safehouse.png', 'assets/cast-faces.png', 'assets/cast-faces-v2.png', 'assets/items/gear.png', 'assets/items/supplies.png', 'assets/items/light.png', 'assets/factory-floor.png',
       'imageResourse/BuwenYe_wm.png','imageResourse/Kate_wm.png','imageResourse/Lingna_wm.png','imageResourse/NirienYukino_wm.png',
-      'assets/game-icon.svg','assets/items/shield.svg','assets/chibi/buwen.svg','assets/chibi/kate.svg','assets/chibi/lingna.svg'];
+      'assets/game-icon.svg','assets/items/field.png','assets/items/valuables.png','assets/chibi/buwen.svg','assets/chibi/kate.svg','assets/chibi/lingna.svg'];
     const progress=file=>{
       barEl.style.width=(25+65*textures.size/files.length)+'%';
       statusEl.textContent='02 / 03　纹理解码 '+textures.size+' / '+files.length+'　'+file;

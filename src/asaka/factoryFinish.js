@@ -91,3 +91,92 @@ export function factoryFinish(scene,layout){
     }
   };
 }
+
+// Group decorative steel by geometry; only the plant footprints in transferLayout
+// block movement. Markings and painted signs are intentionally unlit.
+export function industrialPlant(scene,layout){
+  const plant=layout.plant;
+  if(!plant)return;
+  const steel=[],round=[],glow=[],iron=0x364854,paint=0xe3a134,pipe=0xb5bfc1;
+  const slab=(...v)=>steel.push(v);
+  const drum=(tone,x,y,z,r,h,axis=0)=>round.push([tone,x,y,z,r,h,r,axis]);
+  for(const [x,z,r,h] of plant.tanks){
+    drum(0x8fa3aa,x,h/2,z,r,h);
+    for(const y of [.25,h*.35,h*.7,h-.3])drum(iron,x,y,z,r+.07,.14);
+    drum(paint,x,h*.74,z,r+.05,.52);
+    drum(iron,x,h+.25,z,r*.28,.5);
+    for(let i=0;i<16;i++){
+      const a=i*Math.PI/8;
+      slab(iron,x+Math.sin(a)*r,h+.5,z+Math.cos(a)*r,.08,1,.08);
+    }
+    for(let i=0;i<h;i+=.45)slab(paint,x,i,z+r+.08,.76,.06,.15);
+    for(const s of [-1,1])slab(iron,x+s*.4,h/2,z+r+.07,.07,h+.4,.12);
+  }
+  for(const [x,z,h] of plant.stacks){
+    drum(0x9eaaa9,x,h/2,z,1.52,h);
+    for(let i=0;i<3;i++)drum(0xa14432,x,h-i*4-1,z,1.54,2);
+    drum(iron,x,h+.09,z,1.6,.2);
+    glow.push([0xff5738,x,h+.3,z,.36,.3,.36]);
+  }
+  for(const [x,z] of plant.cranes){
+    for(const dx of [-8,8]){
+      slab(paint,x+dx,6,z,.94,12,1.6);
+      slab(iron,x+dx,.45,z,2,.9,4.5);
+    }
+    slab(paint,x,11.8,z,23,1.6,1.8);
+    slab(iron,x,10.88,z,23,.24,2);
+    slab(iron,x-3,10.38,z,3,.9,2.6);
+    for(const s of [-1,1])slab(iron,x-3+s*.5,8.5,z,.05,4,.05);
+    slab(paint,x-3,6.55,z,1.4,.45,.74);
+    slab(0x416579,x+6,10,z,2.35,1.76,2.5);
+  }
+  for(const z of [-88,-81]){
+    for(let i=-78;i<=78;i++)slab(0x51443a,i,.035,z,.22,.07,2.7);
+    for(const s of [-1,1])slab(iron,0,.09,z+s*.82,158,.09,.09);
+  }
+  for(const [x,z,w] of plant.conveyors){
+    slab(iron,x,.62,z,w,1.24,2);
+    for(let i=-w/2+.2;i<w/2;i+=.38)drum(pipe,x+i,1.26,z,.15,2,1);
+    for(let i=-4;i<=4;i+=4){
+      slab(paint,x+i,3.4,z,.6,.58,3.6);
+      slab(iron,x+i,4.95,z,.25,2.9,.25);
+      glow.push([0x98edf2,x+i,3.085,z,.18,.09,2]);
+    }
+  }
+  for(const z of [-37,-26,-13,-2]){
+    for(const offset of [0,.55,1.1])drum(offset?pipe:paint,0,5.82,z+offset,.18,63,2);
+    for(let x=-27;x<32;x+=9)slab(iron,x,6.15,z+.5,.24,1.2,2.1);
+  }
+  for(const x of [-16,16])for(let i=0;i<10;i++)slab(0xf5d67f,x,.025,71-i*6,.15,.04,3);
+  for(const x of [67,73])slab(0xf6edc4,x,.02,82,.7,.04,8);
+  slab(0xf6edc4,70,.02,82,6,.04,.7);
+  for(const t of layout.raid.terminals){
+    slab(iron,t.x,t.y+.76,t.z,1,1.52,.52);
+    glow.push([0x60faca,t.x,t.y+1.16,t.z+.27,.78,.42,.04]);
+    slab(paint,t.x,t.y+.68,t.z+.28,.86,.08,.05);
+  }
+  function batch(list,geo,material){
+    const mesh=new T.InstancedMesh(geo,material,list.length),m=new T.Matrix4();
+    list.forEach(([color,x,y,z,w,h,d,axis],i)=>{
+      if(axis===1)m.makeRotationX(Math.PI/2);
+      else if(axis===2)m.makeRotationZ(Math.PI/2);
+      else m.identity();
+      m.scale(new T.Vector3(w,h,d)).setPosition(x,y,z);
+      mesh.setMatrixAt(i,m);mesh.setColorAt(i,new T.Color(color));
+    });
+    scene.add(mesh);geo.addEventListener('dispose',()=>mesh.dispose());return mesh;
+  }
+  batch(steel,new T.BoxGeometry(),new T.MeshStandardMaterial({roughness:.66,metalness:.36}));
+  batch(round,new T.CylinderGeometry(1,1,1,24),new T.MeshStandardMaterial({roughness:.58,metalness:.41}));
+  const lights=batch(glow,new T.BoxGeometry(),new T.MeshBasicMaterial());
+  for(const [x,y,z,text,w] of [[0,5.45,5.56,'A1   /   总装车间',9],[58,2.48,64.38,'E1   /   成品仓',8],
+    [-57,4.5,61.39,'W1   /   机修库',9],[4,4.25,56.16,'S2   /   高架转运',6],[-52,11.8,-84.06,'N1   /   北线',7]]){
+    const c=document.createElement('canvas');c.width=768;c.height=128;
+    const g=c.getContext('2d');g.fillStyle='#142730';g.fillRect(0,0,768,128);
+    g.fillStyle='#f9b03c';g.fillRect(0,0,16,128);g.font='bold 68px sans-serif';g.fillStyle='#f5f6e8';g.fillText(text,40,88);
+    const tex=new T.CanvasTexture(c);tex.colorSpace=T.SRGBColorSpace;
+    const panel=new T.Mesh(new T.PlaneGeometry(w,w/6),new T.MeshBasicMaterial({map:tex}));
+    panel.position.set(x,y,z);panel.geometry.addEventListener('dispose',()=>tex.dispose());scene.add(panel);
+  }
+  return lights;
+}

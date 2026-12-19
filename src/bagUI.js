@@ -194,6 +194,10 @@ export class BagUI {
       if (this._drag?.pointerId === e.pointerId) this._cancelDrag();
     });
     window.addEventListener('blur', () => this._cancelDrag());
+    document.addEventListener('visibilitychange',()=>{if(document.hidden)this._cancelDrag();});
+    document.addEventListener('lostpointercapture',e=>{
+      if(this._drag?.pointerId===e.pointerId && this._drag.srcEl===e.target)this._cancelDrag();
+    },true);
     document.addEventListener('contextmenu', (e) => {
       if (this.open && e.target && e.target.closest && e.target.closest('#bagui-overlay')) {
         e.preventDefault();
@@ -1472,7 +1476,7 @@ else if (item.table === 'helmetShell') targetSlot = 'helmetShell';
 
   _roundGrid(inv, queue, cap, label, uid, editable) {
     if (!cap) return '';
-    let html = `<div class="bagui-attach-title">${label} · ${queue.length}/${cap} · 左上为下一发</div><div class="bagui-grid-wrap round-grid" data-round-host="${uid}">`;
+    let html = `<div class="bagui-attach-title">${label} · ${queue.length}/${cap} · 左上为下一发</div><div class="bagui-grid-wrap round-grid" data-container="round:${uid}" data-round-host="${uid}">`;
     for(let i=0;i<queue.length;){
       const id=queue[i], def=inv.resolveLoadedDef(id);
       let end=i+1;
@@ -1484,7 +1488,7 @@ else if (item.table === 'helmetShell') targetSlot = 'helmetShell';
         `<button type="button" class="bagui-item filled"  style="position:relative" data-rarity="${def?.rarity||'L0'}" ${attrs} title="${i+1}–${end} ${name}">${itemArt(id.startsWith("nade:")?"nade":"ammo",def)}${name}<b>×${end-i}</b></button>`;
       i=end;
     }
-    for(let i=queue.length;i<cap;i++)html+='<span></span>';
+    if(queue.length<cap && editable)html+='<span title="拖入兼容弹药">＋</span>';
     return html + '</div>'+(editable && queue.length?'<div class="round-tools">点选首尾，拖至背包 <button class="bagui-btn" data-round-target="bag">取出</button> <button class="bagui-btn" data-round-target="ground">丢弃</button></div>':'');
   }
 
@@ -1527,12 +1531,31 @@ else if (item.table === 'helmetShell') targetSlot = 'helmetShell';
     cells.forEach((cell,i)=>{
       cell.onpointerdown=e=>{
         e.preventDefault();e.stopPropagation();
+        if(this._drag || this._cancelRound)return;
         cell.setPointerCapture(e.pointerId);
+        let ghost;
+        const cancel=this._cancelRound=()=>{
+          ghost?.remove();
+          cell.onpointermove=cell.onpointerup=cell.onpointercancel=cell.onlostpointercapture=null;
+          this._cancelRound=null;
+        };
+        cell.onpointercancel=cell.onlostpointercapture=cancel;
+        cell.onpointermove=ev=>{
+          if(ev.pointerId!==e.pointerId||Math.hypot(ev.clientX-x,ev.clientY-y)<6)return;
+          if(!ghost){
+            ghost=cell.cloneNode(true);
+            ghost.classList.add('bagui-ghost');
+            ghost.style.cssText='position:fixed;width:48px;height:48px;pointer-events:none;z-index:99999;opacity:.85';
+            document.body.appendChild(ghost);
+          }
+          ghost.style.left=(ev.clientX-24)+'px';
+          ghost.style.top=(ev.clientY-24)+'px';
+        };
         const x=e.clientX,y=e.clientY;
         if(i<lo || i>hi)select(i,i);
         cell.onpointerup=up=>{
           if(up.pointerId!==e.pointerId)return;
-          cell.onpointerup=null;
+          cancel();
           if(Math.hypot(up.clientX-x,up.clientY-y)<6){
             select(anchor??i,i);
             anchor=anchor===null?i:null;
@@ -1739,7 +1762,8 @@ else if (item.table === 'helmetShell') targetSlot = 'helmetShell';
           </div>`;
         }
       } else if (inv === this.inv) {
-        html += `<div style="font-size:10px;color:#6f8fae;margin-top:6px">未安装头盔配件（把热成像仪等拖到这件头盔上即可安装）</div>`;
+        html += `<div class="bagui-attach-title">头盔硬点 · 拖入热成像仪</div>
+          <div class="bagui-grid-wrap" data-container="sub:${uid}:helmetMount" style="width:${CELL}px;height:${CELL}px;display:grid;place-items:center;color:#99bccc;border:1px dashed #7295ac">＋</div>`;
       }
     }
     // ★ 外骨骼电池子槽 + 6 个挂载硬点 + 头显/自动火力开关
@@ -2719,6 +2743,8 @@ else if (item.table === 'helmetShell') targetSlot = 'helmetShell';
 
   /* ===== 拖拽 ===== */
   _onDown(e, uid, el) {
+    if (this._drag && this._drag.pointerId!==e.pointerId)return;
+    if (this._drag)this._cancelDrag();
     if (this.inv.isMimicItem(uid)) return;
     if (e.button !== undefined && e.button > 0) return;
     e.preventDefault(); 
@@ -2749,7 +2775,7 @@ else if (item.table === 'helmetShell') targetSlot = 'helmetShell';
       this._drag.moved = true;
       
       const ghost = this._drag.srcEl.cloneNode(true);
-      ghost.classList.add('ghost');
+      ghost.classList.add('ghost','bagui-ghost');
       ghost.classList.remove('has-item');
       ghost.style.width = this._drag.srcEl.offsetWidth + 'px';
       ghost.style.height = this._drag.srcEl.offsetHeight + 'px';
@@ -3856,6 +3882,7 @@ _swapGridItems(inv, uidA, cNameA, posA, uidB, cNameB, posB) {
   }
 
   _cancelDrag() {
+    this._cancelRound?.();
     if (this._drag?.frame) cancelAnimationFrame(this._drag.frame);
     if (this._drag && this._drag.ghost) this._drag.ghost.remove();
     if (this._drag && this._drag.srcEl) this._drag.srcEl.style.opacity = 1;
@@ -3864,7 +3891,8 @@ _swapGridItems(inv, uidA, cNameA, posA, uidB, cNameB, posB) {
   }
 
   _clearGhosts() {
-    document.querySelectorAll('.bagui-ghost').forEach(g => { try { g.remove(); } catch (_) {} });
+    this._cancelRound?.();
+    document.querySelectorAll('.bagui-ghost,.bagui-item.ghost').forEach(g => { try { g.remove(); } catch (_) {} });
   }
 
   _renderCharPreview() {

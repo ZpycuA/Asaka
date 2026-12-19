@@ -283,3 +283,12 @@ body:has(#game-screen.mobile-ui) #device-panel{top:30%!important;bottom:auto;max
   border-left:3px solid var(--grade,#a6b4bf);padding:2px 7px;max-width:calc(100% - 10px);
   text-shadow:0 1px 2px #000;box-sizing:border-box;z-index:1
 }
+.item-art:has(.atlas-tile){container-type:size}
+.item-art>.atlas-tile{position:relative;display:block;width:min(100cqw,100cqh);aspect-ratio:1;overflow:hidden;filter:drop-shadow(1px 2px 2px #0006)}
+#armor-hit-icon .impact-tile{display:block;width:100%;height:100%;box-sizing:border-box;background:transparent url('../assets/items/field.png') no-repeat;background-size:400% 400%;border:2px solid currentColor;border-radius:50%}
+#armor-hit-indicator.broken .impact-tile{border-style:dashed;box-shadow:0 0 6px #ffb851}
+#armor-hit-indicator.broken .impact-tile:after{content:'';display:block;height:100%;background:#ffcb73;clip-path:polygon(60% 0,29% 55%,52% 55%,37% 100%,72% 44%,48% 44%)}
+.fleet-hud{position:absolute;left:50%;bottom:16%;transform:translateX(-50%);pointer-events:auto;max-width:70%;background:#0b171eee;color:#e6f4ef;border:1px solid #5c8a8c;border-left:4px solid #eda04b;padding:10px;font:600 13px monospace;z-index:40}
+.bagui-grid-wrap.round-grid{display:grid;grid-template-columns:repeat(auto-fill,48px);grid-auto-rows:48px;overflow:auto;gap:0}
+.round-grid .bagui-item.filled,.round-grid>span{position:relative;width:48px;height:48px;box-sizing:border-box;touch-action:none}
+.round-grid>span{color:#b6cada;border:1px dashed #7791a9;font-size:18px}

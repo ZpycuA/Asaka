@@ -91,7 +91,7 @@ export class RaidDirector {
     const route = this._route();
     const initial = route === 'cut' ? 'power' : (route === 'drain' ? 'entry' : 'breach');
     this._setStage(initial);
-    this._startCinematic();
+    if(this.world.modeId!=='straight')this._startCinematic();
     return true;
   }
 
@@ -364,6 +364,7 @@ export class RaidDirector {
   }
 
   _route() {
+    if(this.world.modeId==='straight')return 'drain';
     const d = this.app && this.app.asakaSave && this.app.asakaSave.data;
     const f = d && d.flags;
     return (f && f.factory_route) || 'front';
@@ -425,6 +426,7 @@ export class RaidDirector {
 
   _unlockExtracts() {
     for (const ex of (this.world.extracts || [])) {
+      if(ex.rail&&!this.rail)continue;
       ex.locked = false;
       ex.label = '撤离点 · 南门';
     }
@@ -548,6 +550,13 @@ export class RaidDirector {
   }
 
   _currentAction() {
+    if(this.cinematicActive||this.world.riding)return null;
+    const pos=this._playerPos();
+    if(pos)for(const t of this.cfg.terminals||[]){
+      if(this[t.id]||this.powered&&t.id!=='rail')continue;
+      if(Math.abs(pos.y-(this.world.player.body.halfH??.9)-t.y)<1.2 && Math.hypot(pos.x-t.x,pos.z-t.z)<2.8)
+        return {key:'plant_'+t.id,obj:t,label:t.label,prompt:'互动 · '+t.label,duration:1.6};
+    }
     if (!this._onGroundFloor()) return null;
     if (this.cinematicActive) return null;
     // 门禁卡优先：它不在当前阶段目标上，但玩家走到货箱旁边应该能看见提示。
@@ -578,7 +587,7 @@ export class RaidDirector {
         prompt: '互动 · 升起排水闸门',
       };
     }
-    if (this.stage === 'power') {
+    if (this.stage === 'power' || (this.world.modeId==='straight' && !this.powered && !this.doorOpen)) {
       const obj = this._objective('power');
       if (obj && this._distTo(obj) < (obj.r || 5)) {
         return { key: 'power', obj, duration: 2.8, label: '切断电源', prompt: '互动 · 切断电源' };
@@ -661,7 +670,14 @@ export class RaidDirector {
       cancelable: true,
       onComplete: () => {
         if(!valid()){restore();return;}
-        if (act.key === 'keycard') {
+        if(act.key.startsWith('plant_')){
+          this[act.obj.id]=true;
+          if(this.rail && this.intelTaken)this._unlockExtracts();
+          if(act.obj.id==='pump'){
+            for(const x of [-7,0,7])this.world._spawnSmokeField(x,12,5,32);
+            this.world._hint('消防水雾遮蔽月台 · 32 秒','p');
+          }else this.world._hint(act.obj.id==='rail'?'北线授权完成 · 取得货运单后可撤离':'航空调度已停用','p');
+        }else if (act.key === 'keycard') {
           if(!this._pickupKeycard())restore();
         } else if (act.key.startsWith('card_')) {
           const id = act.key.slice(5);
@@ -672,6 +688,7 @@ export class RaidDirector {
         } else if (act.key === 'power') {
           this.powered = true;
           this.world._raidPowerOff = true;
+          if(this.world._plantLights)this.world._plantLights.visible=false;
           this.world._log('变电站切断：厂房与通讯断电。生活区还亮着。', 'g');
           this.world._hint('电断了。去厂房大门。', 'p');
           this._setStage('breach');

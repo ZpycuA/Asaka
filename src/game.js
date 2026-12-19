@@ -1,4 +1,10 @@
-import {factoryFinish} from './asaka/factoryFinish.js';
+import {checkAction,fragmentBurst,weaponCloud} from './weaponEffects.js';
+import {setupVehicle,fleetTick,vehicleCamera,board,dismount,nearestVehicle} from './asaka/fleet.js';
+import {suitTick,trackSuitTarget,frontContact} from './suit.js';
+import {createVehicle,shieldView} from './fieldSystems.js';
+import {guide} from './asaka/navigation.js';
+import {deathRecord,inLootReach,dropFloor} from './combatRecord.js';
+import {factoryFinish,industrialPlant} from './asaka/factoryFinish.js';
 import {transferLayout} from './asaka/transfer.js';
 import {armorIcon} from './armorIcon.js';
 import {advanceTarget,hitTarget} from './rangeVehicle.js';
@@ -193,6 +199,7 @@ hazardAction:{ keys: ['k'], label: '拔除/灭火' },
     keys: ['f4'],
     label: '侧瞄',
   },
+  riotShield: {keys:['f8'],label:'展开或背起盾牌'},
   faceShield: {keys:['f7'], label:'面罩'},
   exoVisor: {
     keys: ['l'],
@@ -1159,6 +1166,8 @@ this._navGrid = null;
     this.clock = cloneClock(_savedClock);
   } else if (config.clock) {
     this.clock = cloneClock(config.clock);
+  } else if (_raidMap && this.modeId==='straight') {
+    this.clock=makeClock(1,10*60+20);
   } else if (_raidMap) {
     // 切片默认夜间：没有存档时钟时，开场就是 22:40。
     this.clock = makeClock(1, 22 * 60 + 40);
@@ -1226,10 +1235,17 @@ this._navGrid = null;
     this._setupScene();
     // ★ 出战规划板的插入点必须在 _setupScene 之后覆盖（地图 JSON 会写默认出生点）。
     const _plan = this.engine.app && this.engine.app._deploymentPlan;
-    if (_plan && _plan.spawn && Number.isFinite(Number(_plan.spawn.x)) && Number.isFinite(Number(_plan.spawn.z))) {
+    if (this.modeId==='asaka' && _plan && _plan.spawn && Number.isFinite(Number(_plan.spawn.x)) && Number.isFinite(Number(_plan.spawn.z))) {
       this._playerSpawnPos = { x: Number(_plan.spawn.x), z: Number(_plan.spawn.z), angle: Number(_plan.spawn.angle) || 0 };
     }
     this._spawnPlayer();
+    if(this.layout?.fleet){
+      this.fleet=this.layout.fleet.map(slot=>{
+        const unit=createVehicle(this,slot.type,slot.x,slot.z);
+        setupVehicle(unit,slot);
+        return unit;
+      });
+    }
     this._spawnEnemies();
     if (this.matchAllies) {
       try { this._spawnAllies(); }
@@ -1270,6 +1286,7 @@ if (this._playerSpawnPos && typeof this._playerSpawnPos.angle === 'number') {
     this.hud.update();
     // ★ 开局先把钟点光照落地：否则第一帧会是引擎默认白天，进夜间 raid 会闪一下。
     try { this._applyClockLighting(true); this._renderClockHud(); } catch (_) {}
+    this._reliability=new WeakMap();
     this.running = true;
     this._processModeHook('onMatchStart');
     this._processModeHook('onPlayerSpawn', this.player);
@@ -1762,6 +1779,7 @@ if (this._playerSpawnPos && typeof this._playerSpawnPos.angle === 'number') {
 
   if (this.layout && Array.isArray(this.layout.obstacles)) {
     this._buildFromLayout(transferLayout(this.layout));
+    if(this.layout.plant)this._plantLights=industrialPlant(r.scene,this.layout);
   } else {
     // 地图 JSON 加载失败时也不要出生在地图正中心：退到西南角
     this._playerSpawnPos = { x: -(half - 12), z: half - 12, angle: 0.4 };
@@ -1812,16 +1830,17 @@ _buildFromLayout(layout){
       userData: { type: 'obstacle' },
     }));
     // ★ 只有矮墙/箱子/台阶/平台能翻越；建筑、屋顶、高墙不可攀爬
+    body.surface=o.type;
     body.climbable = !o.walkway && !!(o.climbable || ['lowWall', 'crate', 'step', 'platform'].includes(o.type));
     this.obstacles.push({ mesh, body });
     if (!o.noPoi) this.pois.push({ x: o.x, z: o.z, type: 'obstacle', w, h: d, color: 'rgba(120,140,160,0.65)' });
   }
 
   if (Array.isArray(layout.containers)) {
-    for (const c of layout.containers) this._spawnContainerAt(c.x, c.z);
+    for (const c of layout.containers) this._spawnContainerAt(c.x, c.z,c.type,c.floorY);
   }
   if (Array.isArray(layout.extracts)) {
-    for (const e of layout.extracts) this._spawnExtractAt(e.x, e.z);
+    for (const e of layout.extracts) {this._spawnExtractAt(e.x, e.z);if(e.rail)this.extracts.at(-1).rail=true;}
   }
   if (layout.playerSpawn) this._playerSpawnPos = layout.playerSpawn;
   if (Array.isArray(layout.enemySpawns)) this._enemySpawnPositions = layout.enemySpawns;
@@ -1903,7 +1922,7 @@ _buildRandomObstacles(half){
     this.pois.push({ x, z, type: 'container', color: '#ffcc66' });
   }
 
-_spawnContainerAt(cx, cz, typeId){
+_spawnContainerAt(cx, cz, typeId, floorY=0){
   const types = this.engine.content.all('containers') || [];
   const type = this.engine.content.get('containers', typeId)
     || types[Math.floor(Math.random() * types.length)]
@@ -1912,13 +1931,13 @@ _spawnContainerAt(cx, cz, typeId){
   const mesh = this.engine.meshes.build('container', {
     color: type.color, w, h, d, marker: type.marker || type.color,
   });
-  mesh.position.x = cx;
+  mesh.position.x = cx;mesh.position.y+=floorY;
   mesh.position.z = cz;
   this.engine.renderer.scene.add(mesh);
 
   const cBody = this.physics.add(new Body({
     x: cx, z: cz,
-    y: h / 2,
+    y: floorY+h / 2,
     height: h,
     isStatic: true,
     shape: 'circle',
@@ -1927,7 +1946,7 @@ _spawnContainerAt(cx, cz, typeId){
   }));
 
   this.containers.push({
-    x: cx, z: cz, mesh, body: cBody,
+    x: cx, z: cz, floorY, mesh, body: cBody,
     opened: false, loot: null, revealed: [], searched: false,
     type: type.id,
     label: this.engine.i18n.t(type.name),
@@ -4559,8 +4578,9 @@ _spawnGroundLoot(x, z, lootArray, label) {
   mesh.position.z = z;
   this.engine.renderer.scene.add(mesh);
 
+  const floorY=mesh.position.y=dropFloor(this.physics,x,z,this.player.body.footY);
   const loot = {
-  x, z, mesh,
+  x, z, mesh, floorY,
   opened: false,
   loot: lootArray || [],
   revealed: [],
@@ -5773,7 +5793,7 @@ _consumeAmmoInInventory(inv, ammoType, count) {
   if (this.mapSpec && this.mapSpec.storyOnly) return;
   const specs = this.engine.content.all('enemies').filter(s => !s.moment);
   if (!specs.length) return;
-  const count = this.mapSpec.enemyCount || 12;
+  const count = this.layout?.transfer ? this._enemySpawnPositions.length : (this.mapSpec.enemyCount || 12);
   const half = this.mapSpec.size / 2 - 6;
   // ★ 敌人数量由地图布置决定，敌人属性由兵种体质决定；这里不再应用难度倍率。
   const diffMul = 1;
@@ -7124,6 +7144,7 @@ _refillTrainingLoadout() {
 
   _behaviorItems(){
     const list=[['检视','inspectWeapon'],['射击模式','fireMode'],['侧瞄','sideSight'],['热像','thermalVision'],['面罩','faceShield']];
+    if(this.player.armor?.shield?.dur>0)list.push([this.player.shieldStowed?'展开盾牌':'背起盾牌','riotShield']);
     const st=this.player.status;
     if(st.hasEffect('burning'))list.push(['灭火','hazardAction']);
     else if(st.hasEffect('fiber_acute') || st.hasEffect('fiber_chronic'))list.push(['拔除','hazardAction']);
@@ -7338,7 +7359,11 @@ _refillTrainingLoadout() {
 
   // ★ 2. 玩家更新（只跑一次）
   this._updateThrowFuse(dt);
-  this._updatePlayer(dt);
+  if(this.riding){
+    this._refreshEdges();
+    if(this._edge.interact)dismount(this);
+  }else this._updatePlayer(dt);
+  if(this.fleet)fleetTick(this,dt);
   // ★ 暴露提示已按反馈取消：位置是否暴露由 AI 行为和声音/激光反馈体现，
   //   不再在屏幕底部常驻一个“暴露 · 激光/热像仪”的 chip。
   this._updateThermal(dt);
@@ -7376,6 +7401,7 @@ this._updateNearbyList();
   this._updateSquadOrderUI();
   if (!this.peaceful && this.allies?.length) shareBandage(this);
   this._particles?.update(dt);
+  this._ammoCloud?.tick();
   this._updateTracers(dt);
   this._updateNotices(dt);
   this._updateProjectiles(dt);
@@ -7396,6 +7422,7 @@ this._updateNearbyList();
   // ★ 物理之后做一次玩家脱困：墙角/门框/家具缝里被挤住时，主动挪到最近空位。
   this._unstickPlayer(dt);
   this._syncMeshes(dt);
+  this._syncRiotView(dt);
   this._updateAimFovAndLaser(dt);
   this._recordReplayFrame(dt);
   this._updateGlowState(this.player, dt);
@@ -7403,7 +7430,8 @@ this._updateNearbyList();
   // ★ 6. 相机跟随（活/死/无人机互斥）
  if (this.player && this.player.alive) {
   const p = this.player;
-  if (p._controllingDrone && this.drones && this.drones[0]) {
+  if(this.riding)vehicleCamera(this,this.engine.cameraCtl);
+  else if (p._controllingDrone && this.drones && this.drones[0]) {
     const dm = this.drones[0].mesh.position;
     levelDroneCamera(p, this.engine.cameraCtl);
     this.engine.cameraCtl.follow(dm.x, dm.y, dm.z);
@@ -7741,7 +7769,7 @@ if (p.status && p.status.isDowned()) downedSpeedMul = 0.15;
 const stanceMul = (p.prone ? 0.32 : (p.isCrouching ? 0.55 : 1)) * (p.ads ? 0.72 : 1);
 // ★ 失稳直接降低移动控制：站不稳的人跑不快，也急停不住。
 const stabilityMoveMul = 0.55 + 0.45 * this._stabilityOf(p);
-const finalSpeed = speed * exhaustionMul * statusSpeedMul * downedSpeedMul * stanceMul * stabilityMoveMul * (p.skillSpeedMul || 1) * (p._loadMul || 1) * (p._heldWeightMul || 1) * (p._exoSprint ? 1.32 : 1);
+const finalSpeed = speed * (p.armor?.shield?.dur>0&&!p.shieldStowed ? .68:1) * exhaustionMul * statusSpeedMul * downedSpeedMul * stanceMul * stabilityMoveMul * (p.skillSpeedMul || 1) * (p._loadMul || 1) * (p._heldWeightMul || 1) * (p._exoSprint ? 1.32 : 1);
 // ★ 惯性：不再把速度瞬间写成目标值。起步要克服体重与装备惯性，松键后
 //   还要滑一小段；空中只能小幅修正。仿真优先，但保留足够的操作响应。
 if (!dashing) {
@@ -8094,6 +8122,7 @@ if (!this._searching && !isDowned && !knockedNow) {
   if (this._edge.sideSight) this._toggleSideSight();
   if (this._edge.exoVisor) this._toggleExoVisor();
   if (this._edge.faceShield) this._toggleFaceShield();
+  if (this._edge.riotShield)this._toggleRiotShield();
   if (this._edge.thermalVision) this._toggleThermal();
   if (this._edge.exoAuto && p.exoVisor && this._exoActive(p)) this._toggleExoAutoFire();
   if (this._edge.exoJet) this._exoJet(p);
@@ -8404,7 +8433,7 @@ _updateSpeedFeedback(dt, isMoving) {
 _refreshEdges() {
   if (!this._actionPrev) this._actionPrev = {};
   if (!this._edge) this._edge = {};
-  const names = ['actions','zoomCycle','slide','roll','reload', 'switchWeapon', 'skill1', 'skill2', 'protectL1', 'protectL2', 'protectL3', 'search', 'interact', 'weaponSlot1', 'weaponSlot2', 'weaponSlot3', 'weaponSlot0', 'exoMount1', 'exoMount2', 'exoMount3', 'exoMount4', 'exoMount5', 'exoMount6', 'jump', 'fire', 'fireMode', 'crouch', 'prone', 'ads', 'throw', 'armThrow', 'hazardAction', 'tailStrike', 'quickMelee', 'sideSight', 'exoVisor', 'faceShield', 'thermalVision', 'exoAuto', 'exoJet', 'inspectWeapon', 'laserToggle', 'lightToggle', 'bag', 'throwWheel', 'medWheel', 'droneControl', 'squadAdvance', 'squadRetreat', 'allyCare', 'lean_left', 'lean_right'];
+  const names = ['actions','zoomCycle','slide','roll','reload', 'switchWeapon', 'skill1', 'skill2', 'protectL1', 'protectL2', 'protectL3', 'search', 'interact', 'weaponSlot1', 'weaponSlot2', 'weaponSlot3', 'weaponSlot0', 'exoMount1', 'exoMount2', 'exoMount3', 'exoMount4', 'exoMount5', 'exoMount6', 'jump', 'fire', 'fireMode', 'crouch', 'prone', 'ads', 'throw', 'armThrow', 'hazardAction', 'tailStrike', 'quickMelee', 'sideSight', 'exoVisor', 'faceShield', 'riotShield', 'thermalVision', 'exoAuto', 'exoJet', 'inspectWeapon', 'laserToggle', 'lightToggle', 'bag', 'throwWheel', 'medWheel', 'droneControl', 'squadAdvance', 'squadRetreat', 'allyCare', 'lean_left', 'lean_right'];
   for (let i = 0; i < names.length; i++) {
     const a = names[i];
     const cur = !!this.engine.input.isActive(a);
@@ -8936,6 +8965,21 @@ _switchWeapon(){
     const p = this.player;
     const w = this.currentWeapon;
     if (!w || !p.alive) return;
+    const key=w.item||w;
+    if(key.stoppage){
+      if(this.actionProcess.isRunning()||this.riding)return;
+      const fault=key.stoppage;
+      p.ads=false;
+      this.actionProcess.start({id:'clear_fault',label:'排障 · '+fault,cancelable:true,
+        duration:w.def.feed==='belt'?2.65:w.def.cycle?1.32:1.85,
+        onComplete:()=>{
+          if(!p.alive||this.riding||(this.currentWeapon?.item||this.currentWeapon)!==key||key.stoppage!==fault)return;
+          delete key.stoppage;
+          this._playSFX('reload',{volume:.56});
+          this._hint('动作检查完成','p');
+        }});
+      return;
+    }
     if (this.time < (this._reloadBlockUntil || 0)) return;
     if (w.isFist || (w.def && w.def.melee)) {
       this._log('当前武器无法换弹', 'y');
@@ -9256,7 +9300,7 @@ _meleeAttack(owner, weapon) {
           body => body.userData && body.userData.type === 'obstacle');
         if (los && los.t < hd - 0.4) continue;
         if (t === this.player) this._damagePlayer(t, energy, pen, 'thorax', ox, oz, owner, 'melee');
-        else this._damageEnemy(t, energy, pen, 'thorax', owner === this.player, 'melee');
+        else this._damageEnemy(t, energy, pen, 'thorax', owner === this.player, 'melee',owner);
         // ★ 钝性重击的力量差距：明显压制时目标失稳，极端差距直接击倒。
         this._applyStabilityImpact(owner, t, energy, 'melee');
         hitAny = true;
@@ -9280,7 +9324,7 @@ _meleeAttack(owner, weapon) {
     if (target) {
       if (isEnemy) {
         // ★ 近战同样允许同阵营友伤
-        this._damageEnemy(target, energy, pen, part, owner === this.player, 'melee');
+        this._damageEnemy(target, energy, pen, part, owner === this.player, 'melee',owner);
       } else {
         this._damagePlayer(target, energy, pen, part,
           owner.body.position.x, owner.body.position.z, owner, 'melee');
@@ -9483,7 +9527,7 @@ _meleeAttack(owner, weapon) {
       else part = 'legs';
       if (targetBody.userData.type === 'enemy') {
         const targetEnemy = targetBody.userData.ref;
-        this._damageEnemy(targetEnemy, energy, 7, part, owner === this.player, 'melee');
+        this._damageEnemy(targetEnemy, energy, 7, part, owner === this.player, 'melee',owner);
       } else if (targetBody.userData.type === 'player') {
         const targetPlayer = targetBody.userData.ref;
         this._damagePlayer(targetPlayer, energy, 7, part,
@@ -9863,6 +9907,11 @@ _meleeAttack(owner, weapon) {
     }
     const x = pr.pos.x, y = Math.max(0.2, pr.pos.y), z = pr.pos.z;
     this._spawnExplosionFX(x, y, z, false, _se);
+    if(_se!=='emp')for(const u of this.fleet||[]){
+      const p=u.mesh.position;
+      const distance=Math.hypot(p.x-x,p.y+1-y,p.z-z);
+      if(distance<pr.radius+2)this._vehicleImpact(u,{x,y,z},pr.damage*(1-distance/(pr.radius+2)));
+    }
     this._playSFXAt('explosion', x, z, { volume: 1.0, maxDist: 220 });
     this.emitSound('malignant', 1.0, 80, x, z, pr.owner === this.player ? 'player' : 'enemy',
       pr.owner && pr.owner.spec ? pr.owner.spec.faction : 'player');
@@ -10008,7 +10057,7 @@ _meleeAttack(owner, weapon) {
         if (v === this.player) {
           this._damagePlayer(v, energy, 0, part, x, z, { spec: { name: effect==='he'?'高爆导弹':'破片手雷' } }, 'blast');
         } else {
-          this._damageEnemy(v, energy, 0, part, byPlayer, 'blast');
+          this._damageEnemy(v, energy, 0, part, byPlayer, 'blast',pr.owner);
         }
       }
       if(effect==='he') continue;
@@ -10023,7 +10072,7 @@ _meleeAttack(owner, weapon) {
         if (v === this.player) {
           this._damagePlayer(v, fragE, 1, fragPart, x, z, { spec: { name: '破片' } }, 'explosion');
         } else {
-          this._damageEnemy(v, fragE, 1, fragPart, byPlayer, 'explosion');
+          this._damageEnemy(v, fragE, 1, fragPart, byPlayer, 'explosion',pr.owner);
         }
         if (!v.alive) break;
       }
@@ -11335,6 +11384,24 @@ if (!isPlayer && target && this._hasFriendlyInLine(owner, target)) {
   return;
 }
 
+// Both stoppages happen before ignition. The queued cartridge remains in inventory.
+if(this._reliability){
+  const key=weapon.item||weapon;
+  if(!isPlayer && key.stoppage && this.time>=key.retryAt){
+    delete key.stoppage;delete key.retryAt;
+  }
+  const fault=checkAction(weapon,this._reliability,this.time);
+  if(fault){
+    owner.fireCd=isPlayer ? .3:1.9;
+    if(!isPlayer)key.retryAt=this.time+1.85;
+    else if(!(this._faultHintUntil>this.time)){
+      this._faultHintUntil=this.time+2;
+      this._playSFX('dry',{volume:.5});
+      this._hint(fault+(weapon._exoAutoShot?' · 接管硬点后按换弹排障':' · 按 R 或换弹键排障'),'y');
+    }
+    return;
+  }
+}
 // ★ 彩虹子弹：从队列中取出当前一发
 let currentAmmoId = def.ammoType;
 if (weapon.loaded && weapon.loaded.queue && weapon.loaded.queue.length > 0) {
@@ -11485,6 +11552,7 @@ const baseEnergy = CombatSystem.kinetic(ammo.massG, ammo.v0);
 const range = (def.range || 50) * (wmods ? (wmods.rangeMul || 1) : 1);
 // ★ 弹丸数优先读弹药：独头弹 pellets=1，不能被霰弹枪的 9 颗覆盖
 const pellets = Math.max(1, ammo.pellets || def.pellets || 1);
+const plume=ammo.glassfiber||currentAmmoId==='dragon'?{exposed:new Set(),dragon:currentAmmoId==='dragon',burst:0}:null;
 
 if (isPlayer) {
   this.combatLog.push({
@@ -11574,7 +11642,7 @@ if (isPlayer) {
     const dZ = nZ + rightZ * sx + upZ * sy;
     const len = Math.hypot(dX, dY, dZ) || 1;
 
-    this._raycastBullet(owner, muzzlePos.x, muzzlePos.y, muzzlePos.z, dX / len, dY / len, dZ / len, baseEnergy, range, def, ammo, true, (wmods && wmods.velocityMul) || 1);
+    this._raycastBullet(owner, muzzlePos.x, muzzlePos.y, muzzlePos.z, dX / len, dY / len, dZ / len, baseEnergy, range, def, ammo, true, (wmods && wmods.velocityMul) || 1,plume);
   }
 } else {
     // ★ 敌人射击：瞄准随机部位（头 10% / 胸 45% / 腹 20% / 腿 25%）
@@ -11614,7 +11682,7 @@ if (isPlayer) {
       const dirX = Math.cos(yaw);
       const dirY = pitchTan;
       const dirZ = Math.sin(yaw);
-      this._raycastBullet(owner, owner.body.position.x, eyeY, owner.body.position.z, dirX, dirY, dirZ, baseEnergy, range, def, ammo, false, (wmods && wmods.velocityMul) || 1);
+      this._raycastBullet(owner, owner.body.position.x, eyeY, owner.body.position.z, dirX, dirY, dirZ, baseEnergy, range, def, ammo, false, (wmods && wmods.velocityMul) || 1,plume);
     }
   }
   // 发射子弹的动画和声音：按武器类别合成不同枪声，并按距离衰减/声像
@@ -11692,7 +11760,7 @@ this.emitSound('malignant', 1.0 * audibleMul, (def.range ? def.range * 1.5 : 150
     return best;
   }
 
-_raycastBullet(owner, ox, oy, oz, dirX, dirY, dirZ, baseEnergy, range, weaponDef, ammoDef, isPlayer, velMul){
+_raycastBullet(owner, ox, oy, oz, dirX, dirY, dirZ, baseEnergy, range, weaponDef, ammoDef, isPlayer, velMul,plume=null){
   // ★ 只要不是自己，物理上都可以挡住子弹
   const hitFilter = (body) => body !== owner.body && (body.userData?.type === 'enemy' || body.userData?.type === 'player' || body.userData?.type === 'obstacle' || body.userData?.type === 'container');
 
@@ -11741,6 +11809,11 @@ _raycastBullet(owner, ox, oy, oz, dirX, dirY, dirZ, baseEnergy, range, weaponDef
       if (t >= 0 && t < droneT) { droneT = t; droneHit = d; }
     }
   }
+  // The terrain plane has no static body. Clip the ray before testing attachments.
+  const groundT=ny<-.00001 ? -oy/ny : Infinity;
+  if(groundT>0 && groundT<(hit?.t??range)){
+    hit={body:{userData:{type:'obstacle'}},t:groundT,point:{x:ox+nx*groundT,y:0,z:oz+nz*groundT}};
+  }
   const shieldHit=owner!==this.player && shieldContact(this.player,ox,oy,oz,nx,ny,nz,hit?.t??range);
   const behindShield=hit;
   if(shieldHit)hit={...shieldHit,body:this.player.body};
@@ -11766,6 +11839,11 @@ _raycastBullet(owner, ox, oy, oz, dirX, dirY, dirZ, baseEnergy, range, weaponDef
   const endY = useProjectile ? (oy + ny * projT) : (useAppendage ? (oy + ny * appendage.t) : (useDrone ? (oy + ny * droneT) : (hit ? hit.point.y : (oy + ny * actualDist))));
   const endZ = useProjectile ? (oz + nz * projT) : (useAppendage ? (oz + nz * appendage.t) : (useDrone ? (oz + nz * droneT) : (hit ? hit.point.z : (oz + nz * actualDist))));
 
+  if(plume?.dragon && !plume.emitted){
+    plume.emitted=true;
+    const offset=Math.min(actualDist*.5,.62);
+    (this._ammoCloud??=weaponCloud(THREE,this)).burst(ox+nx*offset,oy+ny*offset,oz+nz*offset,nx,ny,nz,true,actualDist-offset);
+  }
   if (useProjectile && projHit) {
     this._detonateShotProjectile(projHit);
     return;
@@ -11804,6 +11882,16 @@ const pen = currentPen;
 
   // 命中结算包成闭包：真实弹道有飞行时间，伤害在子弹到达时装订，而不是开火帧直接扣血。
   const applyImpact = () => {
+  if(plume && (hit||useAppendage)){
+    const x=endX-.04*nx,y=Math.max(.04,endY-.04*ny),z=endZ-.04*nz;
+    if(plume.burst++<2){
+      const k=plume.dragon?-1:1;
+      (this._ammoCloud??=weaponCloud(THREE,this)).burst(x,y,z,k*nx,k*ny,k*nz,plume.dragon,1.7);
+    }
+    if(ammoDef.glassfiber && !useAppendage && !shieldHit && hit?.body.userData.type==='obstacle'){
+      fragmentBurst(this,owner,x,y,z,plume.exposed);
+    }
+  }
   if(shieldHit && !useAppendage){
     const {shield,key}=shieldHit;
     const defender=this.player;
@@ -11830,7 +11918,7 @@ const pen = currentPen;
     return;
   }
   const vehicle=hit?.body?.userData?.vehicle;
-  if(vehicle && !useAppendage && vehicle.hp>0 && vehicle===this.rangeVehicle){
+  if(vehicle && !useAppendage && vehicle.hp>0 && (vehicle===this.rangeVehicle||this.fleet?.includes(vehicle))){
     this._spawnSpark(endX,endY,endZ);
     const report=hitTarget(vehicle,hit.point,energy);
     if(isPlayer)this._hint(report,'y');
@@ -11848,10 +11936,10 @@ const pen = currentPen;
         this._applyAmmoEffects(target.status, appendage.part, ammoDef);
       }
     } else {
-      this._damageEnemy(target, energy, pen, appendage.part, isPlayer);
+      this._damageEnemy(target, energy, pen, appendage.part, isPlayer,'ballistic',owner);
       this._applyAmmoEffects(target.status, appendage.part, ammoDef);
 
-      if (ammoDef && ammoDef.burn) this._spawnSpark(appendage.x, appendage.y, appendage.z);
+      if (ammoDef && ammoDef.burn && !plume) this._spawnSpark(appendage.x, appendage.y, appendage.z);
     }
     this._pendingHitSrcX = undefined;
     this._pendingHitSrcZ = undefined;
@@ -11874,7 +11962,13 @@ const pen = currentPen;
     const target=targetBody.userData.ref;
     const yaw=target===this.player?target.angle:Math.PI/2-(target?.angle||0);
     const side=(hit.point.x-targetBody.position.x)*Math.cos(yaw)+(hit.point.z-targetBody.position.z)*Math.sin(yaw);
-    const coverage=armorContact(target?.mesh,part,ox,oy,oz,nx,ny,nz,hit.t);
+    const coverage=hit.layer?{[hit.layer]:true}:armorContact(target?.mesh,part,ox,oy,oz,nx,ny,nz,hit.t);
+    if(hit.graze && hit.layer && target?.armor){
+      const {snapshot}=this._applyArmorLayers(target,energy,pen,'head','ballistic',true,coverage);
+      if(isPlayer && snapshot)this._hitMarker(false,{armor:snapshot});
+      this._spawnSpark(hit.point.x,hitY,hit.point.z);
+      return;
+    }
     this._impactZone={r,side:Math.abs(side),coverage};
     try{
 
@@ -11883,7 +11977,7 @@ const pen = currentPen;
       const targetEnemy = hit.body.userData.ref;
       this._pendingHitSrcX = ox;
       this._pendingHitSrcZ = oz;
-      this._damageEnemy(targetEnemy, energy, pen, part, isPlayer);
+      this._damageEnemy(targetEnemy, energy, pen, part, isPlayer,'ballistic',owner);
       this._pendingHitSrcX = undefined;
       this._pendingHitSrcZ = undefined;
       this._applyAmmoEffects(targetEnemy.status, part, ammoDef);
@@ -11891,7 +11985,7 @@ const pen = currentPen;
       if (['thorax','abdomen'].includes(part) && (coverage?.fiber ?? (Math.abs(side)<=.283 && r>=-.025 && r<=.51)) && ammoDef?.glassfiber && targetEnemy.armor && targetEnemy.armor.fiber) {
         targetEnemy.armor.fiber.dur = Math.max(0, targetEnemy.armor.fiber.dur - (ammoDef.fiberArmorDamage || 18));
       }
-      if (ammoDef && ammoDef.burn) this._spawnSpark(hit.point.x, hit.point.y, hit.point.z);
+      if (ammoDef && ammoDef.burn && !plume) this._spawnSpark(hit.point.x, hit.point.y, hit.point.z);
     } else if (hit.body.userData.type === 'player') {
       // 玩家被击中（目前只有 AI 会走这条线）
       if (!isPlayer) {
@@ -11900,7 +11994,7 @@ const pen = currentPen;
         if (['thorax','abdomen'].includes(part) && (coverage?.fiber ?? (Math.abs(side)<=.283 && r>=-.025 && r<=.51)) && ammoDef?.glassfiber && hit.body.userData.ref.armor && hit.body.userData.ref.armor.fiber) {
           hit.body.userData.ref.armor.fiber.dur = Math.max(0, hit.body.userData.ref.armor.fiber.dur - (ammoDef.fiberArmorDamage || 18));
         }
-        if (ammoDef && ammoDef.burn) this._spawnSpark(hit.point.x, hit.point.y, hit.point.z);
+        if (ammoDef && ammoDef.burn && !plume) this._spawnSpark(hit.point.x, hit.point.y, hit.point.z);
         // ★ 玩家中弹也要有“我被打中了”的血肉层，而不是只有屏幕红边。
         this._spawnBloodBurst(hit.point.x, hit.point.y, hit.point.z,
           ox - hit.point.x, 0.3, oz - hit.point.z,
@@ -11997,7 +12091,7 @@ const pen = currentPen;
     return false;
   }
 
-_applyArmorLayers(entity, energy, pen, hitPart, damageType, front = false) {
+_applyArmorLayers(entity, energy, pen, hitPart, damageType, front = false, direct=null) {
   let remaining = energy;
   let snapshot = null;
 
@@ -12094,7 +12188,7 @@ _applyArmorLayers(entity, energy, pen, hitPart, damageType, front = false) {
   };
 
   const zone=this._impactZone;
-  const coverage=zone?.coverage;
+  const coverage=direct||zone?.coverage;
   if (hitPart==='head') {
     const lifted=entity===this.player && this._shieldLift>=.5;
     if(coverage){
@@ -12320,7 +12414,8 @@ _applyArmorLayers(entity, energy, pen, hitPart, damageType, front = false) {
     }
   }
 
-_damageEnemy(enemy, energy, pen, hitPart = 'thorax', byPlayer = true, damageType = 'ballistic'){
+_damageEnemy(enemy, energy, pen, hitPart = 'thorax', byPlayer = true, damageType = 'ballistic', source=null){
+  if(enemy.alive && energy>0)enemy._lastDamageSource=source || (byPlayer?this.player:null);
   if (!enemy.alive) return;
   // 联机 PVP：3D 命中同步给主机权威血量；同队/队友不吃这条。
   if (enemy.onlinePlayer && !enemy.onlineAlly && this.onlineSession && this.onlineSession.net && byPlayer) {
@@ -12726,8 +12821,8 @@ _damagePlayer(player, energy, pen, part = 'thorax', srcX, srcZ, sourceEnt = null
   if (enemy.isAlly) {
     const rec=this._teamRecords.get(enemy)||{name:enemy.allyName||'队友',shotsFired:0,events:[]};
     this._teamRecords.set(enemy,rec);
-    Object.assign(rec,{time:this.time,killerIdx:this.enemies.indexOf(enemy),killerName:rec.name,
-      frames:this._replayBuf.slice(),shots:this._replayShots.slice(),fx:this._replayFx.slice()});
+    enemy._deathRecord=deathRecord(this,enemy,enemy._lastDamageSource);
+    Object.assign(rec,enemy._deathRecord,{dead:true});
     this._squadSay(enemy.allyName || '队友', this._dlg('ally.death'));
     this._log('队友 ' + (enemy.allyName || '队友') + ' 阵亡', 'r');
   }
@@ -12842,7 +12937,8 @@ _damagePlayer(player, energy, pen, part = 'thorax', srcX, srcZ, sourceEnt = null
     const lx = enemy.body.position.x;
     const lz = enemy.body.position.z;
     const lootMesh = this.engine.meshes.build('container', { color: 0xaa4444 });
-    lootMesh.position.set(lx, 0, lz);
+    const floorY=dropFloor(this.physics,lx,lz,enemy.body.footY);
+    lootMesh.position.set(lx, floorY, lz);
     this.engine.renderer.scene.add(lootMesh);
 
     const fDef = this.engine.content.get('factions', enemy.spec.faction);
@@ -12865,7 +12961,7 @@ _damagePlayer(player, energy, pen, part = 'thorax', srcX, srcZ, sourceEnt = null
     const corpseObj = {
       x: lx,
       z: lz,
-      mesh: lootMesh,
+      mesh: lootMesh, floorY,
       label: (fDef ? '[' + this.engine.i18n.t(fDef.short) + '] ' : '') + this.engine.i18n.t(enemy.spec.name) + ' 的尸体',
       isCorpse: true,
       lootInv,
@@ -13127,33 +13223,7 @@ this._deathReplayFrames = null;
 this._deathReplayKiller = null;
 this._killcamKiller = null;
 this._killcamUntil = 0;
-const replayFrames = this._replayBuf.slice();
-// 在录像末尾补一个“倒地”帧，让回放能看见自己中弹倒下，而不是最后还站着
-if (replayFrames.length) {
-  const last = replayFrames[replayFrames.length - 1];
-  const fall = {
-    t: Math.max(this.time, last.t) + 0.28,
-    p: {
-      ...last.p,
-      x: last.p.x, y: last.p.y, z: last.p.z, angle: last.p.angle,
-      alive: false, downed: true,
-      hp: last.p.hp, blood: last.p.blood,
-      effects: Array.isArray(last.p.effects) ? last.p.effects.slice() : [],
-    },
-    enemies: last.enemies.map(e => ({ ...e })),
-  };
-  replayFrames.push(fall);
-}
-const killerIdx = kc ? this.enemies.indexOf(kc) : -1;
-this._deathRecord = {
-  killerName: kc && kc.spec ? this.engine.i18n.t(kc.spec.name) : '未知',
-  killerIdx,
-  frames: replayFrames.length >= 2 ? replayFrames : [],
-  shots: this._replayShots.slice(-120),
-  fx: this._replayFx.slice(-160),
-  time: this.time,
-  killerFaction: kc && kc.spec ? kc.spec.faction : '',
-};
+this._deathRecord=deathRecord(this,p,kc);
 // ★ 死亡事件（此前只有 downed，没有 death）
 this.combatLog.push({
   type: 'death', t: this.time,
@@ -13467,6 +13537,7 @@ _updateDeathCamera(dt) {
     this._hideKillcamLabel();
     // ★ 关键：死亡时残留的眼皮、暗红蒙版、受击闪光、技能滤镜必须先清掉
     this._resetScreenFx();
+    if(this._riotView)this._riotView.visible=false;
     this._replayStatusFrame = null;
     this._replayFrames = frames;
     this._replayName = killerName || '敌人';
@@ -13892,6 +13963,7 @@ _updateDeathCamera(dt) {
       }
     }
     this._particles?.update(dt);
+  this._ammoCloud?.tick();
   this._updateTracers(dt);
   this._updateNotices(dt);
 
@@ -14226,9 +14298,9 @@ _updateDeathCamera(dt) {
         }
         const shards = [];
         for (let i = 0; i < 7; i++) {
-          const m = new THREE.MeshBasicMaterial({ color: 0xd8b47a, transparent: true, opacity: .9 });
-          const mesh = new THREE.Mesh(new THREE.BoxGeometry(.025, .11, .025), m);
-          mesh.position.set((Math.random() - .5) * .65, .75 + Math.random() * .95, (Math.random() - .5) * .65);
+          const m = new THREE.MeshBasicMaterial({ color: 0xe1f5ff, transparent: true, opacity: .72, depthWrite:false });
+          const mesh = new THREE.Mesh(new THREE.CylinderGeometry(.0006,.004,.052+Math.random()*.056,4), m);
+          mesh.position.set(Math.sin(i*2.4)*.23, 1.1+Math.random()*.6,Math.cos(i*2.4)*.18);
           mesh.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
           g.add(mesh); shards.push(mesh);
         }
@@ -14355,6 +14427,7 @@ _updateDeathCamera(dt) {
     const event = { t: this.time, type, data: data || {} };
     this._replayFx.push(event);
     // 同一模拟帧里，部分视觉事件在死亡记录完成后才创建。
+    for(const rec of this._teamRecords?.values()||[])if(rec.time===this.time && rec.fx)rec.fx.push(event);
     if (this._deathRecord?.time === this.time) this._deathRecord.fx.push(event);
     if (this._replayFx.length > 240) this._replayFx.shift();
   }
@@ -14410,7 +14483,7 @@ _updateDeathCamera(dt) {
     for (const ex of this.extracts) {
       if (ex.locked) continue;
       const d = Math.hypot(p.body.position.x - ex.x, p.body.position.z - ex.z);
-      if (d < COMBAT.EXTRACT_RADIUS) {
+      if (!this.riding && p.body.footY<1.5 && d < COMBAT.EXTRACT_RADIUS) {
         ex.timer += dt;
         if (!ex.active) {
           ex.active = true;
@@ -14442,6 +14515,9 @@ _scanNearby() {
   const p = this.player;
   if (!p || !p.alive) return [];
   const results = [];
+  if(this.riding)return [];
+  const vehicle=nearestVehicle(this);
+  if(vehicle)results.push({kind:'vehicle',ref:vehicle,dist:0,label:'驾驶 · '+vehicle.name});
   const R = 6.0;
   this._pruneGroundLoot();
 
@@ -14466,11 +14542,11 @@ _scanNearby() {
 
   for (const c of this.containers) {
     const d = Math.hypot(p.body.position.x - c.x, p.body.position.z - c.z);
-    if (d < R) results.push({ kind: 'container', ref: c, dist: d, label: c.label || this.engine.i18n.t('ui.nearby.container') });
+    if (inLootReach(p.body,c,R)) results.push({ kind: 'container', ref: c, dist: d, label: c.label || this.engine.i18n.t('ui.nearby.container') });
   }
   for (const c of this.groundLoots) {
     const d = Math.hypot(p.body.position.x - c.x, p.body.position.z - c.z);
-    if (d < R) {
+    if (inLootReach(p.body,c,R)) {
       const label = c.isCorpse
         ? this.engine.i18n.t('ui.nearby.corpse')
         : (c.label || this.engine.i18n.t('ui.nearby.ground'));
@@ -14479,7 +14555,7 @@ _scanNearby() {
   }
 
   // 尸体/地面物品优先于普通容器；交互站点再优先（门/仓库/终端旁边不该先弹箱子）。
-  const rank = (it) => (it.kind === 'station' ? 0 : (it.kind === 'container' ? 2 : 1));
+  const rank = (it) => it.kind==='vehicle'?-1:(it.kind === 'station' ? 0 : (it.kind === 'container' ? 2 : 1));
   results.sort((a, b) => rank(a) - rank(b) || a.dist - b.dist);
   // ★ Tab/互动必须和屏幕上的提示完全一致：提示由 field.nearestStation 决定
   //   （门口会让 exit 优先），所以这里把它提到第一位，避免“提示说离开、按下去开了柜台”。
@@ -14521,7 +14597,7 @@ _updateNearbyList() {
   for (let i = 0; i < list.length; i++) {
     const item = list[i];
     let name;
-    if (item.kind === 'container') {
+    if (item.kind === 'container'||item.kind==='vehicle') {
       name = item.label;
     } else if (item.kind === 'corpse') {
       name = item.ref.label || item.label;
@@ -14552,6 +14628,7 @@ _updateNearbyList() {
 // ★ PC 交互键（Tab）：打开最近的容器/尸体/地面物品。
 //   与左上角 nearby-list 点击走同一入口，避免出现“移动端能点、PC 没键位”的第二套逻辑。
 _interactNearest() {
+  if(this.riding)return dismount(this);
   if (!this.player || !this.player.alive) return;
   // ★ 剧情 raid 的目标交互优先：断电 / 破门 / 取货运单。
   if (this.raidDirector && this.raidDirector.tryInteract()) return;
@@ -14565,6 +14642,9 @@ _interactNearest() {
 
 // ★ 给移动端「互动」键/提示用的短标签：只说现在能做什么，不写键位说明。
 _interactHintLabel() {
+  if(this.riding)return {on:true,label:'离车'};
+  const near=nearestVehicle(this);
+  if(near)return {on:true,label:'驾驶 · '+near.name};
   const act = (this.raidDirector && !this.raidDirector.cinematicActive
     && typeof this.raidDirector._currentAction === 'function')
     ? this.raidDirector._currentAction() : null;
@@ -14587,6 +14667,7 @@ _interactHintLabel() {
 }
 
 _openNearbyContainer(entry) {
+  if(entry?.kind==='vehicle')return board(this,entry.ref);
   if(entry?.kind==='objective')return this._interactNearest();
   if (!entry) return;
   const target = entry.ref;
@@ -16515,7 +16596,15 @@ _trySearchContainer(){
     requestAnimationFrame(step);
   }
 
+  _vehicleImpact(v,point,energy){
+    if(v.hp>0)hitTarget(v,point,energy);
+  }
+
   _applyEmpField(x, y, z, radius, peak, owner){
+    for(const u of this.fleet||[]){
+      const p=u.mesh.position;
+      if(Math.hypot(p.x-x,p.y+1-y,p.z-z)<radius)u.jammedUntil=this.time+12;
+    }
     jamMachines(this,x,y,z,radius,peak);
     const v=this.rangeVehicle;
     if(v && Math.hypot(v.mesh.position.x-x,v.mesh.position.z-z)<radius)v.jammedUntil=this.time+12;
@@ -16861,7 +16950,7 @@ _trySearchContainer(){
       this._pendingHitSrcX = x;
       this._pendingHitSrcZ = z;
       if (v === this.player) this._damagePlayer(v, energy, 0, 'thorax', x, z, owner, 'thermo');
-      else this._damageEnemy(v, energy, 0, 'thorax', byPlayer, 'thermo');
+      else this._damageEnemy(v, energy, 0, 'thorax', byPlayer, 'thermo',owner);
       this._pendingHitSrcX = undefined;
       this._pendingHitSrcZ = undefined;
       if (v.status && v.alive) v.status.ignite('thorax', 2);
@@ -16934,7 +17023,7 @@ _trySearchContainer(){
           this._pendingHitSrcX = f.x;
           this._pendingHitSrcZ = f.z;
           if (v === this.player) this._damagePlayer(v, energy, 0, 'thorax', f.x, f.z, f.owner, 'thermo');
-          else this._damageEnemy(v, energy, 0, 'thorax', byPlayer, 'thermo');
+          else this._damageEnemy(v, energy, 0, 'thorax', byPlayer, 'thermo',f.owner);
           this._pendingHitSrcX = undefined;
           this._pendingHitSrcZ = undefined;
           if (v.status && v.alive) {
@@ -18779,7 +18868,7 @@ _trySearchContainer(){
     }
     t = Math.max(2, Math.min(70, t));
     const pt = origin.clone().add(dir.clone().multiplyScalar(t));
-    pt.y = 0.2;
+    pt.y=dropFloor(this.physics,pt.x,pt.z,pt.y);
     // 无人机在高空俯视时落点可能超出地图；建议点必须落在地图内
     const half = ((this.mapSpec && this.mapSpec.size) || 200) / 2 - 3;
     pt.x = Math.max(-half, Math.min(half, pt.x));
@@ -19063,7 +19152,7 @@ _trySearchContainer(){
     enemy.body.velocity.z += sep.z;
   }
 
-  _aiMoveTo(enemy, tx, tz, speed, dt) {
+  _aiMoveTo(enemy, tx, tz, speed, dt, floorY) {
     if (!enemy || !enemy.body) return false;
     // ★ 区域控制：敌方单位不越过安全区边界追人；安全区里没有“全图追杀”。
     if (!enemy.isAlly && !enemy.isCivilian && this.regions && this.regions.length
@@ -19072,6 +19161,11 @@ _trySearchContainer(){
     }
     // ★ 失稳/击倒的 AI 跑不快：稳定度越低，实际移动速度越慢。
     speed *= 0.55 + 0.45 * this._stabilityOf(enemy);
+    if(this.layout?.transfer){
+      const target=enemy.targetEntity?.body;
+      if(floorY==null && target && Math.hypot(tx-target.position.x,tz-target.position.z)<3)floorY=target.footY;
+      return guide(this,enemy,tx,tz,floorY,speed);
+    }
     const ex = enemy.body.position.x, ez = enemy.body.position.z;
     const now = this.time;
 
@@ -19271,17 +19365,17 @@ _trySearchContainer(){
     }
     const pt = this._getSuggestionPoint();
     this._squadOrder = {
-      type, recipient: selected, x: pt.x, z: pt.z, t: this.time + 8,
+      type, recipient: selected, x: pt.x, z: pt.z, floorY:pt.y, t: this.time + (this.layout?.transfer?32:8),
       id: (this._squadOrderId = (this._squadOrderId || 0) + 1),
     };
-    this._spawnSquadOrderMarker(pt.x, pt.z, type === 'advance' ? 0x66e8ff : 0xffb066);
+    this._spawnSquadOrderMarker(pt.x, pt.z, type === 'advance' ? 0x66e8ff : 0xffb066, pt.y);
     this._squadSay('队长', type === 'advance'
       ? this._dlg('squad.orderAdvance')
       : this._dlg('squad.orderRetreat'));
     this._hint('已发出' + (type === 'advance' ? '前进' : '撤退') + '建议（队友会自行判断是否执行）', 'p');
   }
 
-  _spawnSquadOrderMarker(x, z, color) {
+  _spawnSquadOrderMarker(x, z, color, floorY=0) {
     if (this.replayMode) return;
     const group = new THREE.Group();
     const mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.8, side: THREE.DoubleSide, depthWrite: false });
@@ -19293,7 +19387,7 @@ _trySearchContainer(){
     const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.16, 3.2, 8, 1, true), beamMat);
     beam.position.y = 1.6;
     group.add(beam);
-    group.position.set(x, 0, z);
+    group.position.set(x, floorY, z);
     this.engine.renderer.scene.add(group);
     if (!this._squadMarkers) this._squadMarkers = [];
     this._squadMarkers.push(group);
@@ -20195,6 +20289,27 @@ _updateSoundSystem(dt) {
   }
 
   // 激光/战术灯的 HUD 开关；不开就不耗电、无光束。
+  _toggleRiotShield(){
+    const p=this.player;
+    if(!p?.alive||!(p.armor?.shield?.dur>0)||this.riding||p._controllingDrone||this.replayMode)return;
+    p.shieldStowed=!p.shieldStowed;
+    this._playSFX('reload',{volume:.26});
+  }
+
+  _syncRiotView(dt){
+    const p=this.player, shield=p?.armor?.shield;
+    const held=shield?.dur>0 && p.alive && !this.riding && !p._controllingDrone && !this.replayMode;
+    if(!held){if(this._riotView)this._riotView.visible=false;return;}
+    if(p._riotItem!==shield){p._riotItem=shield;p.shieldStowed=false;p._riotLift=0;}
+    const view=this._riotView??=shieldView(this.engine.renderer.camera);
+    const t=p._riotLift=Math.max(0,Math.min(1,p._riotLift+dt*(p.shieldStowed?-2.6:2.6)));
+    const u=1-t*t*(3-2*t);
+    view.visible=t>0;
+    view.userData.pane.visible=shield.windowDur>0;
+    view.position.set(-.055-.42*u,-.03-.48*u+.005*Math.sin(this.time*3),-.55+.18*u);
+    view.rotation.set(-u*.42,.08+u*.76,u*.52);
+  }
+
   _updateWeaponDeviceHud(laserEntries, lightEntries) {
     const p = this.player;
     let panel = document.getElementById('device-panel');
@@ -20207,6 +20322,10 @@ _updateSoundSystem(dt) {
         const t = ev.target && ev.target.closest ? ev.target.closest('[data-device]') : null;
         if (!t) return;
         ev.preventDefault(); ev.stopPropagation();
+        if(t.dataset.device==='riot'){
+          this._toggleRiotShield();
+          return;
+        }
         if (t.dataset.device === 'shield') { this._toggleFaceShield(); return; }
         if (t.dataset.device === 'thermal') { this._toggleThermal(); return; }
         this._toggleWeaponDevice(t.dataset.device, t.dataset.deviceSlot || null);
@@ -20216,7 +20335,7 @@ _updateSoundSystem(dt) {
     const lights = Array.isArray(lightEntries) ? lightEntries : [];
     const mount = this._helmThermalItem();
     const hasThermal = !!(mount && this._hasHelmetShell());
-    if (!p?.alive || p._controllingDrone || this.replayMode || (!lasers.length && !lights.length && !hasThermal && !this._shieldUid)) { panel.style.display = 'none'; return; }
+    if (!p?.alive || p._controllingDrone || this.replayMode || (!lasers.length && !lights.length && !hasThermal && !this._shieldUid && !(p.armor?.shield?.dur>0))) { panel.style.display = 'none'; return; }
     panel.style.display = 'flex';
     const SLOT = { grip: '握把', sideTactical: '侧轨', muzzle: '枪口', sight: '瞄具' };
     const rows = [];
@@ -20233,6 +20352,8 @@ _updateSoundSystem(dt) {
     if (this._shieldUid) {
       rows.push(`<button data-device="shield">${this._shieldOpen ? '放下' : '掀起'}面罩 · F7${this._crackStage === 5 ? ' 已碎' : ''}</button>`);
     }
+    const riot=p.armor?.shield;
+    if(riot?.dur>0)rows.push(`<button data-device="riot" style="min-height:38px">${p.shieldStowed?'展开盾牌':'背起盾牌'} · F8 · ${Math.ceil(riot.dur)} / 窗 ${Math.ceil(riot.windowDur||0)}</button>`);
     if (hasThermal) {
       const ok = !mount.damaged && (mount.dur || 0) > 0;
       const on = !!this._thermalOn;
@@ -20381,6 +20502,7 @@ _updateSoundSystem(dt) {
   _updateExoskeleton(dt) {
     const p = this.player;
     if (!p) return;
+    const suit=suitTick(p,dt,this.time);
     const exo = p.exo;
     const active = this._exoActive(p);
     if (!active) {
@@ -20409,7 +20531,7 @@ _updateSoundSystem(dt) {
       if (!p._controllingDrone && p.exoVisor && this.time > (p._exoMarkT || 0)) {
         p._exoMarkT = this.time + 0.5;
         for (const e of this.enemies) {
-          if (!e.alive || e.isAlly) continue;
+          if (!e.alive || e.isAlly || !frontContact(p,e) || !this.isHostile('player',e.spec?.faction||e.faction)) continue;
           const d = Math.hypot(e.body.position.x - p.body.position.x, e.body.position.z - p.body.position.z);
           if (d > 70) continue;
           if (!AISystem._checkLOS(this, p, e)) continue;
@@ -20419,28 +20541,30 @@ _updateSoundSystem(dt) {
       // ★ 自动火力：只操纵外骨骼 6 个硬点上的枪，由外骨骼自己瞄准；
       //   不再“替玩家按住扳机”，也不消耗玩家手里的枪。
       // ★ 操控无人机时外骨骼自动火力仍然工作：由本体硬点自行防卫，不等玩家退出无人机。
-      if (p.exoVisor && p.exoAutoFire && this.time > (p._exoBootUntil || 0) &&
+      if (!this.riding && suit.ready && p.exoAutoFire && this.time > (p._exoBootUntil || 0) &&
           exo.battery.dur > (exo.battery.durMax || 300) * 0.04 && p.fireCd <= 0) {
         if (this.time > (p._exoFireT || 0)) {
           p._exoFireT = this.time + 0.02;
           let best = null, bestD = 60;
           for (const e of this.enemies) {
-            if (!e.alive || e.isAlly || !e.body) continue;
+            if (!e.alive || e.isAlly || !e.body || !frontContact(p,e)) continue;
             if (!this.isHostile('player', e.spec ? e.spec.faction : e.faction)) continue;
             const d = Math.hypot(e.body.position.x - p.body.position.x, e.body.position.z - p.body.position.z);
             if (d >= bestD) continue;
             if (!AISystem._checkLOS(this, p, e)) continue;
             best = e; bestD = d;
           }
+          if(best && this._hasFriendlyInLine(p,best))best=null;
+          const locked=trackSuitTarget(p,best,this.time);
           const mounts = (p.exoMounts || [])
             .map((w, i) => ({ w, i }))
-            .filter(o => o.w && o.w.loaded && o.w.loaded.qty > 0 && !o.w.disabled);
+            .filter(o => o.w && o.w.loaded && o.w.loaded.qty > 0 && !o.w.disabled && !(o.w.item||o.w).stoppage);
           if (!mounts.length) {
             if (!p._exoMountHintT || this.time - p._exoMountHintT > 10) {
               p._exoMountHintT = this.time;
               this._hint('自动火力待机：挂载硬点没有已装填的枪', 'y');
             }
-          } else if (best) {
+          } else if (locked) {
             if (this._hasFriendlyInLine(p, best)) best = null;
             if (best) {
               // ★ 优先使用玩家当前“接管”的那把硬点枪；没接管才轮到其他硬点。
@@ -20456,10 +20580,13 @@ _updateSoundSystem(dt) {
                 z: best.body.position.z,
               };
               cw._exoAutoShot = true;
-              this._fireWeapon(p, cw, true, best);
-              cw._exoAutoShot = false;
-              cw._forceAim = null;
-              exo.battery.dur = Math.max(0, exo.battery.dur - 0.18);
+              const before=cw.loaded.qty;
+              try{this._fireWeapon(p,cw,true,best);}
+              finally{cw._exoAutoShot=false;cw._forceAim=null;}
+              if((cw.loaded?.qty||0)<before){
+                suit.heat=Math.min(110,suit.heat+6);
+                exo.battery.dur=Math.max(0,exo.battery.dur-.18);
+              }
               exo.energy = exo.battery.dur;
             }
           }
@@ -20531,7 +20658,7 @@ _updateSoundSystem(dt) {
           @keyframes exoBootPulse { 0%{opacity:0;letter-spacing:14px;filter:blur(8px)} 45%{opacity:1;filter:blur(0)} 100%{opacity:1;letter-spacing:7px} }
           @keyframes exoBootBar { 0%{width:0} 100%{width:100%} }
           @keyframes exoScan { 0%{transform:translateY(-100%)} 100%{transform:translateY(100%)} }
-          #exo-boot-screen{position:absolute;inset:0;background:#02060a;display:flex;flex-direction:column;align-items:center;justify-content:center;color:#7be8ff;font-family:"Courier New",monospace}
+          #exo-boot-screen{position:absolute;left:5%;bottom:17%;background:transparent;display:flex;flex-direction:column;align-items:center;justify-content:center;color:#7be8ff;font-family:"Courier New",monospace}
           #exo-boot-screen .logo{font-size:44px;font-weight:900;letter-spacing:7px;color:#e8fbff;text-shadow:0 0 14px #2ad4ff,0 0 40px #2ad4ff;animation:exoBootPulse 1.4s ease-out both}
           #exo-boot-screen .sub{margin-top:6px;font-size:10px;letter-spacing:5px;color:#6fc8ff;opacity:.9}
           #exo-boot-screen .barwrap{margin-top:22px;width:240px;height:2px;background:rgba(80,200,255,.18)}
@@ -20546,13 +20673,13 @@ _updateSoundSystem(dt) {
           #exo-hud-screen .scan{position:absolute;left:0;right:0;height:25%;background:linear-gradient(180deg,transparent,rgba(80,220,255,.06),transparent);animation:exoScan 5.5s linear infinite}
           #exo-hud-screen .tag{position:absolute;top:18px;color:#7be8ff;font-size:9px;letter-spacing:2px;text-shadow:0 0 8px #2ad4ff;font-family:"Courier New",monospace}
           #exo-hud-screen .bat{right:22px;color:#8fe8b0;font-size:10px;letter-spacing:1px;font-family:"Courier New",monospace}
-          #exo-shutdown{position:absolute;inset:0;background:#010305;display:none;align-items:center;justify-content:center;color:#ff6b6b;font-family:"Courier New",monospace;font-size:12px;letter-spacing:4px}
+          #exo-shutdown{position:absolute;left:5%;bottom:17%;background:transparent;display:none;align-items:center;justify-content:center;color:#ff6b6b;font-family:"Courier New",monospace;font-size:12px;letter-spacing:4px}
         `;
         document.head.appendChild(st);
       }
       ov = document.createElement('div');
       ov.id = 'exo-overlay';
-      ov.style.cssText = 'position:fixed;inset:0;z-index:80;pointer-events:none;display:none;background:radial-gradient(ellipse at center,rgba(20,110,150,.06),rgba(8,40,60,.20) 60%,rgba(2,10,18,.55) 100%);box-shadow:inset 0 0 110px rgba(30,180,230,.20)';
+      ov.style.cssText = 'position:fixed;inset:0;z-index:80;pointer-events:none;display:none;background:radial-gradient(ellipse at center,rgba(20,110,150,.06),rgba(8,40,60,.20) 60%,rgba(2,10,18,.17) 100%);box-shadow:inset 0 0 110px rgba(30,180,230,.20)';
       ov.innerHTML = '<div id="exo-hud-screen">' +
         '<div class="scan"></div>' +
         '<div class="corner tl"></div><div class="corner tr"></div><div class="corner bl"></div><div class="corner br"></div>' +
@@ -20562,7 +20689,7 @@ _updateSoundSystem(dt) {
         '</div>' +
         '<div id="exo-boot-screen"><div class="logo">NIPsel</div><div class="sub">TACTICAL EXOSKELETON</div>' +
         '<div class="barwrap"><div class="bar"></div></div>' +
-        '<div class="log">NEURAL LINK ........ OK<br>OPTICAL RELAY ...... OK<br>BALLISTIC TRACKING . OK<br>MICRO-MISSILE BUS .. STANDBY</div></div>' +
+        '<div class="log">NEURAL LINK ........ OK<br>OPTICAL RELAY ...... OK<br>BALLISTIC TRACKING . OK<br>FIRE CONTROL ...... STANDBY</div></div>' +
         '<div id="exo-shutdown">LINK TERMINATED // OPTICS OFFLINE</div>';
       document.body.appendChild(ov);
     }
@@ -20581,7 +20708,13 @@ _updateSoundSystem(dt) {
     if (shutEl) shutEl.style.display = mode === 'shutdown' ? 'flex' : 'none';
     if (mode === 'online') {
       const bat = document.getElementById('exo-overlay-bat');
-      if (bat) bat.textContent = 'BAT ' + Math.round((p.exo.battery.dur || 0) / (p.exo.battery.durMax || 300) * 100) + '% · AUTO ' + (p.exoAutoFire ? 'ON' : 'OFF');
+      if(bat && p.suit){
+        const s=p.suit,v=p.body.velocity;
+        const label=[Math.round((p.exo.battery.dur||0)/(p.exo.battery.durMax||300)*100)+'% 电量',
+          Math.round(s.heat)+'% 热载荷',Math.round((p.angle*180/Math.PI%360+360)%360)+'°',
+          Math.hypot(v.x,v.z).toFixed(1)+' m/s',s.trip?'冷却保护':s.reserve?'低电保护':!p.exoAutoFire?'手动':!s.target?'搜索':this.time-s.since<.23?'跟踪':'锁定'].join(' · ');
+        if(bat.textContent!==label)bat.textContent=label;
+      }
     }
   }
 
@@ -20786,7 +20919,7 @@ _syncMeshes(dt){
     const action=this.actionProcess?.current;
     p._reaching=isHandling(action?.id)?Math.sin(Math.PI*action.elapsed/action.duration):0;
     p.mesh.poseActor?.(p);
-    syncProtection(p.mesh,p.armor,this._shieldLift>=.5);
+    syncProtection(p.mesh,p.armor,this._shieldLift>=.5,this._helmThermalItem(),this._mountTravel||0,p.shieldStowed);
   }
   for (const e of this.enemies) {
     if (!e.mesh) continue;
@@ -20921,6 +21054,17 @@ try { this._processModeHook('onMatchEnd', success); }
 }
 
 destroy(){
+if(this.riding)dismount(this,true);
+if(this._riotView){
+  this._riotView.removeFromParent();
+  this._riotView.traverse(o=>{o.geometry?.dispose();o.material?.dispose();});
+  this._riotView=null;
+}
+this._ammoCloud?.dispose();this._ammoCloud=null;
+this.fleetHud?.remove();
+this.fleet=null;
+this.engine.app?.bagUI?._cancelDrag?.();
+this.engine.app?.bagUI?._clearGhosts?.();
 if (this.replayMode) this._restoreReplayView();
 for (const actor of [this.player, ...(this.enemies || []), ...(this.allies || [])]) {
   if (actor?.mesh?.castReady) actor.mesh.userData.castDisposed = true;
@@ -21176,7 +21320,7 @@ export class GameApp {
     this.world = null;
     this.menuState = {
       mode: 'straight',
-      map: 'factory',
+      map: 'factory_slice',
       diff: 'normal',
       char: 'captain',
       profile: 'tactical',
@@ -21339,7 +21483,7 @@ export class GameApp {
     };
   });
 
-  this._renderOptions('map-options', e.content.all('maps').filter(m => !m.training && !m.storyOnly && !m.asakaOnly), (i) => i.id === this.menuState.map, (i) => ({ title: i18n.t(i.name), sub: `${i.size}×${i.size}m`, value: i.id }), (i) => { this.menuState.map = i.id; });
+  this._renderOptions('map-options', e.content.all('maps').filter(m => !m.training && !m.storyOnly && !m.asakaOnly), (i) => i.id === this.menuState.map, (i) => ({ title: i18n.t(i.name), sub: i.id==='factory_slice'?'日间 · 载具 · 工厂突入':`${i.size}×${i.size}m`, value: i.id }), (i) => { this.menuState.map = i.id; });
   this._renderOptions('char-options', e.content.all('characters'), (i) => i.id === this.menuState.char, (i) => ({ title: i18n.t(i.name), sub: i18n.t(i.tag), value: i.id }), (i) => { this.menuState.char = i.id; });
   this._renderPresetOptions();
 
@@ -23349,6 +23493,11 @@ async startMatch(kind){
     this.world.onEnd = (success, stats) => this._onMatchEnd(success, stats);
 if (loadingBar) loadingBar.style.width = '70%';
 this.world.start();
+if(this.world.modeId==='straight' && layout?.raid){
+  const w=this.world;
+  w.raidDirector=new RaidDirector({inventory:this.inventory},w,layout.raid);
+  w.raidDirector.start();
+}
 // ★ 联机：startOnlineMatch 已经把房间会话挂起；3D 世界建好后把名单变成真实实体。
 if (this._onlinePending) {
   try { this._attachOnlineMatch(this._onlinePending); }
@@ -24170,7 +24319,7 @@ if (wasAsaka) {
     panel.append(head);
     for(const rec of w._teamRecords.values()){
       const row=document.createElement('details'),label=document.createElement('summary');
-      label.textContent=rec.name+'　'+rec.shotsFired+' 发　'+(rec.frames?Math.floor(rec.time)+' s 阵亡':rec.dead?'阵亡':'存活');
+      label.textContent=rec.name+'　'+rec.shotsFired+' 发　'+(rec.frames?Math.floor(rec.time)+' s 阵亡 · '+rec.killerName:rec.dead?'阵亡':'存活');
       row.append(label);
       for(const event of rec.events){
         const line=document.createElement('div');
@@ -24179,7 +24328,7 @@ if (wasAsaka) {
       }
       if(rec.frames?.length>=2 && rec.killerIdx>=0){
         const play=document.createElement('button');
-        play.textContent='队友视角回放';
+        play.textContent='击杀者视角 · '+rec.killerName;
         play.onclick=()=>this._playDeathReplay(rec);
         row.append(play);
       }

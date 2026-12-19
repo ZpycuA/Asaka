@@ -922,6 +922,7 @@ export const AISystem = {
 
   // 障碍规避：所有状态在写入速度后统一过一遍，防止 AI 顶着墙角“原地巡逻”
   _avoidObstacles(world, enemy, dt) {
+    if(world.layout?.transfer && enemy._guidedAt===world.time)return;
     const vx = enemy.body.velocity.x;
     const vz = enemy.body.velocity.z;
     const sp = Math.hypot(vx, vz);
@@ -2949,9 +2950,9 @@ export const AISystem = {
       const dzo = order.z - enemy.body.position.z;
       const dOrd = Math.hypot(dxo, dzo);
       enemy.state = order.type === 'retreat' ? 'retreat' : 'advance';
-      if (dOrd > 2.2) {
+      if (dOrd > 2.2 || Math.abs(enemy.body.footY-order.floorY)>1) {
         const sp = (enemy.spec.speed || 4.8) * (order.type === 'retreat' ? 1.05 : 0.9);
-        world._aiMoveTo(enemy, order.x, order.z, sp, dt);
+        world._aiMoveTo(enemy, order.x, order.z, sp, dt, order.floorY);
       } else {
         enemy.body.velocity.x = 0;
         enemy.body.velocity.z = 0;
@@ -3353,10 +3354,11 @@ export const AISystem = {
     const dx = tx - enemy.body.position.x;
     const dz = tz - enemy.body.position.z;
     const d = Math.hypot(dx, dz);
-    enemy._closingGap = d > (enemy._closingGap ? 1.35 : 2.25);
+    const different=Math.abs(p.body.footY-enemy.body.footY)>1;
+    enemy._closingGap = different || d > (enemy._closingGap ? 1.35 : 2.25);
     if (enemy._closingGap) {
       const sp = (d > 12 ? 1.0 : 0.68) * (enemy.spec.speed || 4.8);
-      world._aiMoveTo(enemy, tx, tz, sp, dt);
+      world._aiMoveTo(enemy, different?p.body.position.x:tx, different?p.body.position.z:tz, sp, dt,p.body.footY);
     } else {
       enemy.body.velocity.x *= 0.82;
       enemy.body.velocity.z *= 0.82;

@@ -1365,8 +1365,10 @@ const buildHumanoid = (spec, opts) => {
   const inverse = new THREE.Matrix4(), localRay = new THREE.Ray(), point = new THREE.Vector3();
   const bounds = zones.map(zone => {
     zone.geometry.computeBoundingBox();
+    if(zone===head)zone.geometry.computeBoundingSphere();
     return zone.geometry.boundingBox.clone().expandByScalar(.028);
   });
+  const equipmentRay=new THREE.Raycaster(),contacts=[];
   g.partHit = (ox,oy,oz,x,y,z,limit) => {
     const dx = g.position.x-ox, dz = g.position.z-oz;
     if (Math.abs(dx*z-dz*x)>2.6 || Math.hypot(dx,dz)>limit+2.6) return null;
@@ -1378,13 +1380,28 @@ const buildHumanoid = (spec, opts) => {
       localRay.origin.set(ox,oy,oz);
       localRay.direction.set(x,y,z);
       localRay.applyMatrix4(inverse);
-      if (!localRay.intersectBox(bounds[i],point)) continue;
+      if (!(bone===head?localRay.intersectSphere(head.geometry.boundingSphere,point):localRay.intersectBox(bounds[i],point))) continue;
       point.applyMatrix4(bone.matrixWorld);
       const t = Math.hypot(point.x-ox,point.y-oy,point.z-oz);
       if (t >= limit) continue;
       limit = t;
       const id = bone.userData.part;
       part = id.endsWith('leg') ? 'legs' : id.endsWith('arm') ? 'larm' : id;
+    }
+    // The padded head box used to swallow the curved helmet surface.
+    // Intersect the real head sphere and the shell independently.
+    if(g._protection){
+      equipmentRay.ray.origin.set(ox,oy,oz);
+      equipmentRay.ray.direction.set(x,y,z);
+      equipmentRay.far=limit;
+      contacts.length=0;
+      for(const layer of g._protection.children){
+        if(layer.name==='shell'||layer.name==='visor')equipmentRay.intersectObject(layer,true,contacts);
+      }
+      const first=contacts[0];
+      if(first && first.distance<limit){
+        return {part:'head',t:first.distance,layer:first.object.parent.name,graze:part!=='head'};
+      }
     }
     return part ? {part,t:limit} : null;
   };
@@ -2192,20 +2209,20 @@ _solveGround(b){
   for (const b of this.bodies) {
     if (!b.alive) continue;
     if (filter && !filter(b)) continue;
-    let t, part;
+    let t, part, layer, graze;
     const actor = articulated && b.userData?.ref;
     if (actor?.mesh?.partHit && actor.alive && !actor.isDownedState && !actor.status?.isDowned?.()) {
       const hit = actor.mesh.partHit(ox,oy,oz,nx,ny,nz,closestT);
       if (!hit) continue;
       t = hit.t;
-      part = hit.part;
+      part = hit.part;layer=hit.layer;graze=hit.graze;
     }
     else if (b.shape === 'aabb') t = this._rayAABB(ox, oy, oz, nx, ny, nz, b, closestT);
     else t = this._rayCylinder(ox, oy, oz, nx, ny, nz, b, closestT);
     if (t >= 0 && t < closestT) {
       closestT = t;
       closest = {
-        body: b, t, part,
+        body: b, t, part, layer, graze,
         point: { x: ox + nx * t, y: oy + ny * t, z: oz + nz * t },
       };
     }

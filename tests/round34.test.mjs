@@ -35,7 +35,7 @@ test('物品表在模型预览未就绪时也有图，护具命中独立于图�
   }
   const icons='头盔壳 面罩 插板 纤维 外骨骼 盾体 观察窗 未知'.split(' ').map(layer=>armorIcon(layer,true));
   assert.equal(new Set(icons).size,8);
-  for(const icon of icons)assert.match(icon,/stroke-dasharray/);
+  for(const icon of icons)assert.match(icon,/impact-tile.*background-position/);
 });
 const layout=transferLayout(JSON.parse(readFileSync(new URL('../maps/factory_slice.json',import.meta.url))));
 const section=name=>engine.slice(engine.indexOf('class '+name+' {'),engine.indexOf('\n}',engine.indexOf('class '+name+' {'))+2);

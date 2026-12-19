@@ -26,5 +26,16 @@ export function transferLayout(layout){
   for(const [x,z,w,d,h] of layout.transfer.plant){
     add('crate',x,z,w,d,h,h+1.68,0x608282);
   }
+  if(layout.plant){
+    const solid=(x,z,w,d,h)=>obstacles.push({x,z,w,d,yMin:0,yMax:h,noMesh:true,type:'plant'});
+    for(const [x,z,r,h] of layout.plant.tanks)solid(x,z,2*r,2*r,h);
+    for(const [x,z,h] of layout.plant.stacks)solid(x,z,3,3,h);
+    for(const [x,z] of layout.plant.cranes){
+      for(const side of [-8,8])solid(x+side,z,1.4,2,12);
+      obstacles.push({x,z,w:23,d:2,yMin:10.8,yMax:12.6,noMesh:true,type:'plant'});
+    }
+    for(const [x,z,w] of layout.plant.conveyors)solid(x,z,w,2,1.4);
+    for(const t of layout.raid.terminals)obstacles.push({x:t.x,z:t.z,w:1,d:.52,yMin:t.y,yMax:t.y+1.52,noMesh:true,type:'plant'});
+  }
   return {...layout,obstacles};
 }

@@ -14,8 +14,11 @@ export function hitTarget(v,point,energy){
   const p=v.mesh.position;
   const height=point.y-p.y;
   const air=v.type==='heli';
-  const radar=air && height>1.36 && point.z>p.z+1.6;
-  const drive=air?height>2.16:height<.98 && Math.abs(point.x-p.x)>.87;
+  const c=Math.cos(v.yaw||0),s=Math.sin(v.yaw||0);
+  const localX=(point.x-p.x)*c-(point.z-p.z)*s;
+  const localZ=(point.x-p.x)*s+(point.z-p.z)*c;
+  const radar=air && height>1.36 && localZ>1.6;
+  const drive=air?height>2.16:height<.98 && Math.abs(localX)>.87;
   const part=radar?'radar':drive?'mobility':null;
   const label=radar?'雷达':air?'旋翼传动':v.type==='tank'?'履带':'车轮';
   if(part && v[part]>0){

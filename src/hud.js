@@ -1134,6 +1134,26 @@ _updateCouplingFX(p) {
       ctx.fillRect(q.x, q.y, hw * 2 * scale, hd * 2 * scale);
     }
 
+    if(w.layout?.raid?.zones){
+      ctx.save();ctx.textAlign='center';ctx.textBaseline='middle';
+      ctx.font='bold '+Math.min(17,Math.max(10,scale*3))+'px sans-serif';
+      for(const zone of w.layout.raid.zones){
+        const q=P(zone.x,zone.z),label=zone.code+' '+zone.name;
+        ctx.strokeStyle='#658896aa';ctx.lineWidth=1;
+        ctx.strokeRect(q.x-zone.w*scale/2,q.y-zone.d*scale/2,zone.w*scale,zone.d*scale);
+        ctx.lineWidth=4;ctx.strokeStyle='#07101a';ctx.strokeText(label,q.x,q.y);
+        ctx.fillStyle='#f3e6b9';ctx.fillText(label,q.x,q.y);
+      }
+      for(const v of w.fleet||[]){
+        const q=P(v.mesh.position.x,v.mesh.position.z);
+        if(v.hp&&!v.hostile){ctx.fillStyle='#83f6c0';ctx.fillText(v.name,q.x,q.y-12);}
+      }
+      for(const t of w.layout.raid.terminals){
+        const q=P(t.x,t.z);
+        ctx.fillStyle=w.raidDirector?.[t.id]?'#82949b':'#68e0ff';ctx.fillText(t.label.split(' · ')[0],q.x,q.y);
+      }
+      ctx.restore();
+    }
     // POI
     for (const poi of (w.pois || [])) {
       if (!poi) continue;

@@ -130,7 +130,7 @@ export function fitMechanism(p,def,cfg,front,center,dark,metal){
 }
 
 export function isHandling(id){
-  return !!id && (id.startsWith('raid_')||['bank_card','bank_pickup','reach_loot','medical','search_corpse'].includes(id));
+  return !!id && (id.startsWith('raid_')||['clear_fault','bank_card','bank_pickup','reach_loot','medical','search_corpse'].includes(id));
 }
 
 export function poseHands(p,action,cycle,balance,eyes){
@@ -146,6 +146,16 @@ export function poseHands(p,action,cycle,balance,eyes){
     track.rotation.z=0;
   }
   if(eyes>0||balance>0)curl=.08;
+  else if(id==='clear_fault'){
+    const raised=ease(t/.24)*(1-ease((t-.77)/.23));
+    const pull=ease((t-.32)/.25)*(1-ease((t-.59)/.075));
+    g.rotation.set(.15*raised,-.16*raised,-.84*raised);
+    g.position.set(.24-.08*raised,-.21+.055*raised,-.4+.08*raised);
+    left.position.lerp(axis.set(-.07,.055,-.21+.115*pull),raised);
+    left.rotation.set(-.24*raised,.46*raised,.9-.7*raised);
+    if(track)track.position.z+=.085*pull;
+    curl=.35+.6*pull;trigger=.1;
+  }
   else if(isHandling(id)){
     const take=id==='bank_pickup';
     const {reach,lift,slide,grip,show}=interactionPose(take?'raid_keycard':id,t);

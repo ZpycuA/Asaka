@@ -237,7 +237,7 @@ const VEST_FIBER = {
   lv5: { name: 'content.vestFiber.lv5.name', desc: 'content.vestFiber.lv5.desc', w: 3, h: 3, weight: 4.0, armorLv: 5, maxDur: 100, value: 3200, rarity: 'L4', stackLimit: 1, subSlots: ['plate'] },
   // ★ Incredible 级：尼珀斯尔“执政官”智能外骨骼。占护甲槽，不可修补，靠科技电池供电。
   riot_shield: {
-    iconUrl:'assets/items/shield.svg',name:'防爆盾牌',desc:'正面防护。观察窗破裂后失去遮挡，重击可能造成持盾臂骨折。',
+    name:'防爆盾牌',desc:'正面防护。观察窗破裂后失去遮挡，重击可能造成持盾臂骨折。',
     w:4,h:5,weight:12.4,maxDur:1600,windowDur:90,value:14000,rarity:'L4',stackLimit:1,
     shield:true,
   },
@@ -2122,10 +2122,10 @@ c.registerAll('attach', ATTACH);
     boss: 'boss_nipsel_leader',
     layoutUrl: 'maps/factory.json',
   },
-  // ★ 主模式 NF-17C 垂直切片：只服务 asaka.factory_brief 之后的剧情 raid。
+  // NF-17C 二期共用地形，Straight 独立开局，不读取剧情时钟。
   //   Boss 写在 enemySpawns 里（不在这里再注入），敌人不会刷在出生安全区 60m 内。
   factory_slice: {
-    name: 'content.map.factory.name',
+    name: 'NF-17C · 转运枢纽',
     desc: 'content.map.factory.desc',
     size: 200, obstacleCount: 0, enemyCount: 7,
     layoutUrl: 'maps/factory_slice.json',
