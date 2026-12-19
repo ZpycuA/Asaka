@@ -405,10 +405,10 @@ body.story-mode #outpost-status{display:none !important}
 #crosshair .line-h{position:absolute;top:11px;width:6px;height:2px;background:#fff;box-shadow:0 0 2px #000}
 #crosshair .line-v{position:absolute;left:11px;width:2px;height:6px;background:#fff;box-shadow:0 0 2px #000}
 #hit-marker{position:absolute;inset:0;opacity:0;transition:opacity 0.1s;transform-origin:50% 50%}
-#armor-hit-indicator{position:absolute;left:50%;top:50%;width:26px;height:26px;transform:translate(-50%,-50%);border:1.5px solid rgba(255,255,255,.85);border-radius:50%;display:none;align-items:center;justify-content:center;background:transparent;box-sizing:border-box;pointer-events:none}
-#armor-hit-indicator.on{display:flex}
-#armor-hit-indicator.broken{border-color:transparent}
-#armor-hit-icon{width:23px;height:23px;font-size:13px;line-height:1;text-shadow:0 1px 2px #000}
+#armor-hit-indicator{position:absolute;left:50%;top:50%;transform:translate(-50%,14px);display:none;color:white;pointer-events:none;filter:drop-shadow(0 1px 2px black)}
+#armor-hit-indicator.on{display:block}
+#armor-hit-indicator.broken{color:#ffe4a4}
+#armor-hit-icon,#armor-hit-icon svg{display:block;width:34px;height:34px}
 #minimap-container{position:absolute;right:12px;top:64px;width:150px;height:150px;border-radius:8px;overflow:hidden;border:2px solid rgba(100,160,220,.5);background:rgba(230,236,244,.92);z-index:25;display:none}
 body.field-mode #minimap-container{cursor:pointer}
 /* 小地图点开的大地图（切片/战区） */

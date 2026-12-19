@@ -208,7 +208,7 @@ body:has(#game-screen.mobile-ui) #device-panel{top:30%!important;bottom:auto;max
 #market-list section{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;align-content:start}
 #market-list .market-buy{height:clamp(110px,18vh,168px);padding:0;margin:0;background:linear-gradient(140deg,#ffffff04,#ffffff0b);border:0;border-bottom:1px solid #a7bcc642}
 #market-list .market-buy:hover{outline:1px solid #bdcacf;outline-offset:-1px}
-#market-list .market-buy span,#market-list small,#market-list strong{position:absolute;left:5px;top:4px;font-size:clamp(10px,1.25vw,15px);background:#425567;padding:0 3px}
+#market-list .market-buy>span,#market-list small,#market-list strong{position:absolute;left:5px;top:4px;font-size:clamp(10px,1.25vw,15px);background:#425567;padding:0 3px}
 #market-list small,#market-list strong{background:none;top:auto;bottom:4px;font-size:11px}
 #market-list strong{left:auto;right:5px;font-weight:500}
 @media(max-width:760px){#market-list section{grid-template-columns:repeat(2,minmax(0,1fr))}}
@@ -267,4 +267,19 @@ body:has(#game-screen.mobile-ui) #device-panel{top:30%!important;bottom:auto;max
   #result-screen.on #last-contact{animation:report-reveal .56s .29s both}
   #result-screen.on #result-stats,#result-screen.on #team-records{animation:report-reveal .54s .44s both}
   @keyframes after-action{from{opacity:0}to{opacity:1}}
+}
+
+.shop-name[data-rarity=L1]{--grade:#5fd47a}
+.shop-name[data-rarity=L2]{--grade:#4a9eff}
+.shop-name[data-rarity=L3]{--grade:#ffd93d}
+.shop-name[data-rarity=L4]{--grade:#ff9a3c}
+.shop-name[data-rarity=L5]{--grade:#ff5b5b}
+.shop-name[data-rarity=FAN]{--grade:#d4a373}
+.shop-name[data-rarity=EXT]{--grade:#eeeeff}
+.shop-name[data-rarity=PHE]{--grade:#ffd700}
+.shop-name[data-rarity=INC]{--grade:#c89aff}
+#market-list .market-buy>.shop-name,dialog h2.shop-name{
+  color:white;background:linear-gradient(100deg,color-mix(in srgb,var(--grade,#a6b4bf) 46%,#09111a),#111b25ee);
+  border-left:3px solid var(--grade,#a6b4bf);padding:2px 7px;max-width:calc(100% - 10px);
+  text-shadow:0 1px 2px #000;box-sizing:border-box;z-index:1
 }

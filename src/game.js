@@ -1,3 +1,6 @@
+import {factoryFinish} from './asaka/factoryFinish.js';
+import {transferLayout} from './asaka/transfer.js';
+import {armorIcon} from './armorIcon.js';
 import {advanceTarget,hitTarget} from './rangeVehicle.js';
 import {carriedCard} from './interactions.js';
 import {jamMachines,damageMachine,patrolTick} from './asaka/security.js';
@@ -1758,7 +1761,7 @@ if (this._playerSpawnPos && typeof this._playerSpawnPos.angle === 'number') {
   this._gridHelper = grid;
 
   if (this.layout && Array.isArray(this.layout.obstacles)) {
-    this._buildFromLayout(this.layout);
+    this._buildFromLayout(transferLayout(this.layout));
   } else {
     // 地图 JSON 加载失败时也不要出生在地图正中心：退到西南角
     this._playerSpawnPos = { x: -(half - 12), z: half - 12, angle: 0.4 };
@@ -1768,6 +1771,7 @@ if (this._playerSpawnPos && typeof this._playerSpawnPos.angle === 'number') {
 
 _buildFromLayout(layout){
   const r = this.engine.renderer;
+  const finish=layout.transfer?factoryFinish(r.scene,layout):null;
   for (const o of layout.obstacles) {
     const yMin = o.yMin !== undefined ? o.yMin : 0;
     const yMax = o.yMax !== undefined ? o.yMax : (o.h || 3);
@@ -1787,8 +1791,9 @@ _buildFromLayout(layout){
 
     // ★ noMesh：家具/墙体由 field.js 画精细网格，这里只保留碰撞盒，避免两层网格闪面。
     let mesh = null;
-    if (!o.noMesh) {
+    if (!o.noMesh && !(finish && o.type==='step')) {
       mesh = this.engine.meshes.build('obstacle', { w, h, d, color });
+      finish?.(mesh,o,w,h,d);
       mesh.position.x = o.x;
       mesh.position.y = yMin + h / 2;
       mesh.position.z = o.z;
@@ -1807,7 +1812,7 @@ _buildFromLayout(layout){
       userData: { type: 'obstacle' },
     }));
     // ★ 只有矮墙/箱子/台阶/平台能翻越；建筑、屋顶、高墙不可攀爬
-    body.climbable = !!(o.climbable || ['lowWall', 'crate', 'step', 'platform'].includes(o.type));
+    body.climbable = !o.walkway && !!(o.climbable || ['lowWall', 'crate', 'step', 'platform'].includes(o.type));
     this.obstacles.push({ mesh, body });
     if (!o.noPoi) this.pois.push({ x: o.x, z: o.z, type: 'obstacle', w, h: d, color: 'rgba(120,140,160,0.65)' });
   }
@@ -7462,9 +7467,9 @@ _unstickPlayer(dt){
   p._stuckT = (p._stuckT || 0) + dt;
   if (p._stuckT < 0.8) return;
   const bx = p.body.position.x, bz = p.body.position.z, by = p.body.position.y;
-  // 只是顶墙（中心没进障碍）时多等 1.2 秒，避免“贴着墙走”被误判成卡缝后瞬移。
+  // 仅在身体实际陷入障碍时脱困。持续顶墙不能触发瞬移。
   const overlapped = this._pointBlocked(bx, by, bz, (p.body.radius || 0.5) * 0.8);
-  if (!overlapped && p._stuckT < 2.0) return;
+  if (!overlapped) { p._stuckT=0; return; }
   p._stuckT = 0;
   const foot = by - (p.body.halfH || 0.9);
   const half = ((this.mapSpec && this.mapSpec.size) || 200) / 2 - 2;
@@ -8189,7 +8194,7 @@ _updateSpeedFeedback(dt, isMoving) {
   const until=Math.max(p._staggerUntil||0,p._knockdownUntil||0);
   if(until!==p._balanceEnd){p._balanceEnd=until;p._balanceStart=this.time;}
   const phase=until>this.time?(this.time-p._balanceStart)/Math.max(.01,until-p._balanceStart):1;
-  const balance=Math.sin(Math.PI*Math.min(1,phase<.2?phase*2.5:.5+(phase-.2)*.625));
+  const balance=phase>=1 ? 0 : Math.sin(Math.PI*(phase<.2?phase*2.5:.5+(phase-.2)*.625));
   p._brace=balance;
   p._eyeCover=Math.max(0,Math.min(1,((p._shieldEyesUntil||0)-this.time)*4));
   p._pat=this.actionProcess.isRunning('extinguish') ? .5+.5*Math.sin(this.time*9) : 0;
@@ -8370,6 +8375,10 @@ _updateSpeedFeedback(dt, isMoving) {
   // 配件操控代价：抑制器/重枪口让开镜更慢（handlingMul 小于 1）。
   const handlingMul = (cw && cw.mods && cw.mods.handlingMul) || 1;
   if (Math.abs(fovDiff) > 0.05) {
+    // A reload can start after input handling on this tick. Read the current
+    // action here, including when called during stagger or without movement.
+    const reloading=this.actionProcess.isRunning('reload') || this.actionProcess.isRunning('loadmag') ||
+      this.actionProcess.isRunning('unload') || isHandling(this.actionProcess.current?.id);
     cam.fov += fovDiff * Math.min(1, dt * (reloading ? 22 : 6 * handlingMul));
     cam.updateProjectionMatrix();
   }
@@ -11805,6 +11814,7 @@ const pen = currentPen;
     if(absorbed>=3200 && defender.status?.parts?.larm)defender.status.parts.larm.fracture=true;
     if(absorbed>0){
       this._playSFX('fracture',{volume:.34});
+      this._showArmorHit({layer:key==='windowDur'?'观察窗':'盾体',absorbed,broke:shield[key]<=0});
       if(shield[key]<=0)this._hint(key==='windowDur'?'观察窗破裂':'盾体失效','y');
     }
     if(absorbed>=energy || !behindShield)return;
@@ -12014,7 +12024,7 @@ _applyArmorLayers(entity, energy, pen, hitPart, damageType, front = false) {
       if ((exo.battery.dur || 0) <= 0 || (exo.item && exo.item.dur <= 0)) exo.active = false;
       exoSnap = {
         layer: '外骨骼', lv: 6, absorbed,
-        wear: absorbed / 120, broke: false, pierced: false,
+        wear: absorbed / 120, broke: !exo.active, pierced: false,
         blunt: 0.05, energyCost: absorbed / 50,
       };
       // 能量层在线时就是“全身密封装甲”，不再叠加普通护具；
@@ -12074,7 +12084,7 @@ _applyArmorLayers(entity, energy, pen, hitPart, damageType, front = false) {
         pierced: res.pierced,
         blunt: res.pierced ? 0 : bluntFactor,
       };
-      if (res.absorbed > mainAbsorbed) {
+      if (!snapshot || (snap.broke && !snapshot.broke) || (snap.broke === snapshot.broke && res.absorbed > mainAbsorbed)) {
         mainAbsorbed = res.absorbed;
         snapshot = snap;
       }
@@ -18228,7 +18238,7 @@ _trySearchContainer(){
   headGroup.querySelectorAll('line,polygon').forEach(o => o.setAttribute('stroke', '#ffd36a'));
 
   // ★ 命中护甲/头盔：准星中心显示对应图标 + 圆圈；击碎则虚线圆圈
-  this._showArmorHit(opts.armor);
+  if(opts.armor)this._showArmorHit(opts.armor);
 
   clearTimeout(this._hitTimer);
   this._hitTimer = setTimeout(() => {
@@ -18237,6 +18247,7 @@ _trySearchContainer(){
 }
 
   _showArmorHit(armor){
+    if(this.engine.profile && !this.engine.profile.get('visual.hitMarkers',true))return;
     const wrap = document.getElementById('armor-hit-indicator');
     const icon = document.getElementById('armor-hit-icon');
     if (!wrap) return;
@@ -18244,10 +18255,11 @@ _trySearchContainer(){
       wrap.classList.remove('on');
       return;
     }
-    const table=({'头盔壳':'helmetShell','面罩':'helmetVisor','插板':'vestPlate','纤维':'vestFiber'})[armor.layer]||'vestFiber';
-    if(icon)icon.innerHTML=itemArt(table,{id:armor.id || (armor.layer==='外骨骼'?'exo_nipsel':'lv'+armor.lv)})+
-      (armor.broke?'<svg style="position:absolute;inset:-5px;width:36px;height:36px" viewBox="0 0 36 36"><circle cx="18" cy="18" r="16" fill="none" stroke="#ffe4a4" stroke-width="2" stroke-dasharray="5 5"/><path d="M21 5L13 17L22 18L14 31" stroke="#151c23" stroke-width="5" fill="none"/><path d="M21 5L13 17L22 18L14 31" stroke="white" stroke-width="2" fill="none"/></svg>':'');
-    wrap.animate?.([{scale:'1.65',opacity:.2},{scale:'.9',opacity:1,offset:.65},{scale:'1',opacity:1}],{duration:160});
+    if(icon){
+      icon.innerHTML=armorIcon(armor.layer,armor.broke);
+      icon._impact?.cancel();
+      icon._impact=icon.animate?.([{transform:'scale(1.35)'},{transform:'scale(.92)',offset:.65},{transform:'scale(1)'}],{duration:160});
+    }
     wrap.classList.toggle('broken', !!armor.broke);
     wrap.classList.add('on');
     clearTimeout(this._armorHitTimer);
@@ -20277,8 +20289,8 @@ _updateSoundSystem(dt) {
     if (start === end) return;
     jobs.start({
       id: 'visor', channel: 'shield', duration: 0.65 * Math.abs(end - start),
-      onTick: t => {
       onComplete: () => this._playSFX('latch',{volume:.45}),
+      onTick: t => {
         this._shieldLift = start + (end - start) * t * t * (3 - 2 * t);
         this._paintShield();
       },
@@ -22210,7 +22222,7 @@ export class GameApp {
     const qty=this.market.packSize(t,item.id);
     const price=this.market.getPrice(t,item.id)*qty;
     cards+=`<button class="market-buy" data-table="${t}" data-id="${item.id}" aria-label="查看 ${title(item)} ×${qty}，${price} cp">
-      <span>${title(item)}</span><div class="shop-art">${itemArt(t,item,null,null,"◇")}</div>${t==='ammo'?'<small>'+qty+' 发 / 盒</small>':'<small>查看详情</small>'}
+      <span class="shop-name" data-rarity="${item.rarity||'L0'}">${title(item)}</span><div class="shop-art">${itemArt(t,item,null,null,"◇")}</div>${t==='ammo'?'<small>'+qty+' 发 / 盒</small>':'<small>查看详情</small>'}
       <strong>${price.toLocaleString()} cp</strong></button>`;
   }
   const scroll = el.querySelector('nav')?.scrollTop || 0;
@@ -22227,7 +22239,7 @@ export class GameApp {
       const unit=this.market.getPrice(table,id), pack=this.market.packSize(table,id);
       const dialog=document.createElement('dialog');
       dialog.className='shop-order';
-      dialog.innerHTML=`<form method="dialog"><h2></h2><div class="order-art">${itemArt(table,def)}</div>
+      dialog.innerHTML=`<form method="dialog"><h2 class="shop-name" data-rarity="${def.rarity||'L0'}"></h2><div class="order-art">${itemArt(table,def)}</div>
         <p></p><p>单价 ${unit} cp　每组 ${pack} 件</p>
         <label>组数 <input type="number" min="1" max="99" step="1" value="1" required></label>
         <output></output><button type="button">返回</button> <button>确认购买</button></form>`;

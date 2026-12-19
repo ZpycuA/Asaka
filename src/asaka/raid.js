@@ -167,6 +167,7 @@ export class RaidDirector {
   }
 
   _nearDrainDoor() {
+    if (!this._onGroundFloor()) return null;
     const p = this._playerPos();
     const dd = this.drainDoor;
     if (!p || !dd || dd.open) return null;
@@ -252,6 +253,7 @@ export class RaidDirector {
   }
 
   _nearCardDoor() {
+    if (!this._onGroundFloor()) return null;
     const p = this._playerPos();
     if (!p || !this.cardDoors || !this.cardDoors.length) return null;
     let best = null;
@@ -377,6 +379,12 @@ export class RaidDirector {
     return p && p.body ? p.body.position : null;
   }
 
+  // Factory doors, keycard and paperwork are on the ground floor.
+  _onGroundFloor() {
+    const p=this._playerPos();
+    return !!p && (p.y ?? .9) - (this.world.player.body.halfH ?? .9) < 2.4;
+  }
+
   _objective(key) {
     return (this.cfg.objectives && this.cfg.objectives[key]) || null;
   }
@@ -384,7 +392,7 @@ export class RaidDirector {
   _distTo(obj) {
     const p = this._playerPos();
     if (!p || !obj) return Infinity;
-    return Math.hypot(p.x - obj.x, p.z - obj.z);
+    return Math.hypot(p.x - obj.x, p.z - obj.z, (p.y ?? .9) - .9);
   }
 
   _setStage(id) {
@@ -529,7 +537,7 @@ export class RaidDirector {
   _insideBuilding() {
     const p = this._playerPos();
     if (!p) return false;
-    return p.z < 4.4 && p.z > -40.5 && Math.abs(p.x) < 31.5;
+    return this._onGroundFloor() && p.z < 4.4 && p.z > -40.5 && Math.abs(p.x) < 31.5;
   }
 
   _bossState() {
@@ -540,6 +548,7 @@ export class RaidDirector {
   }
 
   _currentAction() {
+    if (!this._onGroundFloor()) return null;
     if (this.cinematicActive) return null;
     // 门禁卡优先：它不在当前阶段目标上，但玩家走到货箱旁边应该能看见提示。
     if (this._cardPickup) {
